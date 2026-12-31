@@ -197,6 +197,24 @@ def test_the_new_columns_are_written_and_read_back(manager) -> None:
     assert tier == "free"  # a Claude key never gives the byok tier
 
 
+@pytest.mark.parametrize("cap", [1, 200])
+def test_the_daily_cap_takes_both_bounds(manager, cap) -> None:
+    with manager.get_session() as session:
+        session.add(
+            UserCredential(
+                user_id=DEFAULT_USER_ID,
+                vendor="anthropic",
+                encrypted_key=b"\x00opaque",
+                kms_key_name=KEY_NAME,
+                daily_cap=cap,
+            )
+        )
+
+    with manager.get_session() as session:
+        stored = session.get(UserCredential, (DEFAULT_USER_ID, "anthropic")).daily_cap
+    assert stored == cap
+
+
 @pytest.mark.parametrize("cap", [0, 201, -5])
 def test_the_daily_cap_is_held_to_1_to_200(manager, cap) -> None:
     with pytest.raises(IntegrityError), manager.get_session() as session:

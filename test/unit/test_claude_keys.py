@@ -4,18 +4,20 @@ What it must do: seal a key bound to its reader and vendor, open it only for tha
 KMS key without asking KMS, and let nothing of the key reach a log, an error, a frame an error reporter could render,
 or a printed object. The fake (`fake_kms.py`) refuses a decrypt whose key or binding differs, as KMS does, so the
 binding tests fail if the binding is missing. The real `google-cloud-kms` is not installed on the build host; the one
-test that needs it (`test_the_requests_and_responses_have_the_fields_the_store_uses`) runs in CI.
+test that needs it (`test_the_requests_and_responses_have_the_fields_the_store_uses_and_the_pinned_loggers_exist`)
+runs in CI.
 """
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import contextlib
 import copy
 import json
 import logging
 import os
 import pickle
-import re
 import subprocess
 import sys
 import traceback
@@ -51,9 +53,17 @@ def store(kms: FakeKms) -> KeyStore:
 
 
 @pytest.fixture(autouse=True)
-def _debug_everywhere(caplog: pytest.LogCaptureFixture):
+def _debug_everywhere(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch):
+    """The root logger at DEBUG for every test, so the round trips also show the pin beating a DEBUG root. The KMS
+    loggers' own settings are restored afterwards, and the logging-scope setting is cleared."""
+    monkeypatch.delenv(claude_keys.LOGGING_SCOPE_SETTING, raising=False)
+    names = (*claude_keys.KMS_LOGGERS, "google", "google.cloud")
+    saved = {name: (logging.getLogger(name).level, logging.getLogger(name).propagate) for name in names}
     caplog.set_level(logging.DEBUG)
     yield
+    for name, (level, propagate) in saved.items():
+        logging.getLogger(name).setLevel(level)
+        logging.getLogger(name).propagate = propagate
 
 
 def _seal(store: KeyStore, user_id: UUID = READER, vendor: str = "anthropic") -> Sealed:
@@ -63,7 +73,7 @@ def _seal(store: KeyStore, user_id: UUID = READER, vendor: str = "anthropic") ->
 # --- What an error reporter could reach (the walk of test_claude_client.py, without the SDK's types) ---------------
 
 
-def _walk(error: BaseException, *, depth: int = 6) -> list[object]:
+def _walk(error: BaseException, *, depth: int = 6, skip_frames_in: str | None = None) -> list[object]:
     """Every object reachable from an error through its attributes, args, cause and context, and the locals of its
     traceback frames, to `depth` hops. A `ReaderKey` is entered like anything else: its slot is not in `vars`. The fake
     KMS is not entered: it stands for Google's side."""
@@ -81,7 +91,8 @@ def _walk(error: BaseException, *, depth: int = 6) -> list[object]:
             nxt += [found.__cause__, found.__context__, *found.args]
             tb = found.__traceback__
             while tb is not None:
-                nxt += list(tb.tb_frame.f_locals.values())
+                if skip_frames_in is None or not tb.tb_frame.f_code.co_filename.endswith(skip_frames_in):
+                    nxt += list(tb.tb_frame.f_locals.values())
                 tb = tb.tb_next
         if isinstance(found, dict):
             nxt += list(found.values())
@@ -209,7 +220,10 @@ def test_the_binding_is_versioned_and_refuses_an_ambiguous_vendor_or_reader() ->
         ("verified_plaintext", "seal"),
         ("verified_aad", "seal"),
         ("name", "seal"),
+        ("unset_ciphertext_crc32c", "seal"),
         ("plaintext_crc32c", "open"),
+        ("unset_plaintext_crc32c", "open"),
+        ("non_utf8", "open"),
     ],
 )
 def test_a_response_that_fails_its_integrity_check_is_refused(
@@ -273,6 +287,105 @@ def test_open_refuses_what_is_not_ciphertext_without_asking_kms(store: KeyStore,
     with pytest.raises(KeyStoreError) as caught:
         store.open(ciphertext=ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")  # type: ignore[arg-type]
     assert caught.value.reason == "bad_input" and kms.calls == []
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, asyncio.CancelledError], ids=["keyboard", "cancelled"])
+@pytest.mark.parametrize("call", ["seal", "open"])
+def test_an_interrupt_during_the_kms_call_leaves_no_plaintext_in_our_frames(
+    store: KeyStore, kms: FakeKms, interrupt, call
+) -> None:
+    """A `BaseException` is not caught by the store, so it leaves through the helper's frame. Our frames (the helper,
+    `seal`/`open`, the test) must hold no plaintext once it has; the fake's own frame is skipped, as Google's library
+    frames would be: they hold the request by nature (a residual of ADR-149)."""
+    sealed = _seal(store)
+    kms.fail_with = interrupt()
+
+    with pytest.raises(interrupt) as caught:
+        if call == "seal":
+            _seal(store)
+        else:
+            store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
+
+    frames = []
+    tb = caught.value.__traceback__
+    while tb is not None:
+        frames.append(tb.tb_frame.f_code.co_name)
+        tb = tb.tb_next
+    assert ("_encrypt" if call == "seal" else "_decrypt") in frames  # the helper's frame is there to look at
+    held = [found for found in _walk(caught.value, skip_frames_in="fake_kms.py") if _holds_canary(found)]
+    assert held == []
+
+
+# --- 1b. The KMS client's own logging --------------------------------------------------------------------------
+# google-cloud-kms's gRPC transport logs the whole request and response (an encrypt's plaintext, a decrypt's plaintext)
+# when its module logger is enabled for DEBUG; `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` makes the library switch that on
+# (google/api_core/client_logging.py). These tests prove the store's own pin and guard on a fake client: the real
+# interceptor is not exercised locally (the package is not installed here); the CI-only shape test checks that the
+# logger names the store pins are the real transport's.
+
+
+def test_building_the_client_pins_the_kms_loggers_to_warning_without_propagation(store: KeyStore) -> None:
+    _seal(store)  # builds the client
+
+    for name in claude_keys.KMS_LOGGERS:
+        logger = logging.getLogger(name)
+        assert logger.level == logging.WARNING and logger.propagate is False, name
+        assert not logger.isEnabledFor(logging.DEBUG), name  # with the root logger at DEBUG (the autouse fixture)
+
+
+@pytest.mark.parametrize("logger_name", [claude_keys.TRANSPORT_LOGGER, "google", "google.cloud"])
+@pytest.mark.parametrize("call", ["seal", "open"])
+def test_a_kms_logger_enabled_for_debug_after_the_store_is_built_refuses_without_a_kms_call(
+    store: KeyStore, kms: FakeKms, logger_name: str, call: str, caplog, capsys
+) -> None:
+    """Our guard, measured on a fake client: the transport's logger set to DEBUG, or its pin undone and a parent at
+    DEBUG, and neither call reaches KMS. Not proven here: that the real interceptor would have logged."""
+    sealed = _seal(store)
+    calls = len(kms.calls)
+    if logger_name != claude_keys.TRANSPORT_LOGGER:
+        logging.getLogger(claude_keys.TRANSPORT_LOGGER).setLevel(logging.NOTSET)
+    logging.getLogger(logger_name).setLevel(logging.DEBUG)
+
+    with pytest.raises(KeyStoreError) as caught:
+        if call == "seal":
+            _seal(store)
+        else:
+            store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
+
+    assert caught.value.reason == "logging_unsafe"
+    assert len(kms.calls) == calls
+    _assert_leaks_nothing(caught.value, caplog, capsys)
+
+
+@pytest.mark.parametrize("call", ["seal", "open"])
+def test_the_logging_scope_setting_at_build_time_refuses_every_call_without_a_kms_call(
+    kms: FakeKms, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """`GOOGLE_SDK_PYTHON_LOGGING_SCOPE` set when the store is built: every call refuses, fail closed, whatever the
+    loggers say. Measured on a fake client; the library's own reaction to the setting is not exercised here."""
+    monkeypatch.setenv(claude_keys.LOGGING_SCOPE_SETTING, "google")
+    store = KeyStore(KEY_NAME, client_factory=lambda: kms)
+
+    with pytest.raises(KeyStoreError) as caught:
+        if call == "seal":
+            _seal(store)
+        else:
+            store.open(ciphertext=b"\x00opaque", kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
+
+    assert caught.value.reason == "logging_unsafe"
+    assert kms.calls == []
+
+
+def test_the_logging_scope_setting_after_the_store_is_built_refuses_too(
+    store: KeyStore, kms: FakeKms, monkeypatch
+) -> None:
+    sealed = _seal(store)
+    monkeypatch.setenv(claude_keys.LOGGING_SCOPE_SETTING, "google.cloud.kms_v1")
+
+    with pytest.raises(KeyStoreError) as caught:
+        store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
+
+    assert caught.value.reason == "logging_unsafe" and len(kms.calls) == 1
 
 
 # --- 2. The KMS key: fixed when the store is built ----------------------------------------------------------------
@@ -367,6 +480,14 @@ def test_a_reader_key_refuses_what_is_not_a_key_without_quoting_it(value) -> Non
     assert "xxxx" not in str(caught.value)
 
 
+def test_a_reader_key_takes_exactly_up_to_512_characters() -> None:
+    assert claude_keys.MAX_KEY_LENGTH == 512
+    assert ReaderKey("k" * 512).reveal() == "k" * 512
+    assert ReaderKey("k").reveal() == "k"
+    with pytest.raises(ValueError):
+        ReaderKey("k" * 513)
+
+
 def test_sealed_and_the_store_print_no_ciphertext(store: KeyStore) -> None:
     sealed = _seal(store)
     assert repr(sealed) == f"Sealed(<{len(sealed.ciphertext)} bytes>, kms_key_name={KEY_NAME!r})"
@@ -378,49 +499,131 @@ def test_sealed_and_the_store_print_no_ciphertext(store: KeyStore) -> None:
 # The modules that may name the key store: the Claude web backend (a reader's turn, S3) and the key endpoints (S2).
 # Neither exists yet or names it; a module outside this set that does fails here.
 MAY_IMPORT = frozenset({"src/agentic_librarian/agents/claude_chat.py", "src/agentic_librarian/api/claude_key.py"})
+TARGET = "agentic_librarian.core.claude_keys"
+# What the pin reads: the package, the operator scripts and the migrations. Tests are not read (they must name it).
+SCANNED = (SRC / "agentic_librarian", REPO / "scripts", REPO / "alembic")
 
 
-_NAMES_THE_STORE = re.compile(
-    r"^\s*(?:from\s+agentic_librarian\.core\s+import\s+[^\n]*\bclaude_keys\b"
-    r"|from\s+agentic_librarian\.core\.claude_keys\s+import"
-    r"|import\s+agentic_librarian\.core\.claude_keys"
-    r"|from\s+\.+(?:core)?\s*import\s+[^\n]*\bclaude_keys\b"
-    r"|from\s+\.+(?:core\.)?claude_keys\s+import)"
-    r"|[\"']agentic_librarian\.core\.claude_keys[\"']",
-    re.MULTILINE,
-)
+def _docstrings(tree: ast.AST) -> set[int]:
+    """The string constants that are docstrings (prose, never an import)."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                found.add(id(first.value))
+    return found
+
+
+def _resolve(node: ast.ImportFrom, package: str) -> str:
+    """The absolute module an `ImportFrom` names, relative ones resolved against the file's package."""
+    if not node.level:
+        return node.module or ""
+    parts = package.split(".") if package else []
+    keep = len(parts) - (node.level - 1)
+    base = parts[:keep] if keep > 0 else []
+    return ".".join([*base, *([node.module] if node.module else [])])
+
+
+def _names_the_store(source: str, package: str) -> bool:
+    """Whether source code names the key store: an `import` or `from ... import` that resolves to it (relative imports
+    resolved, any spacing, parentheses or semicolons, which the parser removes), `*` from its package, any attribute
+    access `.claude_keys` (so `core.claude_keys` after `from agentic_librarian import core`), or any string constant
+    other than a docstring that contains `claude_keys` (an `importlib` call, absolute or relative). What it cannot see:
+    a name assembled from pieces at run time ("claude" + "_keys"), or a module reached through `getattr` with such a
+    name. Review is the gate for those."""
+    tree = ast.parse(source)
+    docstrings = _docstrings(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name == TARGET or alias.name.startswith(TARGET + ".") for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            module = _resolve(node, package)
+            if module == TARGET or module.startswith(TARGET + "."):
+                return True
+            parent = TARGET.rsplit(".", 1)[0]
+            if any(
+                f"{module}.{alias.name}" == TARGET or (module == parent and alias.name == "*") for alias in node.names
+            ):
+                return True
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr == "claude_keys"
+            or (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "claude_keys" in node.value
+                and id(node) not in docstrings
+            )
+        ):
+            return True
+    return False
+
+
+def _package_of(path: Path) -> str:
+    """The package a file under `src/` belongs to (for relative imports); empty for scripts and migrations."""
+    try:
+        relative = path.relative_to(SRC)
+    except ValueError:
+        return ""
+    # A module's package is its folder; a package's `__init__.py` is the package itself, also its folder.
+    return ".".join(relative.parent.parts)
 
 
 def test_only_the_chat_backend_and_the_key_endpoints_may_name_the_key_store() -> None:
-    """Read from the source tree, as the pins in test_claude_chat.py: any import of the module, from-import of it, or
-    its dotted name quoted in a string (an `importlib` call) counts; a mention in prose does not (the positive
-    controls below show the pattern sees each form). IAM cannot draw this line: the enrichment handlers run
+    """Read from the source tree (the package, `scripts/`, `alembic/`) with Python's own parser: see
+    `_names_the_store` for what counts and what it cannot see. IAM cannot draw this line: the enrichment handlers run
     in the same service, as the same account (ADR-149)."""
+    files = [path for root in SCANNED if root.exists() for path in root.rglob("*.py")]
+    assert len(files) > 300  # the scan reads the tree, not an empty glob
     naming = sorted(
         path.relative_to(REPO).as_posix()
-        for path in (SRC / "agentic_librarian").rglob("*.py")
-        if path.name != "claude_keys.py" and _NAMES_THE_STORE.search(path.read_text(encoding="utf-8"))
+        for path in files
+        if path.name != "claude_keys.py" and _names_the_store(path.read_text(encoding="utf-8"), _package_of(path))
     )
     assert set(naming) <= MAY_IMPORT, naming
     assert naming == []  # slice 1: nothing uses the store yet
 
 
 @pytest.mark.parametrize(
-    "source, names",
+    "source, package, names",
     [
-        ("from agentic_librarian.core import claude_keys", True),
-        ("from agentic_librarian.core import budgets, claude_keys", True),
-        ("    from agentic_librarian.core.claude_keys import default_store", True),
-        ("import agentic_librarian.core.claude_keys as keys", True),
-        ("from ..core import claude_keys", True),
-        ("from .claude_keys import KeyStore", True),
-        ('importlib.import_module("agentic_librarian.core.claude_keys")', True),
-        ("# the key store (`core.claude_keys`) is read only by ...", False),
-        ('"""Only `core.claude_keys` decrypts."""', False),
+        ("from agentic_librarian.core import claude_keys", "agentic_librarian.api", True),
+        ("from agentic_librarian.core import budgets, claude_keys", "agentic_librarian.api", True),
+        ("def f():\n    from agentic_librarian.core.claude_keys import default_store", "agentic_librarian.api", True),
+        ("import agentic_librarian.core.claude_keys as keys", "agentic_librarian.api", True),
+        ("from ..core import claude_keys", "agentic_librarian.api", True),
+        ("from .claude_keys import KeyStore", "agentic_librarian.core", True),
+        ("from . import claude_keys", "agentic_librarian.core", True),
+        ('importlib.import_module("agentic_librarian.core.claude_keys")', "", True),
+        # The five forms the review found the regular expression missed.
+        ("from agentic_librarian.core import (\n    budgets,\n    claude_keys,\n)", "agentic_librarian.api", True),
+        ("from agentic_librarian import core\nstore = core.claude_keys.default_store()", "agentic_librarian.api", True),
+        ("importlib.import_module('.claude_keys', 'agentic_librarian.core')", "agentic_librarian.api", True),
+        ("x = 1; from agentic_librarian.core.claude_keys import KeyStore", "agentic_librarian.api", True),
+        ("from agentic_librarian . core import claude_keys", "agentic_librarian.api", True),
+        ("from agentic_librarian.core import *", "agentic_librarian.api", True),
+        # Prose and neighbours are not naming it.
+        ("# the key store (`core.claude_keys`) is read only by ...", "agentic_librarian.api", False),
+        ('"""Only `core.claude_keys` decrypts."""', "agentic_librarian.api", False),
+        ('def f():\n    """Reads `core.claude_keys`."""\n    return 1', "agentic_librarian.api", False),
+        ("from agentic_librarian.core import claude_models, budgets", "agentic_librarian.api", False),
+        ("from .claude_models import PRESETS", "agentic_librarian.core", False),
     ],
 )
-def test_the_source_pin_sees_every_way_of_naming_the_module(source: str, names: bool) -> None:
-    assert bool(_NAMES_THE_STORE.search(source)) is names
+def test_the_source_pin_sees_every_way_of_naming_the_module(source: str, package: str, names: bool) -> None:
+    assert _names_the_store(source, package) is names
+
+
+def test_a_files_package_is_read_from_its_path() -> None:
+    assert _package_of(SRC / "agentic_librarian" / "api" / "main.py") == "agentic_librarian.api"
+    assert _package_of(SRC / "agentic_librarian" / "core" / "__init__.py") == "agentic_librarian.core"
+    assert _package_of(REPO / "scripts" / "clean_tags.py") == ""
 
 
 def test_a_fresh_process_loads_no_kms_client_and_the_api_loads_no_key_store() -> None:
@@ -447,7 +650,7 @@ print(json.dumps({"api": api, "control": control}))
 # --- 5. The real client's shapes (CI only: the package is installed from the lock there) --------------------------
 
 
-def test_the_requests_and_responses_have_the_fields_the_store_uses() -> None:
+def test_the_requests_and_responses_have_the_fields_the_store_uses_and_the_pinned_loggers_exist() -> None:
     """The fake mirrors these shapes; this pins them to the locked `google-cloud-kms`. Each request dict the store
     sends is built into the real request type (a misspelt field raises), and the real response types go through the
     store's checks."""
@@ -482,6 +685,15 @@ def test_the_requests_and_responses_have_the_fields_the_store_uses() -> None:
     for method in ("encrypt", "decrypt"):
         parameters = inspect.signature(getattr(kms.KeyManagementServiceClient, method)).parameters
         assert {"request", "retry", "timeout"} <= set(parameters), method
+    # The loggers the store pins are the ones the real transport and client log with (module `_LOGGER`s).
+    import importlib
+
+    transport = importlib.import_module(claude_keys.TRANSPORT_LOGGER)
+    assert transport._LOGGER.name == claude_keys.TRANSPORT_LOGGER
+    assert hasattr(transport, "_LoggingClientInterceptor")  # the interceptor the guard is about still exists
+    for name in claude_keys.KMS_LOGGERS:
+        module = importlib.import_module(name)
+        assert module._LOGGER.name == name, name
 
 
 def test_new_reader_ids_bind_differently(store: KeyStore) -> None:

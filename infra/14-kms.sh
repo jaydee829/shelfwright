@@ -15,8 +15,12 @@
 #
 # The deploy then sets KMS_KEY_NAME=projects/${PROJECT_ID}/locations/${REGION}/keyRings/librarian/cryptoKeys/reader-keys
 # (slice S6). Once a reader's key is sealed with this key, the service must never be pointed at another key name: rows
-# sealed with any other are refused. Rotating by key version is safe (the name stays); never destroy a version that
-# still seals rows.
+# sealed with any other are refused.
+#
+# No rotation period is set, so KMS never rotates this key on its own (a decision, ADR-149): what it seals are readers'
+# own API keys, which each reader rotates at Anthropic and replaces in Settings, and a rotation here would not re-seal
+# the rows already stored. A manual new version, or a rotation period added later, stays readable (decrypt names the
+# key, not a version); never destroy a version that still seals rows.
 #
 # One-shot like the other scripts: a re-run fails on ALREADY_EXISTS. It refuses before creating anything when the key
 # ring or key already exists, or the runtime account is missing.

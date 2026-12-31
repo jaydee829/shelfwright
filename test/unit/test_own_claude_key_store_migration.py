@@ -93,3 +93,12 @@ def test_rows_built_the_way_todays_code_builds_them_hand_the_insert_none_of_the_
 
     assert not set(CREDENTIAL_COLUMNS) & set(inspect(credential).dict)
     assert "turn_id" not in inspect(row).dict
+
+
+def test_the_cap_check_holds_exactly_1_to_200_in_the_model_and_the_migration() -> None:
+    """Both bounds, inclusive, in the exact words: `>= 1` and `<= 200`, an empty cap allowed."""
+    expected = "daily_cap IS NULL OR (daily_cap >= 1 AND daily_cap <= 200)"
+    assert expected == models.CLAUDE_DAILY_CAP_CHECK_SQL
+    assert f'"{expected}"' in _body("upgrade")
+    (check,) = [c for c in models.UserCredential.__table__.constraints if c.name == "ck_user_credentials_daily_cap"]
+    assert str(check.sqltext) == expected

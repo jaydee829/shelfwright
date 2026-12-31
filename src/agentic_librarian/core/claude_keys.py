@@ -15,7 +15,12 @@ Lifted from the parked key work (`feat/byok`, `core/byok.py`, PR #157), with wha
   no cause and no context, and from a frame whose locals hold the key only as a `ReaderKey`: the KMS request and
   response (which hold the plaintext) live in a helper that has returned by then. Logs name the reason and the
   exception's class, never its message.
-- **Integrity.** CRC32C checksums go with each request and are checked on each response, as Google's samples do.
+- **Integrity.** CRC32C checksums go with each request and are checked on each response, as Google's samples do; a
+  response that cannot be checked is `integrity`.
+- **The KMS client's own logging.** Its gRPC interceptor would log whole requests and responses at DEBUG
+  (`TRANSPORT_LOGGER`). The client's loggers are pinned to WARNING without propagation before it is built, and every
+  call is refused (`logging_unsafe`) while `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` is set or any of them is enabled for
+  DEBUG. Operator rule: never set that variable on the service.
 
 Who may decrypt (spec "Security and privacy"): only the Claude web backend at the start of that reader's own turn, and
 the key endpoints for that reader. `test_claude_keys.py` reads the source tree and fails if any other module names this
@@ -44,7 +49,22 @@ KMS_SECONDS = 5.0
 # Longer than any Anthropic key; refuses a pasted page before it reaches KMS.
 MAX_KEY_LENGTH = 512
 
-Reason = Literal["not_configured", "key_name_mismatch", "kms_failed", "integrity", "bad_input"]
+# google-cloud-kms's generated gRPC transport attaches a `_LoggingClientInterceptor` to every channel. Per call, when
+# its module logger is enabled for DEBUG, it serialises the whole request and response into a debug record: an
+# encrypt's plaintext, a decrypt's plaintext. `google.api_core.client_logging.initialize_logging`, run when a client is
+# built, gives the loggers named by `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` DEBUG and a stdout handler, but only loggers not
+# configured already (a level, a handler, or propagate off). Read from the published source on 31 Dec 2026
+# (transports/grpc.py, client.py, google/api_core/client_logging.py). These are the modules' `_LOGGER` names.
+TRANSPORT_LOGGER = "google.cloud.kms_v1.services.key_management_service.transports.grpc"
+KMS_LOGGERS = (
+    TRANSPORT_LOGGER,
+    "google.cloud.kms_v1.services.key_management_service.transports.grpc_asyncio",
+    "google.cloud.kms_v1.services.key_management_service.transports.rest",
+    "google.cloud.kms_v1.services.key_management_service.client",
+)
+LOGGING_SCOPE_SETTING = "GOOGLE_SDK_PYTHON_LOGGING_SCOPE"
+
+Reason = Literal["not_configured", "key_name_mismatch", "kms_failed", "integrity", "bad_input", "logging_unsafe"]
 
 _VENDOR = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>: a crypto key, never one of its versions.
@@ -173,6 +193,9 @@ class KeyStore:
     def _kms(self) -> Any:
         with self._lock:
             if self._client is None:
+                # Before the client exists: the library's logging set-up skips a logger that already has a level or
+                # does not propagate, so the pin holds whatever `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` asks for.
+                pin_kms_loggers()
                 self._client = self._client_factory()
             return self._client
 
@@ -180,7 +203,8 @@ class KeyStore:
         """Encrypts a reader's key for their row.
 
         Raises:
-            KeyStoreError: `bad_input`, `kms_failed` or `integrity`.
+            KeyStoreError: `bad_input`, `logging_unsafe` (the KMS client could log the request; no call is made),
+                `kms_failed` or `integrity`.
         """
         if not isinstance(key, ReaderKey):
             _refuse("bad_input")
@@ -200,8 +224,9 @@ class KeyStore:
             vendor: The row's vendor.
 
         Raises:
-            KeyStoreError: `key_name_mismatch`, `bad_input`, `kms_failed` (KMS refused, which is what a binding that
-                does not match looks like) or `integrity`.
+            KeyStoreError: `key_name_mismatch`, `bad_input`, `logging_unsafe` (the KMS client could log the
+                response; no call is made), `kms_failed` (KMS refused, which is what a binding that does not match
+                looks like) or `integrity`.
         """
         if kms_key_name != self._key_name:
             logger.warning("key store: a row was sealed with another KMS key; refused")
@@ -219,62 +244,110 @@ def _refuse(reason: Reason) -> NoReturn:
     raise KeyStoreError(reason)
 
 
+def pin_kms_loggers() -> None:
+    """Sets the KMS client's module loggers to WARNING with propagation off, so its interceptor never logs a request
+    or response through them or their parents."""
+    for name in KMS_LOGGERS:
+        pinned = logging.getLogger(name)
+        pinned.setLevel(logging.WARNING)
+        pinned.propagate = False
+
+
+def logging_unsafe() -> bool:
+    """Whether a KMS call now could put the key in a log: the logging-scope setting is set, or any of the client's
+    loggers is enabled for DEBUG (the interceptor's own test, `isEnabledFor(DEBUG)` on its module logger, which reads
+    the parents' levels when its own is unset). Checked before every call; the store fails closed."""
+    if os.environ.get(LOGGING_SCOPE_SETTING, "").strip():
+        return True
+    return any(logging.getLogger(name).isEnabledFor(logging.DEBUG) for name in KMS_LOGGERS)
+
+
 def _encrypt(store: KeyStore, key: ReaderKey, aad: bytes) -> bytes | Reason:
-    """The KMS encrypt call. The request and response, which hold the plaintext, are locals of this frame alone, and an
-    error is turned into a reason here, so nothing raised past it can reach them."""
+    """The KMS encrypt call. The plaintext and the response are locals of this frame alone, cleared in `finally` (so a
+    cancellation that leaves through here holds neither); an error is turned into a reason here and dropped, so
+    nothing raised past it can reach them."""
+    plaintext: bytes | None = None
+    response: Any = None
     try:
-        plaintext = key.reveal().encode("utf-8")
-        response = store._kms().encrypt(
-            request={
-                "name": store.kms_key_name,
-                "plaintext": plaintext,
-                "plaintext_crc32c": crc32c(plaintext),
-                "additional_authenticated_data": aad,
-                "additional_authenticated_data_crc32c": crc32c(aad),
-            },
-            retry=None,
-            timeout=KMS_SECONDS,
-        )
-        ciphertext = bytes(response.ciphertext)
-        ok = (
-            response.verified_plaintext_crc32c is True
-            and response.verified_additional_authenticated_data_crc32c is True
-            and int(response.ciphertext_crc32c) == crc32c(ciphertext)
-            and str(response.name).startswith(store.kms_key_name + "/cryptoKeyVersions/")
-        )
-    except Exception as error:  # noqa: BLE001 - one fixed reason; the error, which may quote the request, is dropped
-        logger.warning("key store: KMS encrypt failed (%s)", type(error).__name__)
-        return "kms_failed"
-    if not ok:
-        logger.warning("key store: KMS encrypt response failed its integrity checks")
-        return "integrity"
-    return ciphertext
+        try:
+            client = store._kms()
+            if logging_unsafe():
+                logger.warning("key store: the KMS client's logging could record keys; refused without a call")
+                return "logging_unsafe"
+            plaintext = key.reveal().encode("utf-8")
+            response = client.encrypt(
+                request={
+                    "name": store.kms_key_name,
+                    "plaintext": plaintext,
+                    "plaintext_crc32c": crc32c(plaintext),
+                    "additional_authenticated_data": aad,
+                    "additional_authenticated_data_crc32c": crc32c(aad),
+                },
+                retry=None,
+                timeout=KMS_SECONDS,
+            )
+        except Exception as error:  # noqa: BLE001 - one fixed reason; the error, which may quote the request, is dropped
+            logger.warning("key store: KMS encrypt failed (%s)", type(error).__name__)
+            return "kms_failed"
+        try:
+            ciphertext = bytes(response.ciphertext)
+            ok = (
+                response.verified_plaintext_crc32c is True
+                and response.verified_additional_authenticated_data_crc32c is True
+                and response.ciphertext_crc32c is not None
+                and int(response.ciphertext_crc32c) == crc32c(ciphertext)
+                and str(response.name).startswith(store.kms_key_name + "/cryptoKeyVersions/")
+            )
+        except Exception as error:  # noqa: BLE001 - a response we cannot check is refused, closed
+            logger.warning("key store: KMS encrypt response could not be checked (%s)", type(error).__name__)
+            ok = False
+        if not ok:
+            logger.warning("key store: KMS encrypt response failed its integrity checks")
+            return "integrity"
+        return ciphertext
+    finally:
+        plaintext = None
+        response = None
 
 
 def _decrypt(store: KeyStore, ciphertext: bytes, aad: bytes) -> ReaderKey | Reason:
     """The KMS decrypt call; as `_encrypt`, nothing of the response leaves this frame but a `ReaderKey`."""
+    plaintext: bytes | None = None
+    response: Any = None
     try:
-        response = store._kms().decrypt(
-            request={
-                "name": store.kms_key_name,
-                "ciphertext": ciphertext,
-                "ciphertext_crc32c": crc32c(ciphertext),
-                "additional_authenticated_data": aad,
-                "additional_authenticated_data_crc32c": crc32c(aad),
-            },
-            retry=None,
-            timeout=KMS_SECONDS,
-        )
-        plaintext = bytes(response.plaintext)
-        ok = int(response.plaintext_crc32c) == crc32c(plaintext)
-        key = ReaderKey(plaintext.decode("utf-8")) if ok else None
-    except Exception as error:  # noqa: BLE001 - as in _encrypt
-        logger.warning("key store: KMS decrypt failed (%s)", type(error).__name__)
-        return "kms_failed"
-    if key is None:
-        logger.warning("key store: KMS decrypt response failed its integrity check")
-        return "integrity"
-    return key
+        try:
+            client = store._kms()
+            if logging_unsafe():
+                logger.warning("key store: the KMS client's logging could record keys; refused without a call")
+                return "logging_unsafe"
+            response = client.decrypt(
+                request={
+                    "name": store.kms_key_name,
+                    "ciphertext": ciphertext,
+                    "ciphertext_crc32c": crc32c(ciphertext),
+                    "additional_authenticated_data": aad,
+                    "additional_authenticated_data_crc32c": crc32c(aad),
+                },
+                retry=None,
+                timeout=KMS_SECONDS,
+            )
+        except Exception as error:  # noqa: BLE001 - as in _encrypt
+            logger.warning("key store: KMS decrypt failed (%s)", type(error).__name__)
+            return "kms_failed"
+        key: ReaderKey | None = None
+        try:
+            plaintext = bytes(response.plaintext)
+            if response.plaintext_crc32c is not None and int(response.plaintext_crc32c) == crc32c(plaintext):
+                key = ReaderKey(plaintext.decode("utf-8"))
+        except Exception as error:  # noqa: BLE001 - not UTF-8, not a key, or no checksum: refused, closed
+            logger.warning("key store: KMS decrypt response could not be checked (%s)", type(error).__name__)
+        if key is None:
+            logger.warning("key store: KMS decrypt response failed its integrity check")
+            return "integrity"
+        return key
+    finally:
+        plaintext = None
+        response = None
 
 
 def _kms_client() -> Any:

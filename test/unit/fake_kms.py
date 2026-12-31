@@ -3,7 +3,8 @@
 Strict where the parked fake was not (it reversed the bytes and ignored the binding, so its tests passed without one):
 a ciphertext is an opaque random token that remembers the plaintext, the crypto key and the additional authenticated
 data it was sealed with, and decrypt refuses unless the request names the same key AND the same data, as KMS does. It
-checks the request's CRC32C fields and fills the response's. Its errors quote the request, as a careless real error
+checks the request's CRC32C fields and fills the response's. `retry` and `timeout` are keyword-only with no default, and
+asserted, so a call that drops `retry=None` (the client's own retries) or the deadline fails every test. Its errors quote the request, as a careless real error
 might, so a test can show that nothing of them leaves the store.
 """
 
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import google_crc32c
+
+from agentic_librarian.core.claude_keys import KMS_SECONDS
 
 
 def _crc(data: bytes) -> int:
@@ -35,9 +38,9 @@ class FakeKms:
     # Damage a response field, to test the store's integrity checks.
     tamper: str | None = None
 
-    def encrypt(self, *, request: dict, retry: object = None, timeout: float | None = None) -> SimpleNamespace:
+    def encrypt(self, *, request: dict, retry: object, timeout: float) -> SimpleNamespace:
         self.calls.append(("encrypt", dict(request)))
-        assert retry is None and timeout is not None
+        assert retry is None and timeout == KMS_SECONDS
         if self.fail_with is not None:
             raise self.fail_with
         name, plaintext, aad = request["name"], request["plaintext"], request["additional_authenticated_data"]
@@ -60,13 +63,15 @@ class FakeKms:
             response.verified_plaintext_crc32c = False
         elif self.tamper == "verified_aad":
             response.verified_additional_authenticated_data_crc32c = False
+        elif self.tamper == "unset_ciphertext_crc32c":
+            response.ciphertext_crc32c = None  # an unset wrapper field reads as None
         elif self.tamper == "name":
             response.name = "projects/p/locations/l/keyRings/r/cryptoKeys/other/cryptoKeyVersions/1"
         return response
 
-    def decrypt(self, *, request: dict, retry: object = None, timeout: float | None = None) -> SimpleNamespace:
+    def decrypt(self, *, request: dict, retry: object, timeout: float) -> SimpleNamespace:
         self.calls.append(("decrypt", dict(request)))
-        assert retry is None and timeout is not None
+        assert retry is None and timeout == KMS_SECONDS
         if self.fail_with is not None:
             raise self.fail_with
         ciphertext, aad = request["ciphertext"], request["additional_authenticated_data"]
@@ -85,4 +90,9 @@ class FakeKms:
         response = SimpleNamespace(plaintext=plaintext, plaintext_crc32c=_crc(plaintext))
         if self.tamper == "plaintext_crc32c":
             response.plaintext_crc32c += 1
+        elif self.tamper == "unset_plaintext_crc32c":
+            response.plaintext_crc32c = None
+        elif self.tamper == "non_utf8":
+            response.plaintext = bytes([0xFF, 0xFE]) + plaintext
+            response.plaintext_crc32c = _crc(response.plaintext)
         return response

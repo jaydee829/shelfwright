@@ -1893,8 +1893,13 @@ source and the API documentation of 2026-12-29:
   empty reads as off, `balanced`, 30, working. Mapped deferred + FetchedValue (rule 11). Runbook:
   `docs/runbooks/own-claude-key-migration.md`. Back up, migrate, merge, deploy.
 - **KMS key:** `infra/14-kms.sh` (the owner's, not run yet): ring `librarian`, key `reader-keys` in us-central1,
-  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key alone for `librarian-api-runtime`. Never point the service
-  at another key name once rows exist.
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key alone for `librarian-api-runtime`; no rotation period
+  (ADR-149). Never point the service at another key name once rows exist.
+- **Operator rule: never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` on the service**, nor run the `google` loggers at DEBUG.
+  The KMS client's gRPC interceptor logs whole requests and responses (plaintext keys) when its module logger
+  (`google.cloud.kms_v1.services.key_management_service.transports.grpc`) is enabled for DEBUG. The store pins the
+  KMS loggers to WARNING without propagation before building the client and refuses every call (`logging_unsafe`)
+  while the setting is present or any of them is enabled for DEBUG.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

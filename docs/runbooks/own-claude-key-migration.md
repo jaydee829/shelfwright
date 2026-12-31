@@ -10,6 +10,11 @@ the check scans `user_credentials`, which is empty. While it waits for its locks
 calls that write `usage` queue behind it; a lock timeout rolls everything back together, and the upgrade can simply be
 run again.
 
+**Operator rule, from now on: never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` on the service** (nor run it with the
+`google` loggers at DEBUG). Google's KMS client would log every request and response it sends, a reader's plaintext key
+included. The key store refuses every KMS call while that setting is present or those loggers are enabled for DEBUG
+(ADR-149), so breaking the rule stops own-key turns rather than leaking keys.
+
 **What it does not do:** no KMS key, no IAM, no deploy setting. Nothing reads or writes the new columns until later
 slices; slice 1's image never touches them on a request path.
 
@@ -29,11 +34,13 @@ gcloud sql backups list --instance=librarian-sql --limit=1   # note the id; stat
 ## 2. Pre-checks: one script that refuses on any other state
 
 Run from the PR's checkout, with `DATABASE_URL` in the environment for this command only. It reads only (a read-only
-transaction) and prints counts, never a row. It exits non-zero, naming the check, on anything but the expected state.
+transaction) and prints counts and names, never a row. It exits non-zero, naming the check, on anything but the expected
+state. It writes the counts and the names of both tables' indexes and constraints (never the database URL, never a row)
+to `own-key-precheck.json` in the checkout, for step 4 to compare against.
 
 ```bash
 uv run python - <<'EOF'
-import os, subprocess, sys
+import json, os, subprocess, sys
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -42,10 +49,24 @@ from sqlalchemy import create_engine, text
 FILE = "alembic/versions/f9a0b1c2d3e4_own_claude_key_store.py"
 REVIEWED_BLOB = "e5e4badfa80c5cb9ec9d8e13a6ec4ec140b24345"  # git hash-object of the reviewed file
 CREDENTIAL_COLUMNS = ("key_hint", "enabled", "preset", "daily_cap", "status", "status_reason", "status_at")
+TABLES = ("usage", "user_credentials")
 
 
 def refuse(why: str) -> None:
     sys.exit(f"REFUSED: {why}")
+
+
+def names(connection, table: str) -> dict:
+    indexes = connection.execute(
+        text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = :t"), {"t": table}
+    ).scalars().all()
+    constraints = connection.execute(
+        text(
+            "SELECT conname FROM pg_constraint WHERE conrelid = to_regclass(:t)"
+        ),
+        {"t": f"public.{table}"},
+    ).scalars().all()
+    return {"indexes": sorted(indexes), "constraints": sorted(constraints)}
 
 
 blob = subprocess.run(["git", "hash-object", FILE], capture_output=True, text=True, check=True).stdout.strip()
@@ -63,27 +84,25 @@ with engine.connect() as connection:
     present = connection.execute(
         text(
             "SELECT table_name || '.' || column_name FROM information_schema.columns"
-            " WHERE (table_name = 'user_credentials' AND column_name = ANY(:names))"
-            " OR (table_name = 'usage' AND column_name = 'turn_id')"
+            " WHERE table_schema = 'public' AND ("
+            " (table_name = 'user_credentials' AND column_name = ANY(:names))"
+            " OR (table_name = 'usage' AND column_name = 'turn_id'))"
         ),
         {"names": list(CREDENTIAL_COLUMNS)},
     ).scalars().all()
     if present:
         refuse(f"columns already present: {sorted(present)}")
-    check = connection.execute(
-        text("SELECT count(*) FROM pg_constraint WHERE conname = 'ck_user_credentials_daily_cap'")
-    ).scalar_one()
-    if check:
+    snapshot = {table: names(connection, table) for table in TABLES}
+    if "ck_user_credentials_daily_cap" in snapshot["user_credentials"]["constraints"]:
         refuse("the daily-cap check already exists")
-    credentials = connection.execute(text("SELECT count(*) FROM user_credentials")).scalar_one()
-    if credentials:
-        refuse(f"user_credentials holds {credentials} rows; nothing on main writes it, so read why first")
-    usage_rows = connection.execute(text("SELECT count(*) FROM usage")).scalar_one()
+    counts = {table: connection.execute(text(f"SELECT count(*) FROM public.{table}")).scalar_one() for table in TABLES}
+    if counts["user_credentials"]:
+        refuse(f"user_credentials holds {counts['user_credentials']} rows; nothing on main writes it, so read why first")
 engine.dispose()
-print(
-    "OK: prod at e8f9a0b1c2d3, single head f9a0b1c2d3e4, reviewed file, columns and check absent,"
-    f" user_credentials=0, usage={usage_rows}"
-)
+with open("own-key-precheck.json", "w", encoding="utf-8") as out:
+    json.dump({"counts": counts, "names": snapshot}, out, indent=2, sort_keys=True)
+print(f"OK: prod at e8f9a0b1c2d3, single head f9a0b1c2d3e4, reviewed file, columns and check absent, counts={counts}")
+print(f"names={json.dumps(snapshot, sort_keys=True)}")
 EOF
 ```
 
@@ -95,13 +114,83 @@ uv run alembic upgrade head      # expect: e8f9a0b1c2d3 -> f9a0b1c2d3e4
 
 A lock timeout ("canceling statement due to lock timeout") changes nothing: run it again.
 
-## 4. Read back (read-only), then stop the proxy
+## 4. Read back: one script that refuses on any other state, then stop the proxy
 
-The same connection pattern as step 2, checking: `alembic_version` is `f9a0b1c2d3e4`; `user_credentials` has the seven
-columns and `usage` has `turn_id`, each `is_nullable = 'YES'` with `column_default IS NULL`
-(`information_schema.columns`); `ck_user_credentials_daily_cap` exists (`pg_constraint`); `user_credentials` still has 0
-rows and `usage` the count step 2 printed (or more, from chat since); the indexes of both tables (`pg_indexes`) are the
-same as before. Stop the proxy.
+The same shape as step 2: `DATABASE_URL` for this command only, a read-only transaction, counts and names printed,
+never a row or the URL. It reads step 2's `own-key-precheck.json` and exits non-zero, naming the check, unless:
+production is at `f9a0b1c2d3e4`; the eight new columns exist in `public` with `is_nullable = 'YES'` and no default; the
+check exists; `user_credentials` still has 0 rows and as many as before; `usage` has at least as many rows as before (chat
+keeps writing it between the two steps, so equality is checked only for `user_credentials`); and each table's indexes and
+constraints are step 2's plus exactly `ck_user_credentials_daily_cap` on `user_credentials`.
+
+```bash
+uv run python - <<'EOF'
+import json, os, sys
+
+from sqlalchemy import create_engine, text
+
+EXPECTED = {
+    ("user_credentials", name)
+    for name in ("key_hint", "enabled", "preset", "daily_cap", "status", "status_reason", "status_at")
+} | {("usage", "turn_id")}
+TABLES = ("usage", "user_credentials")
+NEW_CHECK = "ck_user_credentials_daily_cap"
+
+
+def refuse(why: str) -> None:
+    sys.exit(f"REFUSED: {why}")
+
+
+def names(connection, table: str) -> dict:
+    indexes = connection.execute(
+        text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = :t"), {"t": table}
+    ).scalars().all()
+    constraints = connection.execute(
+        text("SELECT conname FROM pg_constraint WHERE conrelid = to_regclass(:t)"), {"t": f"public.{table}"}
+    ).scalars().all()
+    return {"indexes": sorted(indexes), "constraints": sorted(constraints)}
+
+
+with open("own-key-precheck.json", encoding="utf-8") as saved:
+    before = json.load(saved)
+engine = create_engine(os.environ["DATABASE_URL"])
+with engine.connect() as connection:
+    connection.execute(text("SET TRANSACTION READ ONLY"))
+    version = connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+    if version != ["f9a0b1c2d3e4"]:
+        refuse(f"production is at {version}, not f9a0b1c2d3e4")
+    rows = connection.execute(
+        text(
+            "SELECT table_name, column_name, is_nullable, column_default FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name IN ('usage', 'user_credentials')"
+        )
+    ).all()
+    found = {(table, column): (nullable, default) for table, column, nullable, default in rows}
+    missing = sorted(EXPECTED - set(found))
+    if missing:
+        refuse(f"columns missing: {missing}")
+    wrong = sorted(key for key in EXPECTED if found[key] != ("YES", None))
+    if wrong:
+        refuse(f"columns not nullable or with a default: {wrong}")
+    after = {table: names(connection, table) for table in TABLES}
+    counts = {table: connection.execute(text(f"SELECT count(*) FROM public.{table}")).scalar_one() for table in TABLES}
+engine.dispose()
+if counts["user_credentials"] != 0 or counts["user_credentials"] != before["counts"]["user_credentials"]:
+    refuse(f"user_credentials has {counts['user_credentials']} rows, before {before['counts']['user_credentials']}")
+if counts["usage"] < before["counts"]["usage"]:
+    refuse(f"usage has {counts['usage']} rows, fewer than before ({before['counts']['usage']})")
+for table in TABLES:
+    if after[table]["indexes"] != before["names"][table]["indexes"]:
+        refuse(f"{table} indexes changed: {before['names'][table]['indexes']} -> {after[table]['indexes']}")
+    added = {NEW_CHECK} if table == "user_credentials" else set()
+    expected = sorted(set(before["names"][table]["constraints"]) | added)
+    if after[table]["constraints"] != expected:
+        refuse(f"{table} constraints are {after[table]['constraints']}, expected {expected}")
+print(f"OK: prod at f9a0b1c2d3e4, eight columns nullable with no default, the check present, counts={counts}")
+EOF
+```
+
+Stop the proxy. `own-key-precheck.json` holds counts and index and constraint names only; delete it when done.
 
 ## 5. Health of the PREVIOUS image, before any merge
 
