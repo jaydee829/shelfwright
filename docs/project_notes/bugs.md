@@ -24,10 +24,18 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   reader had asked for the thing. A refusal among the wishes took the other path: never questioned, never told, so M1
   ("I'm torn between a fantasy and a romance", "non-romance fantasy" beside "a romance or a mystery") got no romance.
 - **Solution**: rule C, the owner's decision of 31 Dec (ADR-143). One check for every collision, from either list:
-  questioned only when the reader's latest message plainly asks for the thing (clause by clause, "I'd like" asks);
-  otherwise held for the whole reply, with a sentence under `unsettled` that says so. Counts `collisions_held` /
-  `collisions_asked` in the record and the eval's report. 17 existing test functions changed on purpose (PR text lists them):
-  most set up a take-back with a message that refused the thing ("I need a break from war books"), which now holds.
+  questioned only when the reader's latest message plainly asks for the thing by a narrow, positive test
+  (`phrases.reader_asks_for`: an asking phrase right before the thing as a word of its own, and no refusing, avoiding or
+  comparing turn of phrase anywhere in the message); otherwise held for the whole reply, with a sentence under
+  `unsettled` that says so. Counts `collisions_held` / `collisions_asked` / `collisions_given_up`, each refusal once a
+  turn, in the record and the eval's report. 18 existing test functions changed on purpose (PR text lists them): most
+  set up a take-back with a message that refused the thing ("I need a break from war books"), which now holds.
+- **The first version was a regression (review of PR #446):** it read "questioned" as "no refusing word in a clause
+  that names the thing", and read "I'd like" as asking. On refusals among the wishes, which main always held, 16
+  messages were then questioned and let go by the Librarian's silence: "I would like to stay away from war", "I'd like
+  to give romance a miss", "I'd like a thriller over a romance", "War? No thanks.", "hard pass", "I'm sick of war", "I
+  loved War and Peace" and more. A check that decides to LET GO must be a positive list of what asks, not the absence
+  of what refuses: every refusing wording the list lacks then lets a promise go.
 - **Prevention**: residuals in ADR-143. A doubt that a silence resolves must check that the reader asked for the thing,
   not that a word was shared; a scenario table run through the real tool on main before the build caught that the
   live avoid path, not only the reviewed wishes path, broke the promise.

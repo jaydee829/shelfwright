@@ -11207,17 +11207,35 @@ up to $0.09 a search for books in searches alone).
 - The owner decided between three rules on 31 Dec 2026 ("409: rule c").
 
 **Decision (rule C, decided by the owner on 31 Dec 2026):** one check for every collision, whichever list the refusal
-came from (the Librarian's `avoid`, the Analyst's avoid list, a refusal among its wishes; `cycle._settle_collision`):
-- It may be QUESTIONED only when the reader's latest message plainly asks for the thing (`phrases.plainly_asks_for`
-  with `like_asks`): some clause names it, and no clause that names it holds a refusing or comparing word. Clauses end
-  at punctuation. "I like", "I'd like", "I would like", "we'd like" ask; any other "like" compares ("something like
-  X"). Then, as before: held in this search, the Librarian told to search again without it, let go if it does.
+came from (the Librarian's `avoid`, the Analyst's avoid list, a refusal among its wishes; `cycle._settle_collision`).
+- It may be QUESTIONED only when the reader's latest message (never the Librarian's words) plainly asks for the thing,
+  by a narrow, positive test (`phrases.reader_asks_for`). All of these must hold:
+  - no turn of phrase anywhere in the message refuses, avoids or compares, whether or not it names the thing: `_NO`,
+    any "non-", the comparing words of `_NOT_A_WISH`, and `phrases.AVOIDING` (stay away, steer/stay/keep clear, clear
+    of, away from, a miss, pass, had my/our/enough, fill of, sick of, fed up, done with, rather, instead, nope, nah,
+    over), one test for each entry;
+  - in one clause (clauses end at punctuation) an asking phrase is followed by words that name the thing: want,
+    "I'd / I would / we'd like" (never "like to <verb>", which stays a refusing "like"), give me, looking for, in the
+    mood for, up for, recommend (me), how about, let's try, something with, more, torn between. The words it asks for
+    stop at "set", "in", "about", "with" and the like, or after eight words;
+  - the thing is a word of its own there: not inside a joined word ("post-war"), not a different word that `_SAME`
+    joins to it ("romantic"), not in double quotes, not capitalised after the clause's first word ("War and Peace").
+  A bare mention never asks ("War? ...", "set in post-war Britain", "I loved War and Peace"). Then, as before: held in
+  this search, the Librarian told to search again without it, let go if it does.
 - Otherwise it HOLDS for the whole reply. Nothing is put in doubt, so the Librarian's silence in a second search does
   not let it go; the Librarian is told that it holds (one sentence under `unsettled`), so it can say so or ask.
-- ADR-124's one immediate give-up is unchanged: a limit the Librarian passed, a wish that is that thing and no more,
-  and a plain ask in the reader's message (read without `like_asks`, as before).
-- The record counts `collisions_held` and `collisions_asked` (no words), and the eval's report shows them under "What
-  the searches for books did".
+- ADR-124's immediate give-up is exactly as on main (`plainly_asks_for`, which reads "I'd like" as a comparison).
+- The record counts, each refusal once a turn (the first search where it collided; `TurnState.first_collision`):
+  `collisions_held`, `collisions_asked` and `collisions_given_up` (the give-up at once, which asks nobody). No words.
+  The eval report's "What the searches for books did" has one row for the three.
+- M1 ("I'm torn between a fantasy and a romance. Surprise me!") is questioned: "torn between" is on the asking list.
+
+**What the review of the first version found:** it read "questioned" as "no refusing word in a clause that names the
+thing", with "I'd like" as asking. On refusals the Analyst wrote among its wishes that was a REGRESSION against main:
+"I would like to stay away from war", "I'd like to give romance a miss", "War? No thanks.", "hard pass", "sick of", "I
+loved War and Peace" (with a refusal from earlier in the chat) and others were questioned, and the Librarian's silence
+let them go. The narrow test above holds every one, on both lists and whether the Librarian passed the refusal once or
+never (`test_find_books_collisions.py`).
 
 **Alternatives considered:**
 - **A, no change:** breaks promises today (S7 with war under `avoid`; M3, M4 when the Librarian is silent) and gives
@@ -11228,10 +11246,14 @@ came from (the Librarian's `avoid`, the Analyst's avoid list, a refusal among it
   clause reader. Why not: a wrong "taken back" breaks a promise; a wrong "held" costs a second message.
 
 **Consequences / residuals:**
-- A refusal worded without naming the thing ("nothing about the fighting") is only asked about, as under A and B.
-- Refusing words `_NO` does not know ("nah", "sick of") count as none; a take-back that does not name the thing, or
-  that shares a clause or a sentence with its old refusal ("I said no romance, but a romance is fine now"), holds
-  until the reader's next message.
+- What is still open: a message with an asking phrase right before the thing AND an avoiding turn of phrase that no
+  list holds ("I'd like a romance. War stories ruin my sleep" is safe, since nothing asks for war; "I want some war
+  stories, they make me ill" questions war). Then the refusal is asked about and a silent Librarian lets it go.
+- Held where the reader may have meant to ask: any message that refuses or compares anything ("I'd like a romance, no
+  gore"), a take-back without an asking phrase ("A romance would be lovely", "romance is fine now"), a genre written
+  with a capital ("I'd like some Fantasy"), words on the avoiding list used in a wish ("a romance to pass the time").
+  Each costs a second message.
+- A refusal worded without naming the thing ("nothing about the fighting") is only asked about, as before.
 - A refusal the Analyst invents among its wishes is held for the reply (#433's filter covers only the avoid list), and
   the Librarian is told; books with the thing are lost for that reply (M5).
 - No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"

@@ -541,6 +541,7 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
         "unsettled": 0,
         "collisions_held": 0,
         "collisions_asked": 0,
+        "collisions_given_up": 0,
         "ideas_refused": 0,
         "open": True,
         "recent": False,

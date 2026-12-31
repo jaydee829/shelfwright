@@ -89,6 +89,7 @@ class TurnState:
     _new_books: int = 0
     _limits: dict[str, None] = field(default_factory=dict)
     _in_doubt: set[frozenset[str]] = field(default_factory=set)
+    _collided: set[frozenset[str]] = field(default_factory=set)
     _brought_in: set[UUID] = field(default_factory=set)
     _tried: list[tuple[int, BookName]] = field(default_factory=list)
     _fell: list[tuple[BookName, str]] = field(default_factory=list)
@@ -125,6 +126,14 @@ class TurnState:
         """The reader may have taken this limit back, and the Librarian is told so with the answer."""
         with self._lock:
             self._in_doubt.add(refused_thing(limit))
+
+    def first_collision(self, limit: str) -> bool:
+        """Whether this is the turn's first search in which a wish named this refusal: it is counted once a turn."""
+        thing = refused_thing(limit)
+        with self._lock:
+            first = thing not in self._collided
+            self._collided.add(thing)
+            return first
 
     def in_doubt(self) -> frozenset[frozenset[str]]:
         """What the Librarian has been told to decide so far: the things that those limits name."""
