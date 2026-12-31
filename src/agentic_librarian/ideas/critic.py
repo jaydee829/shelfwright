@@ -49,7 +49,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import clean_field
-from agentic_librarian.core import claude_models
+from agentic_librarian.core import claude_models, ideas_models
 from agentic_librarian.ideas import reply
 from agentic_librarian.ideas.analyst import MAX_MESSAGE_CHARS, MAX_READING_CHARS, _quoted
 from agentic_librarian.ideas.phrases import holds_a_refusal, plain_wish, refused_thing, wishes_naming
@@ -66,7 +66,7 @@ HELPER = "Critic"
 PROMPT = "critic_ideas"
 # As the Analyst's (`ideas/analyst.py`): a setting and a default for each provider. CRITIC_MODEL names the model of
 # today's Critic and does not apply.
-MODELS = {"gemini": ("CRITIC_IDEAS_MODEL", "gemini-3.5-flash-lite")}
+MODELS = {"gemini": (ideas_models.CRITIC_SETTING, ideas_models.DEFAULT_MODEL)}
 # On Claude (eval only, GH #190) the model of the role whose job this is, by the route's one rule
 # (`core.claude_models.model_of`): `CRITIC_MODEL`, else `CLAUDE_DEFAULT_MODEL`, else Haiku 5.5. ADK's Critic is
 # built but not called when this helper runs in its place (CHAT_CYCLE_CRITIC).
@@ -283,8 +283,7 @@ def model_name(provider: str) -> str | None:
         return claude_models.model_of(CLAUDE_ROLE, os.environ)
     if provider not in MODELS:
         return None
-    setting, default = MODELS[provider]
-    return os.environ.get(setting) or default
+    return ideas_models.gemini_model_of("critic", os.environ)
 
 
 def ask_the_critic(

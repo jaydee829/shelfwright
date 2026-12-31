@@ -29,6 +29,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentic_librarian.core import claude_models as claude_model_rule
+from agentic_librarian.core import ideas_models
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals import money
 from agentic_librarian.evals.cases import Case, Step
@@ -76,11 +77,11 @@ CHAT_SWITCHES: tuple[str, ...] = (
     CYCLE_CRITIC_SWITCH,
     FINDING_SCOUTS_SWITCH,
 )
-# The model that thinks up the ideas (ideas/analyst.MODELS). ``models.analyst`` names the Analyst of
-# today's chat, which nobody calls with CHAT_IDEAS on.
-IDEAS_MODEL_SETTING = "ANALYST_IDEAS_MODEL"
-# The Critic's model (ideas/critic.MODELS), refused when set around a run like the switches.
-CRITIC_MODEL_SETTING = "CRITIC_IDEAS_MODEL"
+# The model that thinks up the ideas (core/ideas_models, as ideas/analyst reads it). ``models.analyst`` names the
+# Analyst of today's chat, which nobody calls with CHAT_IDEAS on.
+IDEAS_MODEL_SETTING = ideas_models.ANALYST_SETTING
+# The Critic's model (core/ideas_models, as ideas/critic reads it), refused when set around a run like the switches.
+CRITIC_MODEL_SETTING = ideas_models.CRITIC_SETTING
 # What the finding scouts need from the environment, as production has it (ADR-131): Hardcover's key, or every Hardcover
 # scout is `not_asked`; Open Library's contact, or its queries take a second each of the imports' pace. Checked for
 # presence only. Never a known setting: `env.<NAME>` records a setting's value.
@@ -436,6 +437,15 @@ def claude_models(config: EvalConfig) -> dict[str, str]:
         raise EvalInputError(str(error)) from None
 
 
+def gemini_helper_models(config: EvalConfig) -> dict[str, str]:
+    """The Gemini model each helper behind ``find_books`` will call (``analyst``, ``critic``, ``web``): the helpers' own
+    rule (``core.ideas_models.gemini_model_of``) over the environment the run will have (``run_environment``), so the
+    estimate prices exactly what the run calls. The web request's is ``models.explorer``, which the run sets as
+    ``GROUNDING_MODEL``."""
+    environment = run_environment(config)
+    return {helper: ideas_models.gemini_model_of(helper, environment) for helper in ideas_models.HELPERS}
+
+
 # --- prices -----------------------------------------------------------------------------------
 
 
@@ -583,12 +593,18 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
     if claude_route(config):
         return _claude_step_estimate_usd(step, config, prices)
     configured = [prices.price_of(config.models[agent]) for agent in AGENTS]
-    for setting in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING):
-        if config.settings.get(setting):
-            configured.append(prices.price_of(config.settings[setting]))
+    ideas = switched_on(config.settings, IDEAS_SWITCH)
+    critic = ideas and switched_on(config.settings, CYCLE_CRITIC_SWITCH)
+    helpers = gemini_helper_models(config)
+    # Every helper the run will ask is priced before the step's kind is looked at, so an unpriced one refuses any run.
+    helper_price = {
+        name: prices.price_of(helpers[name]) for name, asked in (("analyst", ideas), ("critic", critic)) if asked
+    }
     if step.expect is None:
         return 0.0
     librarian = prices.price_of(config.models["librarian"])
+    # The chat agents' dearest only: the helpers are asked only inside find_books, which this estimate places on a
+    # recommending step, each at its own model.
     dearest_in = max(p.input_per_million_usd for p in configured)
     dearest_out = max(p.output_per_million_usd for p in configured)
 
@@ -604,13 +620,15 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
         librarian,
     )
     search_usd = SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
-    if switched_on(config.settings, IDEAS_SWITCH):
-        analyst, web = HELPER_TOKENS[ANALYST_AGENT_NAME], HELPER_TOKENS[EXPLORER_AGENT_NAME]
-        usd += at_dearest(*analyst) + WEB_REQUESTS_PER_SEARCH * (at_dearest(*web) + search_usd)
-        if switched_on(config.settings, CYCLE_CRITIC_SWITCH):
-            usd += at_dearest(*HELPER_TOKENS[CRITIC_AGENT_NAME])
+    if ideas:
+        web = prices.price_of(helpers["web"])
+        usd += _tokens_usd(*HELPER_TOKENS[ANALYST_AGENT_NAME], helper_price["analyst"])
+        usd += WEB_REQUESTS_PER_SEARCH * (_tokens_usd(*HELPER_TOKENS[EXPLORER_AGENT_NAME], web) + search_usd)
+        if critic:
+            usd += _tokens_usd(*HELPER_TOKENS[CRITIC_AGENT_NAME], helper_price["critic"])
         if switched_on(config.settings, FINDING_SCOUTS_SWITCH):
-            usd += at_dearest(*ANALYST_WORDS_TOKENS)  # Hardcover and Open Library charge nothing
+            # Hardcover and Open Library charge nothing
+            usd += _tokens_usd(*ANALYST_WORDS_TOKENS, helper_price["analyst"])
         return usd
     usd += at_dearest(rest * RECOMMEND_TURN_TOKENS[0], rest * RECOMMEND_TURN_TOKENS[1])
     if EXPLORER_AGENT_NAME not in step.expect.tools_none:
@@ -708,7 +726,8 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
       above, and in the place of the rest the calls behind the tool (``HELPER_TOKENS``), the web asked for
       each of the three ideas. A turn may search twice; that is not in the estimate. ``CHAT_CYCLE_CRITIC`` adds the
       Critic's call, ``CHAT_FINDING_SCOUTS`` the Analyst's search words (``ANALYST_WORDS_TOKENS``); the book sources
-      charge nothing.
+      charge nothing. Each of these calls is priced at the model that helper will call (``gemini_helper_models``),
+      never at the dearest, and the helpers' models take no part in the dearest of the other turns (GH #193).
 
     Residual: these are one spike's averages. A Librarian that loops through several rounds
     of the specialists, or an Explorer called more than once, costs more than estimated; the
