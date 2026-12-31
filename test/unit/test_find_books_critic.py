@@ -362,8 +362,8 @@ def test_the_critics_time_is_not_taken_from_the_second_search(look) -> None:
 
     # So a search takes this at most, and the searches of a turn this, beside the 300 seconds after which Cloud Run
     # ends a request.
-    assert LIMITS.whole + LIMITS.critic == 37
-    assert LIMITS.turn + MAX_CALLS * LIMITS.critic == 56
+    assert LIMITS.whole + LIMITS.critic == 44
+    assert LIMITS.turn + MAX_CALLS * LIMITS.critic == 63
 
 
 def test_two_searches_at_the_same_moment_still_give_no_book_twice(look) -> None:
