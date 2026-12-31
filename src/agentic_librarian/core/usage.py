@@ -11,7 +11,9 @@ the context, so the user identity still resolves in the worker thread."""
 from __future__ import annotations
 
 import logging
-import math
+import numbers
+import operator
+from decimal import Decimal
 from uuid import UUID
 
 from agentic_librarian.core.user_context import get_required_user_id
@@ -34,28 +36,32 @@ _INTEGER_MAX = 2**31 - 1
 
 
 def _column_count(value: object) -> int | None:
-    """The value as a count for an INTEGER column, or None when it is not a whole number from 0 to ``_INTEGER_MAX``.
+    """The value as a plain ``int`` for an INTEGER column, or None when it is not a count (``record_llm_call``'s rule).
 
-    Never raises, whatever the value's type does.
+    Never raises, whatever the value's type does: every step, the range check included, is inside the ``try``, and
+    an int subclass (an ``IntEnum``, say) is made a plain ``int`` first, so its own comparisons are never called.
     """
     try:
         if isinstance(value, bool):
             return None
-        if isinstance(value, int):
-            number = value
-        elif isinstance(value, str):
+        if isinstance(value, str):
             digits = value.strip()
             if not (digits.isascii() and digits.isdigit()):
                 return None  # int() would also take "+5", "1_000" and other spellings of a number
             number = int(digits)
-        else:
-            as_float = float(value)  # type: ignore[arg-type]
-            if not math.isfinite(as_float) or not as_float.is_integer():
+        elif isinstance(value, numbers.Integral):
+            number = int(operator.index(value))
+        elif isinstance(value, (float, Decimal, numbers.Rational)):
+            # Compared as itself, not through float, which would round a tiny fraction away.
+            whole = int(value)  # raises on nan and inf
+            if whole != value:
                 return None
-            number = int(value)  # type: ignore[call-overload]
+            number = whole
+        else:
+            return None  # bytes, numpy's bool and anything else are no count
+        return number if 0 <= number <= _INTEGER_MAX else None
     except Exception:  # noqa: BLE001 - a count that cannot be read is left out, never raised
         return None
-    return number if 0 <= number <= _INTEGER_MAX else None
 
 
 def record_llm_call(
@@ -77,11 +83,13 @@ def record_llm_call(
     maps them with ``FetchedValue`` and no eager defaults, so a row without them (every Gemini row) is written by an
     INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2.
 
-    A count is written only when it is a whole number from 0 to 2**31 - 1, the range of its INTEGER column: an int (not
-    a bool), a finite float or Decimal with no fraction (7.0), or a string of digits ("40"). Anything else (a fraction
-    such as 2.9 or "5.0", a negative, nan, inf, 2**31 or more, a bool) is logged by name, never its value, and left out
-    (NULL: not reported, which the eval prices at the dearest input rate); the row is still written with the rest, so
-    a value Postgres would refuse never costs the whole row."""
+    A count is written, as a plain ``int``, only when it is a whole number from 0 to 2**31 - 1 (the range of its
+    INTEGER column) given as an ``int`` or other integral number (not a bool), as a string of ASCII digits (surrounding
+    spaces allowed: " 12 " is 12), or as a ``float``, ``Decimal`` or ``Fraction`` exactly equal to a whole number
+    (7.0), compared as itself. Anything else (a fraction such as 2.9, "5.0" or Decimal("5.0000000000000000001"), a
+    negative, nan, inf, 2**31 or more, a bool or numpy's bool, bytes, any other type) is logged by name, never its
+    value, and left out (NULL: not reported, which the eval prices at the dearest input rate); the row is still written
+    with the rest, so a value Postgres would refuse never costs the whole row."""
     counts: dict[str, int] = {}
     for name, value in (
         ("cache_read_input_tokens", cache_read_input_tokens),

@@ -3,6 +3,8 @@ and NEVER raises — bookkeeping must not kill a conversation."""
 
 import logging
 from decimal import Decimal
+from enum import IntEnum
+from fractions import Fraction
 
 import pytest
 
@@ -160,6 +162,11 @@ def test_numeric_strings_and_floats_are_counted_as_whole_numbers(monkeypatch) ->
         "two",
         "+5",
         "1_000",
+        b"7",  # float() takes bytes; a count does not
+        bytearray(b"7"),
+        Fraction(10**20 + 1, 10**20),  # a fraction too small for float to see
+        Decimal("5.0000000000000000001"),
+        Decimal("sNaN"),  # comparing it raises
         True,  # a bool is not a count, though Python calls it an int
         -1,
         2**31,  # past the INTEGER column: Postgres would refuse the whole row at flush
@@ -201,7 +208,36 @@ def test_a_count_that_does_not_fit_the_column_is_logged_and_left_out_and_the_row
     ]
 
 
-@pytest.mark.parametrize(("given", "kept"), [(0, 0), (2**31 - 1, 2**31 - 1), (7.0, 7), (Decimal("12"), 12), ("40", 40)])
+class _Colour(IntEnum):
+    RED = 3
+
+
+class _BadCompare(int):
+    """An int whose own comparisons raise: it is made a plain int before any is called."""
+
+    def __ge__(self, other: object) -> bool:
+        raise RuntimeError("no comparing")
+
+    __le__ = __lt__ = __gt__ = __eq__ = __ne__ = __ge__  # type: ignore[assignment]
+    __hash__ = int.__hash__
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        (0, 0),
+        (2**31 - 1, 2**31 - 1),
+        (7.0, 7),
+        (Decimal("12"), 12),
+        (Decimal("5.000"), 5),
+        (Fraction(10, 2), 5),
+        ("40", 40),
+        (" 12 ", 12),
+        (_Colour.RED, 3),
+        (_BadCompare(5), 5),
+    ],
+    ids=repr,
+)
 def test_a_whole_number_that_fits_the_column_is_written(monkeypatch, given, kept) -> None:
     from uuid import UUID
 
@@ -215,3 +251,47 @@ def test_a_whole_number_that_fits_the_column_is_written(monkeypatch, given, kept
 
     (row,) = capture.rows
     assert _written(row)["web_search_requests"] == kept
+    assert type(_written(row)["web_search_requests"]) is int  # a plain int, never the subclass
+
+
+class _Unreadable(int):
+    """An int subclass that cannot even be read as an int."""
+
+    def __index__(self) -> int:
+        raise RuntimeError("unreadable")
+
+    __int__ = __index__
+
+
+def test_an_int_subclass_whose_own_readings_raise_is_written_as_its_plain_value(monkeypatch) -> None:
+    from uuid import UUID
+
+    capture = _Capture()
+    monkeypatch.setattr(usage, "db_manager", capture)
+    monkeypatch.setattr(usage, "get_required_user_id", lambda: UUID(int=7))
+    unreadable = _Unreadable(5)
+
+    usage.record_llm_call(
+        vendor="anthropic", model="claude-haiku-5-5", input_tokens=1, output_tokens=1, web_search_requests=unreadable
+    )
+
+    (row,) = capture.rows
+    written = _written(row)
+    # Read as the plain int it holds (operator.index copies an int subclass's value without calling its own methods).
+    assert written["web_search_requests"] == 5 and type(written["web_search_requests"]) is int
+
+
+def test_numpys_bool_is_no_count(monkeypatch) -> None:
+    np = pytest.importorskip("numpy")
+    from uuid import UUID
+
+    capture = _Capture()
+    monkeypatch.setattr(usage, "db_manager", capture)
+    monkeypatch.setattr(usage, "get_required_user_id", lambda: UUID(int=7))
+
+    usage.record_llm_call(
+        vendor="anthropic", model="claude-haiku-5-5", input_tokens=1, output_tokens=1, web_search_requests=np.True_
+    )
+
+    (row,) = capture.rows
+    assert "web_search_requests" not in _written(row)
