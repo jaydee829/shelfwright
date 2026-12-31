@@ -1193,6 +1193,28 @@ SET_ASIDE_FORMAT_REPLY = (
     " question that names the four formats (ebook, audiobook, paperback, hardcover); do not offer a guess for them"
     " to confirm. Then call again with the format they name."
 )
+# GH #429 (owner, 30 Dec 2026): a finished read whose format the reader did not name is logged at once with none.
+# A question per book would make logging past reads a chore, and a read left unlogged until it is answered is lost.
+NO_FORMAT_NOTE = (
+    " The tool did not write a format for this read: it is logged without one. Do not ask the reader for it. If they"
+    " say which format it was (ebook, audiobook, paperback, hardcover), call again with that format and the same date"
+    " to add it, or they can add it on their History page."
+)
+FORMAT_ADDED_REPLY = "'{title}' was logged as completed {date} without a format; it is now logged as {fmt}."
+
+
+def _not_saved(*, rating: int | None, notes: str | None) -> str:
+    """After a format was added to an existing read: what else the call carried and was NOT written (GH #429)."""
+    what = " and ".join(name for name, value in (("rating", rating), ("notes", notes)) if value is not None)
+    if not what:
+        return ""
+    verb, pronoun = ("was", "it") if what == "rating" else ("were", "them")
+    return (
+        f" The {what} sent with this call {verb} NOT saved: only the existing read's format was changed; the reader"
+        f" can set {pronoun} on their History page."
+    )
+
+
 _ASK_REPLIES = (ASK_FORMAT_REPLY, SET_ASIDE_FORMAT_REPLY)
 
 
@@ -1213,10 +1235,27 @@ def _valid_name(value, max_len: int = 500) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
 
 
+def _reader_named_a_format(titles: Sequence[str]) -> bool:
+    """Whether the message the reader just sent speaks of a format (`format_match.mentions_format`); a format word
+    inside the book's title does not count."""
+    texts = _dismissal_texts()
+    return bool(texts) and mentions_format(texts[0], titles)
+
+
+def _entry_format(session, *, user_id: UUID, work_id: UUID) -> str | None:
+    """The format on the reader's active To Read entry for the work, or None (GH #429, ADR-142).
+
+    Trusted as the reader's for a finished read: it is set at Start reading, on the To Read page by the reader, or in
+    chat, where since PR #430 a format the reader did not name is set aside and asked about once. Residual: no column
+    records who chose it, and a chat start from before PR #430 could have stored a model's guess."""
+    entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
+    return canonical_format(entry.format) if entry is not None else None
+
+
 def _reader_format(
     passed: str | None, titles: Sequence[str], *, user_id: UUID, work_id: UUID
 ) -> tuple[str | None, str | None]:
-    """The format a start may take from the call (GH #429).
+    """The format a start or a finished read may take from the call (GH #429).
 
     The model passed a format nobody named to get the call through. In a chat turn the tool sets
     a passed format aside only when the message the reader just sent (`_dismissal_texts`) says
@@ -1239,8 +1278,7 @@ def _reader_format(
     """
     if passed is None or not turn_context.in_turn():
         return passed, None
-    texts = _dismissal_texts()
-    if texts and mentions_format(texts[0], titles):
+    if _reader_named_a_format(titles):
         return passed, None
     conversation_id, turn_id = turn_context.get_turn()
     if format_asks.asked_before(user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, work_id=work_id):
@@ -1372,6 +1410,7 @@ def update_reading_status(
 
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     started: tuple[str, str | None] | None = None
+    in_turn = turn_context.in_turn()
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
@@ -1390,19 +1429,25 @@ def update_reading_status(
                 started = _start_reading(
                     session, user_id=user_id, work_id=work_id, title=stored_title, fmt=fmt, set_aside=set_aside
                 )
+            elif in_turn:
+                # GH #429 (owner, 30 Dec 2026; ADR-142): in a chat turn the read is logged at once, in the format
+                # the reader's message names, else the one on their To Read entry, else with none. The work's one
+                # stored edition is never used here: for most books the chat added it is the ebook it catalogued
+                # them as, not the reader's word.
+                named, _set_aside = _reader_format(chosen_fmt, (title, stored_title), user_id=user_id, work_id=work_id)
+                edition_fmt = named or _entry_format(session, user_id=user_id, work_id=work_id)
             else:
-                # Format for the history row: what the reader said, else what they chose at
-                # Start reading, else the work's own edition format when it is unambiguous
-                # (exactly one edition). With none of those the reader is asked: nothing is
-                # guessed and nothing is written (GH #81; this used to log the read as
-                # "Unknown"). Scalars captured before the session closes to avoid a
-                # DetachedInstanceError on the ORM object.
+                # Outside a turn (scripts), as before: the format passed, else the entry's, else the
+                # work's own edition format when it is unambiguous (exactly one edition with a format).
+                # With none of those nothing is guessed and nothing is written (GH #81). Scalars captured
+                # before the session closes to avoid a DetachedInstanceError on the ORM object.
                 entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
                 editions = session.query(Edition).filter(Edition.work_id == work_id).all()
+                formats = [e.format for e in editions if e.format is not None]
                 edition_fmt = (
                     chosen_fmt
                     or (canonical_format(entry.format) if entry is not None else None)
-                    or (canonical_format(editions[0].format) if len(editions) == 1 else None)
+                    or (canonical_format(formats[0]) if len(formats) == 1 else None)
                 )
                 if edition_fmt is None:
                     return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
@@ -1413,13 +1458,25 @@ def update_reading_status(
             if created_fmt is not None:
                 edition_fill.request(work_id, created_fmt, user_id=user_id)
             return reply
-        logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
+        logged = two_phase.add_read_event(
+            work_id,
+            completed=completed,
+            rating=None,
+            notes=notes,
+            fmt=edition_fmt,
+            no_format=edition_fmt is None,
+            fill_format=in_turn,
+        )
+        if logged.get("format_added"):
+            added = FORMAT_ADDED_REPLY.format(title=stored_title, date=completed.isoformat(), fmt=edition_fmt)
+            return added + _not_saved(rating=None, notes=notes)
         if logged["already_logged"]:
             return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
             " (completion date assumed today — ask the user when they read it if it matters)" if assumed_today else ""
         )
-        return f"Successfully updated status for '{stored_title}' to {status}.{note}"
+        no_format = NO_FORMAT_NOTE if edition_fmt is None else ""
+        return f"Successfully updated status for '{stored_title}' to {status}.{note}{no_format}"
     except Exception as e:
         return f"Error updating status: {str(e)}"
 
@@ -1430,7 +1487,7 @@ def add_book_to_history(
     author: str,
     date_completed: str | None = None,
     rating: int | None = None,
-    format: str = "ebook",
+    format: str | None = None,
     notes: str | None = None,
 ) -> str:
     """Add ONE book to the reading history (single-title import). Enriches + persists the
@@ -1439,8 +1496,8 @@ def add_book_to_history(
     a READ EVENT. History is a log of read events: a re-read (different completion date)
     inserts a new row; the same work+date is a duplicate and is not double-logged.
     date_completed defaults to today (the Phase-4 UI will auto-fill it visibly).
-    format is one of ebook, audiobook, paperback, hardcover (default ebook); any other
-    value is refused and nothing is written."""
+    format is one of ebook, audiobook, paperback, hardcover (with none, the read takes the
+    format on the reader's To Read entry, else none); any other value is refused and nothing is written."""
     if not _valid_name(title):
         return "Error: title must be a non-empty string of at most 500 characters."
     if not _valid_name(author):
@@ -1459,15 +1516,20 @@ def add_book_to_history(
     if rating is not None and (isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5):
         return f"Error: rating must be an integer from 1 to 5; got {rating!r}."
     given_format = format
-    format = canonical_format(format) if format is not None and str(format).strip() else "ebook"
-    if format is None:
+    named = format is not None and bool(str(format).strip())
+    format = canonical_format(format) if named else None
+    if named and format is None:
         return f"Error: format must be one of {FORMAT_CHOICES}; got {given_format!r}. Nothing was written."
     notes = notes[:2000] if isinstance(notes, str) else None
-    get_required_user_id()  # before any work: unset context must raise, not soft-fail (ADR-048)
+    user_id = get_required_user_id()  # before any work: unset context must raise, not soft-fail (ADR-048)
+    in_turn = turn_context.in_turn()
+    # GH #429: in a chat turn a format the reader's message does not name is not theirs (the model's, or the old
+    # default "ebook"), and a new book is catalogued with the catalog's default first edition rather than in it.
+    lookup_format = (format if not in_turn or _reader_named_a_format((title,)) else None) or "ebook"
 
     resolved = None
     try:
-        resolved = two_phase.enrich_fast(title, author, format)
+        resolved = two_phase.enrich_fast(title, author, lookup_format)
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
         return f"Error enriching '{title}': {e}"
     if resolved is None:
@@ -1480,8 +1542,30 @@ def add_book_to_history(
         except Exception:  # noqa: BLE001 - deep pass is best-effort
             logger.exception("deep-enrichment enqueue failed for work %s", work_id)
 
+    # GH #429 (owner, 30 Dec 2026; ADR-142): in a chat turn, the format the reader's message names, else the one on
+    # their To Read entry for the book (a book started on the To Read page), else none, as for
+    # `update_reading_status`. Outside a turn (the CLI, scripts) the format passed, "ebook" with none, as before.
+    if not in_turn:
+        fmt = format or "ebook"
+    else:
+        fmt = _reader_format(format, (title,), user_id=user_id, work_id=work_id)[0]
+        if fmt is None:
+            try:
+                with db_manager.get_session() as session:
+                    fmt = _entry_format(session, user_id=user_id, work_id=work_id)
+            except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
+                return f"Error adding to reading history: {e}"
+
     try:
-        logged = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=notes, fmt=format)
+        logged = two_phase.add_read_event(
+            work_id,
+            completed=completed,
+            rating=rating,
+            notes=notes,
+            fmt=fmt,
+            no_format=fmt is None,
+            fill_format=in_turn,
+        )
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"
     # The replies carry the catalog title, as update_reading_status's do (PR #306 review): the
@@ -1489,6 +1573,10 @@ def add_book_to_history(
     # see which book the read is on.
     stored = logged.get("title")
     shown = stored if isinstance(stored, str) and stored.strip() else title
+    if logged.get("format_added"):
+        return FORMAT_ADDED_REPLY.format(title=shown, date=completed.isoformat(), fmt=fmt) + _not_saved(
+            rating=rating, notes=notes
+        )
     if logged["already_logged"]:
         return f"'{shown}' is already logged as completed {completed.isoformat()}. No new entry written."
     msg = f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})."
@@ -1498,6 +1586,8 @@ def add_book_to_history(
             " styles will be ready on your next turn, so tell the user that and don't draw"
             " trope-based conclusions about it yet."
         )
+    if fmt is None:
+        msg += NO_FORMAT_NOTE
     return msg
 
 
