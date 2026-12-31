@@ -545,9 +545,17 @@ def test_sealed_and_the_store_print_no_ciphertext(store: KeyStore) -> None:
 
 # --- 4. Where it may be used, and that nothing loads it yet ------------------------------------------------------
 
-# The modules that may name the key store: the Claude web backend (a reader's turn, S3) and the key endpoints (S2).
-# Neither exists yet or names it; a module outside this set that does fails here.
-MAY_IMPORT = frozenset({"src/agentic_librarian/agents/claude_chat.py", "src/agentic_librarian/api/claude_key.py"})
+# The modules that may name the key store: the Claude web backend (a reader's turn, S3), the key endpoints (S2) and the
+# key check, which takes a `ReaderKey` (S2; it never opens one). A module outside this set that names it fails here.
+MAY_IMPORT = frozenset(
+    {
+        "src/agentic_librarian/agents/claude_chat.py",
+        "src/agentic_librarian/api/claude_key.py",
+        "src/agentic_librarian/agents/claude_key_check.py",
+    }
+)
+# Who names it today (slice 2): the endpoints and the check; the chat backend joins in slice 3.
+NAMING_NOW = ["src/agentic_librarian/agents/claude_key_check.py", "src/agentic_librarian/api/claude_key.py"]
 TARGET = "agentic_librarian.core.claude_keys"
 # What the pin reads: the package, the operator scripts and the migrations. Tests are not read (they must name it).
 SCANNED = (SRC / "agentic_librarian", REPO / "scripts", REPO / "alembic")
@@ -649,7 +657,7 @@ def test_only_the_chat_backend_and_the_key_endpoints_may_name_the_key_store() ->
     assert OWN_FILE in files  # the exclusion below names a file that exists
     naming = [path.relative_to(REPO).as_posix() for path in _files_naming_the_store(SCANNED, OWN_FILE)]
     assert set(naming) <= MAY_IMPORT, naming
-    assert naming == []  # slice 1: nothing uses the store yet
+    assert sorted(naming) == NAMING_NOW
 
 
 def test_a_second_file_named_claude_keys_that_imports_the_store_is_caught(tmp_path: Path) -> None:
