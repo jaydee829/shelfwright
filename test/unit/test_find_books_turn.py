@@ -1122,3 +1122,18 @@ def test_a_refusal_among_the_wishes_holds_beside_a_wish_for_a_kind_that_shares_i
 
     assert "Stolen Hearts" not in json.dumps([first, second])
     assert [entry["words"] for entry in second["to_avoid"]] == ["romance"]
+
+
+@pytest.mark.parametrize("entry", ["no war, please", "no horror, no war and romance"])
+def test_a_comma_list_with_a_part_that_is_no_plain_refusal_stays_whole_as_on_main(look, entry) -> None:
+    """Review of PR #440 (M13): only a list whose EVERY part is a plain refusal is let go part by part. Else "no war,
+    please" would become "please", and "no horror, no war and romance" a refusal of romance that main never made."""
+    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+
+    with look.turn(world, "I need a break from war books"):
+        find_books("One.", avoid=["war"])
+        world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=[entry])
+        second = find_books("They want war books after all.", avoid=[])
+
+    assert [said["words"] for said in second["asked_for"]] == [entry]
+    assert "romance" not in [said["words"] for said in second["to_avoid"]]

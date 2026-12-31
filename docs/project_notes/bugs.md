@@ -235,7 +235,10 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   with a part that is no plain refusal ("no war and romance", "no war, set in space"), is read by `read_request` as
   refusing its first thing, which `_settle` never lets go; an invented compound refusal survives #436's filter through
   the word that is then let go, and its other half is applied (main applied all of it); `to_avoid` can show a
-  near-duplicate ("romance or horror" beside "romance"); the odd spacing of a rewritten wish is not touched.
+  near-duplicate ("romance or horror" beside "romance"); the odd spacing of a rewritten wish is not touched; the
+  Oxford-comma forms ("no horror, no war, and no romance", "..., or no romance") are not let go; a rewritten plain
+  refusal is shown lower-cased ("no Stephen King or war" -> "no stephen king"), while a part that keeps all its things
+  keeps its case.
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
