@@ -33,8 +33,8 @@ PROMPT_WITH_WORDS = "analyst_ideas_words"
 # For each provider the setting that names this Analyst's model, and the model without it: a model belongs to the
 # provider that runs it. Gemini's is the owner's choice after the trial of 2026-12-28, at the model's own default
 # thinking level. ANALYST_MODEL and GEMINI_MODEL do not apply: they name the model of the Analyst in today's chat.
-# Read by `core.ideas_models.gemini_model_of`, which the eval's estimate reads too.
-MODELS = {"gemini": (ideas_models.ANALYST_SETTING, ideas_models.DEFAULT_MODEL)}
+# The setting and its default live in `core.ideas_models.GEMINI`: change the default there, not here.
+MODELS = {"gemini": ideas_models.GEMINI["analyst"]}
 # On Claude (eval only, GH #190) the model of the role whose job this is, by the route's one rule
 # (`core.claude_models.model_of`): `ANALYST_MODEL`, else `CLAUDE_DEFAULT_MODEL`, else Haiku 5.5. ADK's Analyst is
 # built but not called when this helper runs in its place.

@@ -8,6 +8,7 @@ database steps faked.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from datetime import date
@@ -186,10 +187,16 @@ def test_importing_cli_cli_db_and_report_loads_no_adk_agents_or_mlflow() -> None
         "import agentic_librarian.evals.cli, agentic_librarian.evals.cli_db, agentic_librarian.evals.report\n"
         "loaded = sorted(m for m in sys.modules if m.startswith(('google.adk', 'agentic_librarian.agents', 'mlflow')))\n"
         "print(loaded)\n"
+        "import agentic_librarian.core.ideas_models as probe\n"
+        "print(probe.__file__)\n"
         "sys.exit(1 if loaded else 0)\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    # This checkout's code: from a worktree the shared venv's path file would load the main checkout's instead.
+    src = Path(__file__).resolve().parents[2] / "src"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(src), os.environ.get("PYTHONPATH", "")])}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
     assert done.returncode == 0, done.stdout + done.stderr
+    assert Path(done.stdout.strip().splitlines()[-1]).resolve().is_relative_to(src.resolve())
 
 
 # --- settings ---------------------------------------------------------------------------------
