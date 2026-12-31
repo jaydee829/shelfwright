@@ -10,7 +10,8 @@ many new books enter the catalog, and which books have been handed over or tried
 
 So are the reader's own limits, what they do not want. Every one that a search held to counts in the next as well,
 whoever read it, the Librarian or the Analyst: the reader has said nothing in between. The exception is one that the
-Librarian was asked about (`TurnState.doubt`): there its next call decides.
+Librarian was asked about (`TurnState.doubt`): there its next call decides. One that a wish named and that was held for
+the whole reply (`TurnState.hold_firmly`, ADR-143) is never given up in the turn.
 """
 
 from __future__ import annotations
@@ -89,6 +90,8 @@ class TurnState:
     _new_books: int = 0
     _limits: dict[str, None] = field(default_factory=dict)
     _in_doubt: set[frozenset[str]] = field(default_factory=set)
+    _collided: set[frozenset[str]] = field(default_factory=set)
+    _held_firmly: set[frozenset[str]] = field(default_factory=set)
     _brought_in: set[UUID] = field(default_factory=set)
     _tried: list[tuple[int, BookName]] = field(default_factory=list)
     _fell: list[tuple[BookName, str]] = field(default_factory=list)
@@ -125,6 +128,25 @@ class TurnState:
         """The reader may have taken this limit back, and the Librarian is told so with the answer."""
         with self._lock:
             self._in_doubt.add(refused_thing(limit))
+
+    def hold_firmly(self, limit: str) -> None:
+        """A wish named this refusal and it was held for the whole reply (ADR-143): no later search of the turn may give
+        it up, at once or by the Librarian's silence."""
+        with self._lock:
+            self._held_firmly.add(refused_thing(limit))
+
+    def held_firmly(self) -> frozenset[frozenset[str]]:
+        """The things of the refusals held so (`hold_firmly`)."""
+        with self._lock:
+            return frozenset(self._held_firmly)
+
+    def first_collision(self, limit: str) -> bool:
+        """Whether this is the turn's first search in which a wish named this refusal: it is counted once a turn."""
+        thing = refused_thing(limit)
+        with self._lock:
+            first = thing not in self._collided
+            self._collided.add(thing)
+            return first
 
     def in_doubt(self) -> frozenset[frozenset[str]]:
         """What the Librarian has been told to decide so far: the things that those limits name."""

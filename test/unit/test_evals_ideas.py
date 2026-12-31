@@ -122,6 +122,29 @@ def test_the_report_adds_up_a_real_search(real) -> None:
     assert totals.unrecorded == totals.refused_searches == totals.without_ideas == 0
 
 
+def test_the_report_counts_a_refusal_that_a_wish_named_and_which_way_it_went(searching: Searching) -> None:
+    """GH #409: how often a wish names a refusal, and whether it held or was questioned, can be measured."""
+    held = searching(
+        World(Library([vault()]), THREE.model_copy(update={"asked_for": ["no war", "set in post-war Britain"]})), []
+    )
+    plain = searching(World(Library([vault()]), THREE), [])
+
+    totals = search_totals([record(step(1, tool_calls=(held,)), step(2, tool_calls=(plain,)))])
+
+    assert (totals.collisions_held, totals.collisions_asked, totals.collisions_given_up) == (1, 0, 0)
+    assert totals.unsettled == 1
+    assert (held.did["request"]["collisions_held"], plain.did["request"]["collisions_held"]) == (1, 0)
+    assert "war" not in json.dumps(held.did)
+    # Each way is added up by itself: the give-up at once asks nobody, so it is not counted as asked.
+    ways = {"collisions_held": 2, "collisions_asked": 3, "collisions_given_up": 5}
+    mixed = replace(held, did={**held.did, "request": {**held.did["request"], **ways}})
+    totals = search_totals([record(step(1, tool_calls=(mixed,)))])
+    assert (totals.collisions_held, totals.collisions_asked, totals.collisions_given_up) == (2, 3, 5)
+    text = "\n".join(ideas_markdown([record(step(1, tool_calls=(mixed,)))], {}))
+    row = "| A wish named a refusal, once a turn: held for the whole reply / Librarian asked / given up at once | 2 / 3 / 5 |"
+    assert row in text
+
+
 def test_a_web_request_that_was_never_sent_is_not_counted_as_asked() -> None:
     """With too little time left the search does not ask the web, and still notes the idea (review of PR #367)."""
     ran = search(web=(1, 0, 0))
