@@ -1330,3 +1330,43 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   it was made.
 - **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
   query on the table and its links and say what each does with the new status.
+
+### 2026-12-31 - Two timing tests failed by chance on a slow runner; the volume match's inside-a-longer-name check was quadratic (#449)
+- **Issue**: one CI job (run 52898432976) failed two tests that pass almost always.
+  (1) `test_many_turns_waiting_on_a_hung_first_load_share_one_load_and_one_thread` got `[0]` for `assert peak == [1]`.
+  (2) `test_a_pathological_message_is_cheap_to_read[text0]` took 2.5 s against a 2 s wall-clock bound.
+- **Root Cause (1)**: not the one the issue named. The test counted `threading.active_count() - threads_before` after a
+  fixed 0.1 s sleep, but the loader cannot still be unstarted then (the turns run before the sleep's timer, and
+  `Thread.start()` returns only once the thread runs). So `[0]` means some OTHER thread counted in `threads_before`
+  ended in the window, most likely a daemon loader of an earlier test in the file (deduced, not reproduced). A
+  process-wide count measures every thread, not the cache's.
+- **Root Cause (2)**: a wall-clock bound measures the runner as much as the work (`text0` costs 0.03-0.12 s here). And
+  measuring it found a real cost: `names_volume` checked every find against every span of a longer series name
+  (`any(...)` over `inside`), O(finds x spans). `"book 7 of cradle cradle " * 2000` cost 0.36-0.66 s and about 4x per
+  doubling. Real-world size: the live caller (`mcp/server.py` `_names_pick`, via `_reader_texts`) passes only the
+  reader's own messages (this turn's and the user rows among the newest 30 stored), each capped at 4,000 characters
+  by the chat endpoint and matched one at a time. At 4,000 characters the quadratic part is about 1 ms a message
+  (4.4 ms old, 3.2 ms new), so the fix is for the property, not for an outage.
+- **Solution (1)**: the loader sets a `started` event; the test polls it on the loop (no helper thread, which would be
+  one more thread) with a 30 s bound that only stops a broken test, then counts only NEW threads named
+  `<logger>-refresh`, once at that moment and once after all twenty turns gave up waiting while the load still holds
+  on `release`: `counts == [1, 1]`, plus `calls == 1`. Mutation check: with the in-flight sharing in
+  `LoadedCache.start_refresh` disabled, it fails with `[20, 20]` (`calls` stays 1 there: the other loaders queue on
+  the cache lock, so the thread count is the assertion that guards the sharing).
+- **Solution (2)**: `_within_one(spans)` sorts the spans by start and keeps a running maximum of their ends. A find
+  lies within one span exactly when the furthest end among spans starting at or before it reaches its end: one
+  `bisect` per find. The spans are NOT merged: a find across two touching or overlapping spans lies within neither,
+  and merging would change that answer. Equivalence: a test compares it with the old `any()` on 24,000 seeded random
+  (spans, find) pairs; a scratch run compared the whole function against origin/main's on 911 messages (the eleven
+  pathological ones and 900 generated, 271 true) with none differing. The test now holds the match to its growth:
+  per input, least-of-three thread CPU time at 1x and 4x the size, `4x < 8 * 1x + 0.25 s` (linear is about 4x, square
+  16x; 4x and not 2x because at 15-50 ms the Windows clock step of ~16 ms is a large part of a doubling), plus a 30 s
+  wall backstop only for a hung test. Mutation check: with the old `any()` back, the quadratic input fails
+  (0.203 s at 1x, 3.078 s at 4x) and the others pass. A twelfth shape from review, `"i gave cradle 7 "` repeated (every
+  find refused by what precedes it), catches a look-behind searched from 0: 1.6 s at 1x, 25.9 s at 4x. The bound lets
+  through a square-time part under about 40-47 ms at 1x (under about 0.5 ms a message at the 4,000 cap), and growth by
+  n^1.5 is not caught. `_within_one`'s running maximum starts at -inf (review: -1 gave a wrong True for spans ending
+  below -1, which `re` never yields); the equivalence test now draws negative spans.
+- **Prevention**: count what the test is about (the cache's own threads by name and identity) and wait on a signal the
+  code gives, never a fixed sleep. Bound the growth of a cost, not its wall time; and when a wall bound fails, measure
+  before loosening it, since the bound may be all that stands between a quadratic term and the event loop.
