@@ -352,6 +352,14 @@ def _on_the_clock(monkeypatch: pytest.MonkeyPatch) -> _FrozenClock:
     clock = _FrozenClock()
     for module in (background, cycle, record_module):
         monkeypatch.setattr(module, "time", clock)
+    real_record = cycle.Record
+
+    def record(*args, **kwargs):
+        made = real_record(*args, **kwargs)
+        made._started = clock.monotonic()  # its default was bound to the real clock when the class was made
+        return made
+
+    monkeypatch.setattr(cycle, "Record", record)
 
     def wait_for_any(futures, timeout=None, return_when=None):
         clock.waited_for.update(futures)
@@ -385,6 +393,11 @@ def _garden_alone(before) -> World:
     return _world(web={"garden memoir": [web_book("New Garden")]}, before=before)
 
 
+def _exactly(seconds: float):
+    """A number of seconds on the frozen clock, which is exact but for the rounding of a limit's end less now."""
+    return pytest.approx(seconds, abs=1e-6)
+
+
 def _the_web_asked_for(world: World) -> float:
     (asked,) = [one for one in world.requests_to("Explorer") if "garden memoir" in one.text]
     return asked.timeout_seconds
@@ -410,7 +423,7 @@ def test_a_web_answer_after_eight_seconds_but_within_its_share_is_used(look, mon
     answer = look(world)
 
     # The whole 30 s were left when the web was asked: it had its whole share, which this answer is within.
-    assert _the_web_asked_for(world) == LIMITS.web
+    assert _the_web_asked_for(world) == _exactly(LIMITS.web)
     assert world.looked_up == ["New Garden"] and world.stored == ["New Garden"]
     assert titles(answer["books"]) == ["Vault", "New Garden", "Siege"] and "missing" not in answer
     (record,) = lines()
@@ -419,7 +432,7 @@ def test_a_web_answer_after_eight_seconds_but_within_its_share_is_used(look, mon
     assert record["ideas"][2]["kept"] == "new"
     assert record["seconds"]["web"] == pytest.approx(seconds, abs=0.01)
     # More than 12 s of the whole were left after the web: the look-up had its own share in full.
-    assert look_up_had == [LIMITS.look_up]
+    assert look_up_had == [_exactly(LIMITS.look_up)]
 
 
 def test_a_web_answer_later_than_its_share_is_late_and_the_catalogs_books_stay(look, monkeypatch, lines) -> None:
@@ -441,7 +454,7 @@ def test_a_web_answer_later_than_its_share_is_late_and_the_catalogs_books_stay(l
     released.set()
 
     assert took < 10  # not the 20 s the hung request waits
-    assert _the_web_asked_for(world) == LIMITS.web
+    assert _the_web_asked_for(world) == _exactly(LIMITS.web)
     assert titles(answer["books"]) == ["Vault", "Siege"] and world.looked_up == [] and world.stored == []
     assert answer["missing"] == ["For idea 3 the web did not answer in time."]
     assert [one["idea"] for one in answer["nothing_found"]] == [3]
@@ -493,7 +506,7 @@ def test_in_a_second_search_with_20_seconds_the_web_is_cut_at_13_so_that_7_stay(
     released.set()
 
     assert took < 10  # not the 20 s the hung request waits
-    assert _the_web_asked_for(world) == 20.0 - LIMITS.look_up_kept == 13.0
+    assert 20.0 - LIMITS.look_up_kept == 13.0 and _the_web_asked_for(world) == _exactly(13.0)
     assert titles(answer["books"]) == ["Vault", "Siege"] and world.looked_up == [] and world.stored == []
     assert answer["missing"] == ["For idea 3 the web did not answer in time."]
     (record,) = lines()
@@ -516,7 +529,7 @@ def test_in_a_second_search_with_20_seconds_an_answer_within_13_has_7_to_be_look
 
     answer = _second_search(look, world, 20.0)
 
-    assert _the_web_asked_for(world) == 13.0
+    assert _the_web_asked_for(world) == _exactly(13.0)
     assert look_up_had == [pytest.approx(20.0 - 12.5)] and look_up_had[0] >= LIMITS.look_up_kept
     assert world.stored == ["New Garden"] and "New Garden" in titles(answer["books"]) and "missing" not in answer
     (record,) = lines()
@@ -561,8 +574,8 @@ def test_when_every_part_before_it_uses_its_whole_share_the_look_up_still_has_it
     released.set()
 
     assert took < 10
-    assert _the_web_asked_for(world) == LIMITS.web
-    assert look_up_had == [LIMITS.look_up]
+    assert _the_web_asked_for(world) == _exactly(LIMITS.web)
+    assert look_up_had == [_exactly(LIMITS.look_up)]
     assert LIMITS.whole - prepare - analyst - web > LIMITS.look_up > 30 - prepare - analyst - web
     assert titles(answer["books"]) == ["Vault", "Siege"] and world.stored == []
     assert answer["missing"] == [
@@ -591,7 +604,7 @@ def test_in_a_second_search_the_web_has_what_main_gave_it_and_no_more_than_is_le
     _second_search(look, world, left)
 
     asked = world.requests_to("Explorer")
-    assert len(asked) == 3 and {one.timeout_seconds for one in asked} == {web}
+    assert len(asked) == 3 and all(one.timeout_seconds == _exactly(web) for one in asked)
 
 
 def test_without_ideas_the_plain_search_is_waited_for_as_long_as_on_main(look, monkeypatch, lines) -> None:
@@ -641,7 +654,7 @@ def test_the_webs_share_is_one_number_for_every_provider(look, monkeypatch, prov
         find_books("Their next book.")
 
     asked = world.requests_to("Explorer")
-    assert len(asked) == 3 and {one.timeout_seconds for one in asked} == {LIMITS.web} == {15.0}
+    assert LIMITS.web == 15.0 and len(asked) == 3 and all(one.timeout_seconds == _exactly(LIMITS.web) for one in asked)
 
 
 def test_the_evals_turn_outlasts_the_searches_of_a_turn() -> None:
