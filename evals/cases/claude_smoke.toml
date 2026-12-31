@@ -1,7 +1,8 @@
 # The second smoke turn of the Claude route (GH #190): what the first one (`smoke.toml`, 30 Dec 2026) did not exercise,
 # each by design. NOT RUN: a run is paid and waits for the owner's word. Run with `claude-smoke2.toml` (Haiku 5.5) or
 # `claude-smoke2-sonnet.toml` (Sonnet 5.5, a model that always thinks): `--cases claude_smoke --keep-database`.
-# None carries `smoke` (that is the first smoke turn's set) or `ideas` (the main comparison's): run them by their own tag.
+# They carry the one tag `claude_smoke`, which a run without --cases leaves out (`cases.APART_TAGS`): no other tag and no
+# run of every case picks them up, so no Gemini comparison runs, costs or hashes them. Run them by that tag.
 # Made-up readers only.
 
 # The Explorer's web search, its count in the usage rows and its price. Beth Is Dead (Katie Bernet, January 2026) is not
@@ -9,7 +10,7 @@
 [[case]]
 id = "claude-smoke-explorer-searches"
 reader = "thriller_no_romance"
-tags = ["claude_smoke", "explorer", "recommend"]
+tags = ["claude_smoke"]
 
 [[case.steps]]
 say = "I keep hearing about Beth Is Dead by Katie Bernet, a mystery that came out this year. Is it one for me?"
@@ -27,7 +28,7 @@ expect_titles = ["Beth Is Dead"]
 [[case]]
 id = "claude-smoke-critic-ranks"
 reader = "thriller_no_romance"
-tags = ["claude_smoke", "critic", "recommend"]
+tags = ["claude_smoke"]
 
 [[case.steps]]
 say = "Find me three psychological thrillers and rank them for me, the best fit for my taste first."
@@ -43,7 +44,7 @@ count = 3
 [[case]]
 id = "claude-smoke-three-turns"
 reader = "thriller_no_romance"
-tags = ["claude_smoke", "conversation", "recommend"]
+tags = ["claude_smoke"]
 
 [[case.steps]]
 say = "I'd like a cosy mystery for a quiet weekend."

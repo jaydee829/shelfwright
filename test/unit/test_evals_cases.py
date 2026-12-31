@@ -16,6 +16,7 @@ from agentic_librarian.evals.cases import (
     PickExpect,
     WriteExpect,
     case_set_hash,
+    default_cases,
     load_cases,
 )
 from agentic_librarian.evals.personas import load_personas
@@ -432,10 +433,11 @@ def test_whoever_looks_for_books_may_use_any_tool_that_finds_them_and_none_where
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    # 72 and 89 before the eight cases of GH #360 (`critic_step`, `scouts`), which run apart from the comparisons before;
-    # 80 and 97 before the three of the second Claude smoke turn (`claude_smoke`, GH #190), five messages.
+    # 72 and 89 before the eight cases of GH #360 (`critic_step`, `scouts`), which run apart from the comparisons before.
+    # A run without --cases leaves out the cases of `APART_TAGS` (the Claude smoke turn's three, GH #190).
+    assert len(default_cases(cases)) == 80
+    assert sum(1 for c in default_cases(cases) for step in c.steps if step.say is not None) == 97
     assert len(cases) == 83
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 102
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -482,8 +484,7 @@ def test_readme_documents_every_field() -> None:
 
 
 def test_the_explorer_cases_need_the_web_for_two_different_personas() -> None:
-    # The second Claude smoke turn's Explorer case (GH #190) is a check of the route, not one of these.
-    explorer = [c for c in _shipped_cases() if "explorer" in c.tags and "claude_smoke" not in c.tags]
+    explorer = [c for c in _shipped_cases() if "explorer" in c.tags]
     assert len(explorer) == 2
     assert len({c.reader for c in explorer}) == 2 and not {c.reader for c in explorer} & {"reader_a", "reader_b"}
     for c in explorer:
@@ -1088,3 +1089,39 @@ def test_the_series_order_comparison_costs_what_the_notes_say() -> None:
     prices = load_prices(evals / "prices.toml")
     sides = [load_config(evals / "configs" / f"{name}.toml") for name in ("reader-profile", "series-order")]
     assert sum(estimate_usd(cases, side, prices) for side in sides) == pytest.approx(1.58, abs=0.005)
+
+
+def test_the_cases_of_an_apart_tag_carry_only_it_and_leave_the_default_set_as_it_was(tmp_path: Path) -> None:
+    """GH #190: the Claude smoke turn's cases join no other tag and no run without --cases. The default set is,
+    case for case and by its hash, the set loaded without their file."""
+    from agentic_librarian.evals.cases import APART_TAGS, CLAUDE_SMOKE_TAG
+
+    cases = _shipped_cases()
+    apart = [c for c in cases if APART_TAGS & set(c.tags)]
+    assert {c.id for c in apart} == {
+        "claude-smoke-explorer-searches",
+        "claude-smoke-critic-ranks",
+        "claude-smoke-three-turns",
+    }
+    assert all(c.tags == [CLAUDE_SMOKE_TAG] for c in apart)
+
+    for path in (_REPO / "evals" / "cases").glob("*.toml"):
+        if path.name != "claude_smoke.toml":
+            (tmp_path / path.name).write_bytes(path.read_bytes())
+    personas = load_personas(_REPO / "evals" / "personas")
+    without = load_cases(tmp_path, [*personas, "reader_a", "reader_b"])
+    assert default_cases(cases) == without
+    assert case_set_hash(default_cases(cases)) == case_set_hash(without)
+
+
+@pytest.mark.parametrize(
+    ("selector", "smoke_cases"), [(None, 0), ("recommend", 0), ("explorer,critic_step", 0), ("claude_smoke", 3)]
+)
+def test_only_their_own_tag_selects_the_claude_smoke_cases(selector: str | None, smoke_cases: int) -> None:
+    from agentic_librarian.evals.cli import select_cases
+
+    chosen = select_cases(_shipped_cases(), selector, _REPO / "evals" / "personas")
+
+    assert sum(1 for c in chosen if "claude_smoke" in c.tags) == smoke_cases
+    if selector == "claude_smoke":
+        assert len(chosen) == 3

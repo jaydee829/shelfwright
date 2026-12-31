@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 import tomllib
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -35,6 +35,11 @@ OPEN_REQUEST_TAG = "open_request"
 NEW_RELEASE_TAG = "new_release"
 # A request that only the web can answer: a book we may not hold.
 EXPLORER_TAG = "explorer"
+# Cases that run only when their tag is named (`--cases claude_smoke`): a run without --cases leaves them out
+# (`default_cases`), so they never change what a run of every case runs, costs or hashes (GH #190: the Claude route's
+# smoke turns, which no Gemini comparison may pick up).
+CLAUDE_SMOKE_TAG = "claude_smoke"
+APART_TAGS: frozenset[str] = frozenset({CLAUDE_SMOKE_TAG})
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk
@@ -404,3 +409,8 @@ def case_set_hash(cases: list[Case]) -> str:
         ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def default_cases(cases: Iterable[Case]) -> list[Case]:
+    """The cases a run without ``--cases`` runs: all but those carrying a tag of ``APART_TAGS``, in their order."""
+    return [case for case in cases if not APART_TAGS & set(case.tags)]

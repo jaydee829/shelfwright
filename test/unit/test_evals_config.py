@@ -967,22 +967,22 @@ def test_the_candidates_change_what_their_names_say() -> None:
 )
 def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> None:
     """Both arms of the comparison run the same cases under the same cap, at the same estimate."""
-    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.cases import default_cases, load_cases
     from agentic_librarian.evals.personas import load_personas
 
     baseline = load_config(CONFIGS_DIR / f"{base}.toml")
     candidate = load_config(CONFIGS_DIR / f"{name}.toml")
     personas = load_personas(REPO_ROOT / "evals" / "personas")
-    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    # A run without --cases: the Claude smoke turn's cases are not in it (GH #190).
+    cases = default_cases(load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"]))
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
 
     assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
     assert candidate.max_usd == 9.0
     assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
     # Since the cases of GH #347 a full run of three repeats is over the owner's cap for one run ($10.13; $11.30 with the
-    # eight of GH #360; $11.89 with the three of the second Claude smoke turn, GH #190), so `run` refuses it. Two fit.
-    # Every comparison since runs the cases of its tag.
-    assert estimate_usd(cases, candidate, prices) == pytest.approx(11.89, abs=0.005)
+    # eight of GH #360), so `run` refuses it. Two fit. Every comparison since runs the cases of its tag.
+    assert estimate_usd(cases, candidate, prices) == pytest.approx(11.30, abs=0.005)
     twice = candidate.model_copy(update={"repeats": 2})
     assert estimate_usd(cases, twice, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
 

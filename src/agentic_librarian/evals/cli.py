@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import urlparse
 
 from agentic_librarian.evals import money, review
-from agentic_librarian.evals.cases import Case, case_set_hash, load_cases, read_case_file
+from agentic_librarian.evals.cases import Case, case_set_hash, default_cases, load_cases, read_case_file
 from agentic_librarian.evals.cli_db import (
     RefusedError,
     admin_url,
@@ -116,6 +116,11 @@ def cmd_cases_check(args: argparse.Namespace) -> int:
     """Validate the personas and cases and count the cases by tag and by reader."""
     cases = _load_cases(args.personas_dir, args.cases_dir)
     print(f"{len(cases)} cases, {_message_steps(cases)} message steps. Case-set hash: {case_set_hash(cases)}")
+    default = default_cases(cases)
+    print(
+        f"A run without --cases: {len(default)} cases, {_message_steps(default)} message steps. Case-set hash:"
+        f" {case_set_hash(default)}"
+    )
     for heading, counts in (
         ("By tag", Counter(tag for case in cases for tag in case.tags)),
         ("By reader", Counter(case.reader for case in cases)),
@@ -127,14 +132,14 @@ def cmd_cases_check(args: argparse.Namespace) -> int:
 
 
 def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) -> list[Case]:
-    """The cases ``--cases`` names: every case, those carrying a tag, those carrying any of several tags written with
+    """The cases ``--cases`` names: every case but those of ``cases.APART_TAGS`` (named only by their tag), those carrying a tag, those carrying any of several tags written with
     commas between them ("new_release,precise,scouts"), each once and in the order of the files, or those in one file.
 
     Raises:
         RefusedError: If nothing matches, or one of several tags matches no case (a typo would leave its cases out).
     """
     if selector is None:
-        selected = cases
+        selected = default_cases(cases)
     elif Path(selector).is_file():
         path = Path(selector)
         # Read through the loader's own check, so a malformed file is the same CaseFileError.
