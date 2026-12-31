@@ -551,11 +551,14 @@ def test_a_book_started_on_the_list_and_finished_in_chat_is_logged_in_the_entrys
 
 def _lock_waiters(manager) -> int:
     """How many backends are waiting, right now, for a read lock (`add_read_event`'s class) not yet granted. In the
-    two-key form the first key, the class, is `pg_locks.classid`."""
+    two-key form the first key, the class, is `pg_locks.classid`, and `objsubid` is 2. A single-key (bigint) lock
+    has `objsubid` 1 and its upper 32 bits in `classid`, so without `objsubid = 2` one whose upper bits happened to
+    equal the namespace would be counted too."""
     with manager.get_session() as s:
         return s.execute(
             sa_text(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid::bigint = :namespace"
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                " AND classid::bigint = :namespace AND objsubid = 2"
             ),
             {"namespace": two_phase.READ_LOCK_NAMESPACE},
         ).scalar_one()

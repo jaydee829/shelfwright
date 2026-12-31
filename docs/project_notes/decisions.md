@@ -11204,10 +11204,19 @@ up to $0.09 a search for books in searches alone).
 - The owner decided on 30 Dec (comment on PR #439): store the read at once with no format.
 
 **Decision:**
-- Inside a chat turn the format written for a finished read is the one the reader's latest message names
-  (`format_match.mentions_format` via `server._reader_format`), else the format on the reader's active To Read
-  entry for the book, else none. The work's single stored edition is never used inside a turn: for most books the
-  chat added it is the ebook it catalogued them as. Outside a turn (CLI, scripts) nothing changes.
+- Inside a chat turn the format written for a finished read is the format the model passed, when the reader's latest
+  message mentions any format at all, for any book (`format_match.mentions_format`), or when the tool already asked
+  about this book in an earlier turn of the conversation (`format_asks.asked_before`); both through
+  `server._reader_format`, PR #430's test, reused unchanged. Otherwise it is the format on the reader's active To
+  Read entry for the book, else none. The code never takes a format out of the message, and does not try to tell
+  which book a format word belongs to. The work's single stored edition is never used inside a turn: for most books
+  the chat added it is the ebook it catalogued them as. Outside a turn (CLI, scripts) nothing changes.
+- Residual, several books in one message: "I finished Dune on audiobook and Hyperion last month." Dune is logged as
+  an audiobook, correctly. For Hyperion the message also mentions a format, so whatever the model passes for it is
+  written (the audiobook copied from Dune, or a guess); only if the model passes nothing and the entry has no format
+  is Hyperion stored with none.
+- Residual, after a start's question: once the tool asked the format of a book at its start earlier in the
+  conversation, a later "I finished it" writes the model's format, whatever the reader wrote.
 - The entry's format is trusted as the reader's: it is set at Start reading, by the reader on the To Read page or
   in chat, where since PR #430 a format the reader did not name is set aside and asked about once. It covers the
   commonest flow (started on the To Read page, finished in chat). Residual: no column records who chose it, and a

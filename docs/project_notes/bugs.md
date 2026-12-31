@@ -85,6 +85,11 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   `librarian.md`'s "If the tool says it needs a format ... nothing was logged" is now stale for a finished read in
   a turn (the tool no longer asks), and was left as it is. `add_read_event`'s lock is in a class of its own
   (`READ_LOCK_NAMESPACE` 429, through `db/get_or_create.advisory_xact_lock`).
+  Residual (PR #430's test, reused): "I finished Dune on audiobook and Hyperion last month" writes the model's format
+  for Hyperion too (the audiobook copied from Dune, or a guess), since the message mentions a format; which book a
+  format word belongs to is not told apart.
+  Residual (PR #430's test, reused): after a start's question earlier in the conversation, a later "I finished it"
+  writes the model's format, whatever the reader wrote.
 
 ### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
 - **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd
