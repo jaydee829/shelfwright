@@ -256,7 +256,7 @@ def _scripted(clock: FakeClock):
     return make_run
 
 
-def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
+def _scripted_report() -> tuple[list, object]:
     clock = FakeClock()
     money = _money()
     rows = trial.run_trial(
@@ -268,16 +268,22 @@ def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
         clock=clock,
         grace=0.0,
     )
+    return rows, money
+
+
+def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
+    rows, money = _scripted_report()
     table = trial.table(rows, money)
     lines = table.splitlines()
     summary = trial.summary(rows, money)
+    limit = f"{LIMITS.web:g} s"
 
     assert len(rows) == 6  # a failed, a cut-off and a refused request stop nothing
-    assert lines[0].startswith("| # | Idea | Seconds | In time at 8 s | State |")
+    assert lines[0].startswith(f"| # | Idea | Seconds | In time at {limit} | State |")
     body = lines[2:]
     assert len(body) == 6
     assert "| 4.2 | yes | data |" in body[0] and "| 3 |" in body[0]
-    assert "| 12.6 | no | data |" in body[1]
+    assert f"| 12.6 | {'yes' if LIMITS.web >= 12.6 else 'no'} | data |" in body[1]
     assert "| 0.8 | no | failed (provider_error 500) |" in body[2]  # a fast failure is never in time
     assert "failed (TimeoutError)" in body[3]
     assert "cut_off (max_tokens)" in body[4]
@@ -290,6 +296,7 @@ def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
     assert "Answered with data: 2 of 6 sent" in summary
     assert "median 8.4 s" in summary
     assert "slowest 12.6 s" in summary
+    assert f"within {limit}: {1 if LIMITS.web < 12.6 else 2} of 2 answered" in summary
     assert "within 8 s: 1 of 2 answered" in summary
     assert "within 12 s: 1 of 2 answered" in summary
     assert "within 20 s: 2 of 2 answered" in summary
@@ -299,6 +306,28 @@ def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
     measured = sum(money.measured(row.watch) for row in rows)
     assert f"measured ${measured:.4f}" in summary
     assert "ledger" in summary
+
+
+@pytest.mark.parametrize(
+    ("web", "bands", "late_one"),
+    [(8.0, [8, 12, 20], "no"), (15.0, [8, 12, 15, 20], "yes")],
+    ids=["before-ADR-147", "after-ADR-147"],
+)
+def test_the_report_judges_against_the_cycles_limit_whatever_it_is(
+    applied: object, monkeypatch: pytest.MonkeyPatch, web: float, bands: list[int], late_one: str
+) -> None:
+    """The cycle's limit was 8 s when the trial ran and is 15 s after ADR-147: the header, the "in time" column and the
+    bands follow it, in ascending order and each once, whichever change lands first."""
+    monkeypatch.setattr(trial, "LIMITS", replace(LIMITS, web=web))
+    rows, money = _scripted_report()
+    table = trial.table(rows, money)
+    summary = trial.summary(rows, money)
+
+    assert table.splitlines()[0].startswith(f"| # | Idea | Seconds | In time at {web:g} s | State |")
+    assert "| 4.2 | yes | data |" in table and f"| 12.6 | {late_one} | data |" in table
+    assert trial.bands() == tuple(float(band) for band in bands)
+    said = [float(part.split(" s:")[0]) for part in summary.split("within ")[1:]]
+    assert said == sorted(set(said)) == [float(band) for band in bands]
 
 
 def test_a_failed_or_refused_request_is_charged_its_ceiling(applied: object) -> None:

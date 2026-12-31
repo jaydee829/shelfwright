@@ -1,8 +1,9 @@
 """Operator trial (paid: Claude; operator-run, never CI) for GH #190: how long does Claude's web request per idea take?
 
-The new cycle asks the web once per idea (`ideas/web.py`, `ask_the_web`), with 8 seconds for it (`ideas/cycle.py`,
-`LIMITS.web`). On Gemini that fits. On Claude Haiku 5.5 the smoke run of 31 Dec had 5 of 6 such requests late, 4 of them
-ended by our own client at about 9 seconds, so how long the request really takes is not known. This sends the cycle's
+The new cycle asks the web once per idea (`ideas/web.py`, `ask_the_web`), within the cycle's limit for it
+(`ideas/cycle.py`, `LIMITS.web`; 8 s when the trial ran on 31 Dec 2026). On Gemini 8 s fit. On Claude Haiku 5.5 the
+smoke run of 31 Dec had 5 of 6 such requests late at 8 s, 4 of them ended by our own client at about 9 seconds, so how
+long the request really took was not known. This sends the cycle's
 request for six made-up ideas, unchanged but for its limit (`--seconds`, default 30), and prints how long each took.
 
 What is the cycle's, and how: the configuration is the eval's Claude one (`evals/configs/claude-ideas-critic.toml`), put
@@ -89,8 +90,9 @@ PRICES = ROOT / "evals" / "prices.toml"
 KEY_SETTING = CLAUDE_KEY_SETTING
 SECONDS = 30.0
 CAP_USD = 0.50
-# The times the summary counts answers within: the cycle's share, and two longer ones a decision might pick.
-BANDS = (LIMITS.web, 12.0, 20.0)
+# The times the summary counts answers within, besides the cycle's share (`bands`): the share when the trial ran, and two
+# longer ones a decision might pick.
+FIXED_BANDS = (8.0, 12.0, 20.0)
 # After a round, how long to wait for a request our limit stopped waiting for: the helper's own deadline is the limit,
 # with at least a second for its last read (`ClaudeHelper._send`), so its usage arrives within about a second more.
 GRACE_SECONDS = 2.0
@@ -542,13 +544,19 @@ def plan_table(planned: Sequence[Planned]) -> str:
     return "\n".join(lines)
 
 
+def bands() -> tuple[float, ...]:
+    """The times the summary counts answers within: `FIXED_BANDS` and the cycle's limit, each once, shortest first."""
+    return tuple(sorted({*FIXED_BANDS, float(LIMITS.web)}))
+
+
 def table(rows: Sequence[Row], money: Money, *, first: int = 1) -> str:
     """One markdown line per request, numbered from `first`: times, states and counts, no title.
 
-    "In time at 8 s" is yes only for a request that answered within the cycle's limit; a failure never is.
+    "In time at" the cycle's limit is yes only for a request that answered within it; a failure never is.
     """
     lines = [
-        "| # | Idea | Seconds | In time at 8 s | State | Books | Searches | Input | Output | Cache read | Cache write"
+        f"| # | Idea | Seconds | In time at {LIMITS.web:g} s | State | Books | Searches | Input | Output | Cache read"
+        " | Cache write"
         " | Stop | Thinking blocks | Cost (measured) |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -574,7 +582,8 @@ def summary(rows: Sequence[Row], money: Money) -> str:
     others = Counter(row.state for row in rows if not row.answered and not row.cut_off)
     if answered:
         within = "; ".join(
-            f"within {band:g} s: {sum(1 for s in answered if s <= band)} of {len(answered)} answered" for band in BANDS
+            f"within {band:g} s: {sum(1 for s in answered if s <= band)} of {len(answered)} answered"
+            for band in bands()
         )
         timing = (
             f"- Answered with data: {len(answered)} of {sent} sent. Over those: median"
