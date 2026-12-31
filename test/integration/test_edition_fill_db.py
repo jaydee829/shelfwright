@@ -504,6 +504,29 @@ def test_a_read_with_no_format_named_is_logged_on_a_format_less_edition_and_take
     assert queued == [(str(work_id), "audiobook", str(ME))]
 
 
+def test_a_book_started_on_the_list_and_finished_in_chat_is_logged_in_the_entrys_format(
+    client, manager, queued, no_scouts
+):
+    """The commonest flow (ADR-142): started as an audiobook on the To Read page, "finished it" in chat with the
+    model passing a format the reader did not name. The entry's format is logged; the start already made the
+    audiobook edition and queued its one fill, so the read queues nothing more."""
+    work_id = _book(manager)
+    entry_id = _saved(manager, work_id)
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"}).status_code == 200
+    started = list(queued)
+
+    with as_turn(uuid4(), uuid4(), reader_message="I finished it last week"):
+        reply = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="ebook")
+
+    assert reply == f"Successfully updated status for '{TITLE}' to read."
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
+    assert [(entry["state"], entry["format"]) for entry in _entries(manager)] == [("finished", "audiobook")]
+    assert started == [(str(work_id), "audiobook", str(ME))]
+    assert queued == started
+
+
 def test_two_reads_of_one_book_at_once_write_one_row(manager, no_scouts, monkeypatch):
     """Two calls of one turn, sent in parallel, one with no format and one in a format: the advisory lock in
     `add_read_event` makes the second see the first's row, so one read is one row."""

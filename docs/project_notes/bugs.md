@@ -59,12 +59,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   must only ever add a question, bounded, never pick a value: a word list cannot read negations, comparisons or other
   languages, and a guard with no way past it loops. Not done here: status `read` and `add_book_to_history` still log
   the format passed (and `add_book_to_history` defaults to "ebook"), with the same harm possible.
-- **Neighbours (second PR for GH #429, PR #439; ADR-141)**: a finished read (status `read`, `add_book_to_history`)
+- **Neighbours (second PR for GH #429, PR #439; ADR-142)**: a finished read (status `read`, `add_book_to_history`)
   inside a chat turn is logged at once, in the format the reader's latest message names (`_reader_format`, as for a
-  start), else with NO format; no question is asked (the owner's decision; the PR's first version asked once and
-  logged nothing until answered). Neither the To Read entry's format (a chat start before PR #430 could store a
-  model's guess there, and no column says who chose it) nor the work's single stored edition (for most chat-added
-  books the ebook it was catalogued as: the review's one fault in the first version) counts as the reader's. A read
+  start), else the format on the reader's To Read entry for the book (trusted: set at Start reading, which since
+  PR #430 asks once when the reader named none), else with NO format; no question is asked (the owner's decision;
+  the PR's first version asked once and logged nothing until answered). The work's single stored edition (for most
+  chat-added books the ebook it was catalogued as: the review's one fault in the first version) is never used. A read
   with no format sits on the work's format-less edition (`editions.format` NULL, one per work under
   `uq_editions_work_format` NULLS NOT DISTINCT; no migration) and queues no edition fill. The reply says it is logged
   without a format and how to add one: the History page's format edit (already handles a NULL row), or the same tool
@@ -74,8 +74,8 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   way: the deep pass took `work.editions[0].format` (no fixed order), which on the format-less edition reached
   `format.lower()` in the scouts and failed for ever; it now takes the first edition with a format.
   Residuals: a book new to the catalog is still stored with an ebook first edition (the catalog's default, as when a
-  book is saved to To Read by title); the read is not on it. A reader who started a book on the To Read page as an
-  audiobook and says "finished it" in chat now gets no format (main took the entry's). The format named later fills
+  book is saved to To Read by title); the read is not on it. No column records who chose an entry's format, and a
+  chat start from before PR #430 could hold a model's guess, which a finished read then takes. The format named later fills
   only the format: a rating or notes sent with it are not written to the existing read. `librarian.md` (and its
   three siblings) still say `add_book_to_history`'s format "defaults to ebook"; inside a chat turn it now means none.
 

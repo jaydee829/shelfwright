@@ -1228,6 +1228,16 @@ def _reader_named_a_format(titles: Sequence[str]) -> bool:
     return bool(texts) and mentions_format(texts[0], titles)
 
 
+def _entry_format(session, *, user_id: UUID, work_id: UUID) -> str | None:
+    """The format on the reader's active To Read entry for the work, or None (GH #429, ADR-142).
+
+    Trusted as the reader's for a finished read: it is set at Start reading, on the To Read page by the reader, or in
+    chat, where since PR #430 a format the reader did not name is set aside and asked about once. Residual: no column
+    records who chose it, and a chat start from before PR #430 could have stored a model's guess."""
+    entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
+    return canonical_format(entry.format) if entry is not None else None
+
+
 def _reader_format(
     passed: str | None, titles: Sequence[str], *, user_id: UUID, work_id: UUID
 ) -> tuple[str | None, str | None]:
@@ -1406,13 +1416,12 @@ def update_reading_status(
                     session, user_id=user_id, work_id=work_id, title=stored_title, fmt=fmt, set_aside=set_aside
                 )
             elif in_turn:
-                # GH #429 (owner, 30 Dec 2026): in a chat turn the read is logged at once, in the format the
-                # reader's message names, else with none. Neither the To Read entry's format (it can hold a
-                # model's guess: a chat start before PR #430) nor the work's one stored edition (for most books
-                # the chat added, the ebook it catalogued them as) is the reader's word.
-                edition_fmt, _set_aside = _reader_format(
-                    chosen_fmt, (title, stored_title), user_id=user_id, work_id=work_id
-                )
+                # GH #429 (owner, 30 Dec 2026; ADR-142): in a chat turn the read is logged at once, in the format
+                # the reader's message names, else the one on their To Read entry, else with none. The work's one
+                # stored edition is never used here: for most books the chat added it is the ebook it catalogued
+                # them as, not the reader's word.
+                named, _set_aside = _reader_format(chosen_fmt, (title, stored_title), user_id=user_id, work_id=work_id)
+                edition_fmt = named or _entry_format(session, user_id=user_id, work_id=work_id)
             else:
                 # Outside a turn (scripts), as before: the format passed, else the entry's, else the
                 # work's own edition format when it is unambiguous (exactly one edition with a format).
@@ -1512,9 +1521,19 @@ def add_book_to_history(
         except Exception:  # noqa: BLE001 - deep pass is best-effort
             logger.exception("deep-enrichment enqueue failed for work %s", work_id)
 
-    # GH #429 (owner, 30 Dec 2026): in a chat turn, the format the reader's message names, else none, as for
+    # GH #429 (owner, 30 Dec 2026; ADR-142): in a chat turn, the format the reader's message names, else the one on
+    # their To Read entry for the book (a book started on the To Read page), else none, as for
     # `update_reading_status`. Outside a turn (the CLI, scripts) the format passed, "ebook" with none, as before.
-    fmt = _reader_format(format, (title,), user_id=user_id, work_id=work_id)[0] if in_turn else format or "ebook"
+    if not in_turn:
+        fmt = format or "ebook"
+    else:
+        fmt = _reader_format(format, (title,), user_id=user_id, work_id=work_id)[0]
+        if fmt is None:
+            try:
+                with db_manager.get_session() as session:
+                    fmt = _entry_format(session, user_id=user_id, work_id=work_id)
+            except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
+                return f"Error adding to reading history: {e}"
 
     try:
         logged = two_phase.add_read_event(

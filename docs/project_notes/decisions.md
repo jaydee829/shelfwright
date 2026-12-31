@@ -11163,7 +11163,7 @@ turn-id column (for #192's daily cap).
 - Executed locally: the touched unit test files, one at a time, with the house's fake judge on a throwaway MLflow
   store. No judge call, model call or eval run was made.
 
-### ADR-141: A finished read logged in chat with no format the reader named is stored at once with none (GH #429, 2026-12-30)
+### ADR-142: A finished read logged in chat with no format the reader named is stored at once with none (GH #429, 2026-12-30)
 
 **Context:**
 - PR #430 stopped the Librarian inventing a format when a reader starts a book. Its two neighbours, status `read` of
@@ -11174,8 +11174,13 @@ turn-id column (for #192's daily cap).
 
 **Decision:**
 - Inside a chat turn the format written for a finished read is the one the reader's latest message names
-  (`format_match.mentions_format` via `server._reader_format`), else none. The To Read entry's format and the work's
-  single edition are not the reader's word. Outside a turn (CLI, scripts) nothing changes.
+  (`format_match.mentions_format` via `server._reader_format`), else the format on the reader's active To Read
+  entry for the book, else none. The work's single stored edition is never used inside a turn: for most books the
+  chat added it is the ebook it catalogued them as. Outside a turn (CLI, scripts) nothing changes.
+- The entry's format is trusted as the reader's: it is set at Start reading, by the reader on the To Read page or
+  in chat, where since PR #430 a format the reader did not name is set aside and asked about once. It covers the
+  commonest flow (started on the To Read page, finished in chat). Residual: no column records who chose it, and a
+  chat start from before PR #430 could hold a model's guess.
 - A read with no format is a `reading_history` row on the work's format-less edition (`editions.format` NULL; the
   schema already allowed it). No edition fill is queued for it.
 - The format can be added later on the History page, or by the same tool called again with the format for the same
@@ -11192,6 +11197,4 @@ turn-id column (for #192's daily cap).
 **Consequences:**
 - Features keyed on a read's format (an audiobook's narrator, the edition look-up, the format breakdown on Analysis)
   get nothing for that read until the reader names one; the read still counts everywhere else.
-- A reader who chose a format on the To Read page and finishes the book in chat gets no format, since an entry's
-  format cannot be told apart from a model's guess.
 - `add_read_event` serialises one reader's reads of one work with a transaction-scoped advisory lock (Postgres only).

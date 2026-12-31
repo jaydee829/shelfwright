@@ -3,10 +3,10 @@
 The owner's decision (30 Dec 2026, on PR #439): when a reader says in chat that they finished a book, or asks to add
 a book they read, and names no format, the read is stored at once with no format. No question is asked, no format is
 invented, no read is lost. The format written inside a chat turn is the one the reader's latest message names
-(`format_match.mentions_format`, through `server._reader_format` as for a start), else none. Neither the To Read
-entry's format nor the work's single stored edition counts as the reader's: the first can hold a model's guess (a
-chat start before PR #430, or one let through by a stray format word), the second is in most cases the ebook the
-chat itself catalogued the book as. Outside a turn (the CLI, scripts) everything is as on main.
+(`format_match.mentions_format`, through `server._reader_format` as for a start), else the format on the reader's
+To Read entry for the book (chosen at Start reading, which since PR #430 asks once when the reader named none), else
+none. The work's single stored edition never counts: it is in most cases the ebook the chat itself catalogued the
+book as. Outside a turn (the CLI, scripts) everything is as on main.
 
 The tools are measured over the counting manager of test_edition_fill.py with `add_read_event` recorded; then
 `add_read_event` itself is measured: how a read with no format is stored, that the To Read entry and the pick are
@@ -110,12 +110,39 @@ def test_the_note_says_the_read_is_logged_without_a_format_and_how_to_add_one():
         assert fmt in note
 
 
-def test_the_entrys_format_is_not_taken_for_the_readers(monkeypatch):
-    """An entry's format can be a model's guess (a chat start before PR #430), so it is not the reader's."""
+@pytest.mark.parametrize("passed", [None, "ebook"])
+@pytest.mark.parametrize("state", ["reading", "saved"])
+def test_the_entrys_format_is_logged_when_the_message_names_none(monkeypatch, passed, state):
+    """The commonest flow: started as an audiobook on the To Read page, then "finished it" in chat. A format the
+    model passed that the reader did not name does not beat the entry's."""
+    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state=state, format="audiobook"))
+    conversation = uuid4()
+
+    with _said("I finished it last week", conversation):
+        reply = _finish(passed)
+
+    assert reply == FINISHED
+    _logged(start, ("audiobook", DONE, True))
+    assert not _asked_about(conversation)
+
+
+def test_a_format_the_message_names_beats_the_entrys(monkeypatch):
     start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="reading", format="audiobook"))
 
+    with _said("finished the paperback last week"):
+        reply = _finish("paperback")
+
+    assert reply == FINISHED
+    _logged(start, ("paperback", DONE, True))
+
+
+@pytest.mark.parametrize("passed", [None, "ebook"])
+def test_an_entry_with_no_format_gives_none(monkeypatch, passed):
+    """An imported currently-reading book, or a book only saved: the entry has no format."""
+    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="reading", format=None), editions=("ebook",))
+
     with _said("I finished it last week"):
-        reply = _finish(None)
+        reply = _finish(passed)
 
     assert reply == FINISHED + server.NO_FORMAT_NOTE
     _logged(start, (None, DONE, True))
@@ -361,6 +388,30 @@ def test_the_format_named_later_is_added_through_add_book_to_history_too(monkeyp
 
     assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="paperback")
     assert add.history == [(WORK_ID, "paperback", DONE, True)]
+
+
+@pytest.mark.parametrize(
+    ("entry_format", "message", "kwargs", "fmt"),
+    [
+        ("audiobook", "I read The Salt Cartographer last week", {}, "audiobook"),
+        ("audiobook", "I read The Salt Cartographer last week", {"format": "ebook"}, "audiobook"),
+        ("audiobook", "I read it in paperback last week", {"format": "paperback"}, "paperback"),
+        (None, "I read The Salt Cartographer last week", {"format": "ebook"}, None),
+    ],
+)
+def test_an_added_read_takes_the_entrys_format_in_the_same_order(monkeypatch, entry_format, message, kwargs, fmt):
+    """A book on the reader's list (started on the To Read page) added to history in chat."""
+    add = _Add(monkeypatch)
+    add.start.to_read.active_entry.return_value = SimpleNamespace(id=ENTRY_ID, state="reading", format=entry_format)
+
+    with _said(message):
+        reply = _add(**kwargs)
+
+    assert reply == ADDED + ("" if fmt else server.NO_FORMAT_NOTE)
+    assert add.history == [(WORK_ID, fmt, DONE, True)]
+    looked_up = [c.kwargs for c in add.start.to_read.active_entry.call_args_list]
+    # The entry is consulted only when the message names no format.
+    assert looked_up == ([] if "paperback" in message else [{"user_id": ME, "work_id": WORK_ID}])
 
 
 @pytest.mark.parametrize(
