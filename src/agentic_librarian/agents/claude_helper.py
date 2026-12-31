@@ -18,7 +18,10 @@ What the request is (anthropic 2.25.0, read in its source and the API's document
   search, so `messages.parse` (which reads the first) is not used. The API may split that trailing text into
   several blocks, so the last block alone is read first and, when it is not the answer, the whole trailing run
   joined: a draft written just before the answer in the same run is not glued to it (GH #190, the review of #396).
-- Thinking `adaptive`, the only mode every current model accepts (Opus 5.5 refuses `disabled`).
+- Thinking `adaptive`, the only mode every current model accepts (Opus 5.5 refuses `disabled`), unless the helper is
+  told which models to stop (`ClaudeHelper.stops_thinking`): then `disabled` for those, on a call that carries no
+  tool; a web search call always thinks. The Claude route tells it with the list its ADK agents follow
+  (`claude_chat.accepts_disabled_thinking`, with `CLAUDE_THINKING` off).
 - The instructions as one system block with a cache mark, the same bytes for every reader (rule 1 of `helpers`);
   a prefix under the model's minimum is simply not cached.
 - With `web_search`: the `web_search_20260209` tool with `max_uses`, called directly (`allowed_callers: ["direct"]`)
@@ -264,7 +267,9 @@ class ClaudeHelper:
             Off: the searches are called directly, quicker and simpler to read.
         cache_instructions: Mark the instructions for the prompt cache.
         max_continuations: How often a paused turn (`pause_turn`) is sent back for the server to go on.
-        meter: Called with each response's model and usage.
+        stops_thinking: Whether a call's model is told not to think (`thinking: disabled`); None, or False for the
+            model, is adaptive thinking. The caller supplies the list of models, so that the route has one. A call
+            that carries a tool (web search) always thinks (`_stopped`).
     """
 
     client: anthropic.Anthropic = field(repr=False)
@@ -274,6 +279,7 @@ class ClaudeHelper:
     dynamic_filtering: bool = False
     cache_instructions: bool = True
     max_continuations: int = 2
+    stops_thinking: Callable[[str], bool] | None = field(default=None, repr=False)
 
     def __call__(self, request: HelperRequest[T]) -> HelperAnswer[T]:
         """Send one request to Claude (a `helpers.Run`). Never raises."""
@@ -317,7 +323,7 @@ class ClaudeHelper:
             "max_tokens": request.max_output_tokens,
             "system": system,
             "messages": messages,
-            "thinking": {"type": "adaptive"},
+            "thinking": {"type": "disabled" if self._stopped(request) else "adaptive"},
             "output_config": output_config,
         }
         if request.web_search:
@@ -326,6 +332,15 @@ class ClaudeHelper:
                 tool["allowed_callers"] = ["direct"]
             params["tools"] = [tool]
         return params
+
+    def _stopped(self, request: HelperRequest[Any]) -> bool:
+        """The route's one rule for a helper call: it thinks when the setting is on (no `stops_thinking`), when its
+        model cannot be stopped, or when it carries a tool. With thinking off a model may skip a needed tool call
+        when the request also asks for JSON output (the claude-api reference, "Migrating to Claude Haiku 5.5"), and a
+        web request that answers from memory without searching is the miss discovery cannot take."""
+        if self.stops_thinking is None or request.web_search or request.read_url is not None:
+            return False
+        return self.stops_thinking(request.model)
 
     def _send(self, request: HelperRequest[Any], messages: list[dict[str, Any]], over: float, *, searches: int) -> Any:
         """One response, after one more try if the first failed in a way that may pass. Each response is metered.

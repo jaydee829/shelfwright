@@ -28,8 +28,10 @@ What a turn on it is:
   reaches them. Anything else is raised as it came, as the Gemini backend does (the eval's call ceiling reads it).
 
 - **Thinking** (step 5): the reply leaves out thought parts (`runtime.LibrarianConversation.asend`), and nothing else a
-  reader sees or we store carries them. By default each ADK agent whose model accepts it is told not to think
-  (`thinking_plan`); the others (Sonnet 5.5, Opus 5.5, Fable, Mythos) think, with the text omitted by the API.
+  reader sees or we store carries them. By default each ADK agent and each helper call without a tool (the ideas
+  Analyst, the cycle's Critic) whose model accepts it is told not to think (`thinking_plan`, `helper_thinking`: one
+  list); a helper call with web search (the Explorer's, the web requests) and the other models (Sonnet 5.5, Opus 5.5,
+  Fable, Mythos) think, with the text omitted by the API.
   `CLAUDE_THINKING=on` lets every model think. No agent may ask for the text (ADK's negative budget is refused). The
   output limit (`CLAUDE_MAX_OUTPUT_TOKENS`) has a floor: 8,192, doubled where a model may think.
 - **Prompt caching** (step 5): on unless `CLAUDE_PROMPT_CACHE=off`. ADK marks each agent's last tool, its system
@@ -239,16 +241,21 @@ class Thinking:
     Attributes:
         stopped: The agents whose model is told not to think.
         limit: The output limit of every model call.
+        helpers_stop: Whether the helper calls (the Explorer's, and those behind `find_books`) are told not to think
+            where their model lets them (`helper_thinking`): `CLAUDE_THINKING` off, the same rule as the agents'.
     """
 
     stopped: frozenset[str]
     limit: int
+    helpers_stop: bool = False
 
 
 def thinking_plan(chosen: dict[str, str]) -> Thinking:
     """Which ADK agents are told to stop thinking, and the output limit that follows.
 
-    The Explorer's helper call keeps its own adaptive thinking (`claude_helper`), with the text omitted by default.
+    One rule for the whole route: with `CLAUDE_THINKING` off nothing thinks where the model lets it
+    (`accepts_disabled_thinking`), the ADK agents here and the helper calls through `helper_thinking`, but for a helper
+    call that carries a tool (web search), which always thinks.
 
     Args:
         chosen: The model id by agent (`models`).
@@ -264,7 +271,15 @@ def thinking_plan(chosen: dict[str, str]) -> Thinking:
     stopped = frozenset(a for a in adk_agents if not on and accepts_disabled_thinking(chosen[a]))
     # The Explorer's helper call has its own limit (`HelperRequest.max_output_tokens`), so only ADK's agents count.
     may_run = len(stopped) < len(adk_agents)
-    return Thinking(stopped=stopped, limit=output_limit(os.environ.get(OUTPUT_LIMIT_SETTING), thinking_may_run=may_run))
+    limit = output_limit(os.environ.get(OUTPUT_LIMIT_SETTING), thinking_may_run=may_run)
+    return Thinking(stopped=stopped, limit=limit, helpers_stop=not on)
+
+
+def helper_thinking(plan: Thinking) -> Callable[[str], bool] | None:
+    """The list of models a `ClaudeHelper` stops thinking on (`ClaudeHelper.stops_thinking`): the agents' own
+    (`accepts_disabled_thinking`) when the plan stops helpers, else None (adaptive thinking, as with it on). A helper
+    call that carries a tool (web search) thinks all the same (`ClaudeHelper._stopped`)."""
+    return accepts_disabled_thinking if plan.helpers_stop else None
 
 
 def _meter(key_source: str) -> claude_helper.Meter:
@@ -287,13 +302,16 @@ def _meter(key_source: str) -> claude_helper.Meter:
     return meter
 
 
-def search_helper(clients: TurnClients, *, key_source: str, cache: bool) -> ClaudeHelper:
+def search_helper(clients: TurnClients, *, key_source: str, cache: bool, thinking: Thinking) -> ClaudeHelper:
     """The helper the search for books asks on this turn (the ideas Analyst, the web requests, the cycle's Critic).
 
     The turn's sync client and the Explorer's meter; each web request names its own search limit
-    (`ideas.web.CLAUDE_SEARCHES`), and the Analyst and the Critic search nothing.
+    (`ideas.web.CLAUDE_SEARCHES`), and the Analyst and the Critic search nothing. Thinking by the route's one rule
+    (`helper_thinking`).
     """
-    return ClaudeHelper(clients.helper, _meter(key_source), cache_instructions=cache)
+    return ClaudeHelper(
+        clients.helper, _meter(key_source), cache_instructions=cache, stops_thinking=helper_thinking(thinking)
+    )
 
 
 def build_runner(
@@ -329,12 +347,18 @@ def build_runner(
     if not claude_client.is_guarded(clients.adk):
         raise ValueError("the Claude route runs only on the guarded client of claude_client.make_async_client")
     marked = caching_on() if cache is None else cache
+    plan = thinking if thinking is not None else thinking_plan(chosen)
     explorer = make_explorer_tool(
-        ClaudeHelper(clients.helper, _meter(key_source), cache_instructions=marked, max_searches=EXPLORER_SEARCHES),
+        ClaudeHelper(
+            clients.helper,
+            _meter(key_source),
+            cache_instructions=marked,
+            max_searches=EXPLORER_SEARCHES,
+            stops_thinking=helper_thinking(plan),
+        ),
         model=chosen["explorer"],
         seconds=EXPLORER_SECONDS,
     )
-    plan = thinking if thinking is not None else thinking_plan(chosen)
     mesh = services.create_agent_mesh(
         model_factory=lambda role: AnthropicLlm(model=chosen[role], client=clients.adk, max_tokens=plan.limit),
         explorer=FunctionTool(services.make_async_tool(explorer)),
@@ -497,7 +521,11 @@ class ClaudeConversation:
         try:
             async with (
                 turn_clients(self._api_key, http_clients=self._http_clients) as clients,
-                _serving(search_helper(clients, key_source=self._request.route.key_source, cache=self._cache)),
+                _serving(
+                    search_helper(
+                        clients, key_source=self._request.route.key_source, cache=self._cache, thinking=self._thinking
+                    )
+                ),
             ):
                 runner = build_runner(
                     clients,

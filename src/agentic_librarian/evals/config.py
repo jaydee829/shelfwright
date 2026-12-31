@@ -387,7 +387,8 @@ CLAUDE_BEHAVIOUR_SETTINGS: tuple[str, ...] = (
     "CLAUDE_PROMPT_CACHE",
     "CLAUDE_MAX_OUTPUT_TOKENS",
 )
-# The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking).
+# The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking), its ADK
+# agents and its helper calls alike; a test ties the two.
 CLAUDE_STOPPABLE_MODELS = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"})
 # The most searches one Explorer call may run (claude_chat.EXPLORER_SEARCHES): the estimate prices them all.
 CLAUDE_SEARCHES_PER_EXPLORER_CALL = 3
@@ -612,31 +613,30 @@ def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) ->
 
     - Every input token at the higher of the input and the 5-minute write rate when caching is on (any token may be
       written), else at the input rate: no cache read discount.
-    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a model that may think (an assumption): every model but an
-      ADK role's whose thinking is disabled; the Explorer's helper call always thinks.
+    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a call that may think (an assumption): with ``CLAUDE_THINKING``
+      on, on a model that cannot be stopped, or on a helper call with web search (the Explorer's, the web requests).
     - A ``recommend`` step: the Librarian's share at its model, the rest at the dearer of the Analyst's and the
       Critic's, and, unless the step lists the Explorer in ``tools_none``, one Explorer call (``HELPER_TOKENS``) at the
       Explorer's model with ``CLAUDE_SEARCHES_PER_EXPLORER_CALL`` searches at its own search price.
     - With ``CHAT_IDEAS`` on, as on Gemini, the calls behind ``find_books`` take the place of the rest and of the
       Explorer: the ideas Analyst at the Analyst's model (with ``ANALYST_WORDS_TOKENS`` more with the finding scouts),
       ``WEB_REQUESTS_PER_SEARCH`` web requests at the Explorer's model with ``CLAUDE_SEARCHES_PER_WEB_REQUEST`` searches
-      each, and with ``CHAT_CYCLE_CRITIC`` the Critic at the Critic's model. These helper calls always think
-      (``claude_helper.ClaudeHelper`` sends adaptive thinking), so each keeps the thinking allowance.
+      each, and with ``CHAT_CYCLE_CRITIC`` the Critic at the Critic's model.
     """
     chosen = claude_models(config)
     price = {role: prices.price_of(model) for role, model in chosen.items()}
     thinking = switched_on(config.settings, CLAUDE_THINKING_SETTING)
     caching = config.settings.get(CLAUDE_CACHE_SETTING, "").strip().lower() != "off"
 
-    def usd(role: str, tokens: tuple[float, float], share: float = 1.0, *, helper: bool = False) -> float:
+    def usd(role: str, tokens: tuple[float, float], share: float = 1.0, *, tool: bool = False) -> float:
         p = price[role]
         rate_in = (
             max(p.input_per_million_usd, p.cache_write_per_million_usd or 0.0) if caching else p.input_per_million_usd
         )
-        # Only the ADK roles are told not to think; every helper call (the Explorer's, and those behind find_books)
-        # always asks for adaptive thinking (claude_helper.ClaudeHelper._params), so it keeps the allowance whatever
-        # CLAUDE_THINKING says.
-        stopped = not helper and role != "explorer" and not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS
+        # One rule for the route (claude_chat.thinking_plan, helper_thinking, claude_helper.ClaudeHelper._stopped): a
+        # call thinks when CLAUDE_THINKING is on, when its model cannot be stopped, or when it carries a tool (the web
+        # search of the Explorer and of the web requests); the allowance is only for a call that thinks.
+        stopped = not tool and not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS
         factor = 1.0 if stopped else CLAUDE_THINKING_OUTPUT_FACTOR
         return share * (tokens[0] * rate_in + tokens[1] * factor * p.output_per_million_usd) / 1e6
 
@@ -652,7 +652,7 @@ def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) ->
         explorer = price["explorer"]
         if explorer.search_per_1000_usd is None:
             raise MissingPriceError(f"no search price for {chosen['explorer']} in the prices file")
-        total += usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME])
+        total += usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME], tool=True)
         total += CLAUDE_SEARCHES_PER_EXPLORER_CALL * explorer.search_per_1000_usd / 1000
     return total
 
@@ -664,15 +664,15 @@ def _claude_search_usd(
     web = prices.price_of(chosen["explorer"])
     if web.search_per_1000_usd is None:
         raise MissingPriceError(f"no search price for {chosen['explorer']} in the prices file")
-    total = usd("analyst", HELPER_TOKENS[ANALYST_AGENT_NAME], helper=True)
+    total = usd("analyst", HELPER_TOKENS[ANALYST_AGENT_NAME])
     if switched_on(config.settings, FINDING_SCOUTS_SWITCH):
-        total += usd("analyst", ANALYST_WORDS_TOKENS, helper=True)  # Hardcover and Open Library charge nothing
+        total += usd("analyst", ANALYST_WORDS_TOKENS)  # Hardcover and Open Library charge nothing
     total += WEB_REQUESTS_PER_SEARCH * (
-        usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME], helper=True)
+        usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME], tool=True)
         + CLAUDE_SEARCHES_PER_WEB_REQUEST * web.search_per_1000_usd / 1000
     )
     if switched_on(config.settings, CYCLE_CRITIC_SWITCH):
-        total += usd("critic", HELPER_TOKENS[CRITIC_AGENT_NAME], helper=True)
+        total += usd("critic", HELPER_TOKENS[CRITIC_AGENT_NAME])
     return total
 
 

@@ -127,6 +127,13 @@ class CycleWire:
         elif kind == "Critic":
             content = [cw.text_block(Says().answer(text).model_dump_json())]
             counts = {**cw.usage(3400, 600, cache_read=0, cache_write=0)}
+        elif "Kind of book: " not in text:  # the Claude Explorer tool's own request, which the Librarian made
+            found = {"books": [{"title": "Legends & Lattes", "author": "Travis Baldree", "why": "A cozy crew."}]}
+            content = [*_searched("cozy"), cw.text_block(json.dumps(found))]
+            counts = {**cw.usage(900, 90, cache_read=0, cache_write=0), "server_tool_use": {"web_search_requests": 1}}
+            kind = "Explorer"
+            with self._lock:
+                self.helper[-1] = (kind, *self.helper[-1][1:])
         else:
             self.web_arrived.set()
             if self.hold_web is not None:
@@ -183,12 +190,13 @@ def _searched(query: str, tool_id: str = "srvtoolu_01") -> list[dict]:
     ]
 
 
-def _librarian_script() -> list[dict]:
+def _librarian_script(*, explorer: bool = False) -> list[dict]:
+    """The Librarian searches for books, and with `explorer` also asks the Claude Explorer tool in the same reply."""
+    calls = [cw.tool_use_block("toolu_F1", "find_books", {"request": "A heist with a crew.", "avoid": ["romance"]})]
+    if explorer:
+        calls.append(cw.tool_use_block("toolu_E1", "Explorer", {"request": "new heist novels"}))
     return [
-        cw.message(
-            cw.tool_use_block("toolu_F1", "find_books", {"request": "A heist with a crew.", "avoid": ["romance"]}),
-            usage=cw.usage(100, 10),
-        ),
+        cw.message(*calls, usage=cw.usage(100, 10)),
         cw.message(cw.text_block(REPLY), usage=cw.usage(300, 30)),
     ]
 
@@ -263,8 +271,10 @@ def test_the_whole_search_of_a_claude_turn_runs_on_the_turns_claude_client_and_n
     webs = wire.bodies("Web")
     assert ideas["model"] == ANALYST_MODEL and verdicts["model"] == CRITIC_MODEL
     assert {body["model"] for body in webs} == {WEB_MODEL}
+    # CLAUDE_THINKING unset is off: the Haiku helpers without a tool are told not to think; the web requests think.
+    assert ideas["thinking"] == verdicts["thinking"] == {"type": "disabled"}
+    assert all(body["thinking"] == {"type": "adaptive"} for body in webs)
     for body in (ideas, verdicts, *webs):
-        assert body["thinking"] == {"type": "adaptive"}
         assert body["output_config"]["format"]["type"] == "json_schema"
         assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
         assert "stream" not in body
@@ -347,6 +357,53 @@ def test_a_cancelled_turn_closes_its_client_and_leaves_no_helper_behind(
     assert len(clients.helper) == 1 and clients.open_after() == []
     assert claude_helper._turn_helper.get() is None
     assert gemini_calls == []
+
+
+# --- thinking: one rule for the route ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("setting", "model", "sent"),
+    [
+        ("off", "claude-haiku-5-5", "disabled"),
+        ("", "claude-haiku-5-5", "disabled"),
+        ("on", "claude-haiku-5-5", "adaptive"),
+        ("off", "claude-sonnet-5-5", "adaptive"),
+        ("on", "claude-sonnet-5-5", "adaptive"),
+    ],
+)
+def test_every_helper_call_follows_the_routes_thinking_rule_and_keeps_its_answer_format(
+    world: World, request: pytest.FixtureRequest, gemini_calls: list, monkeypatch, setting: str, model: str, sent: str
+) -> None:
+    """With CLAUDE_THINKING off the helpers without a tool (the ideas Analyst, the cycle's Critic) are told not to
+    think where the model lets them (claude_chat.accepts_disabled_thinking); a call with web search (the web requests,
+    the Claude Explorer tool) always thinks, so that structured output cannot make it skip its search. On, every
+    request is as before (adaptive)."""
+    request.getfixturevalue("built")
+    monkeypatch.setenv(claude_chat.THINKING_SETTING, setting)
+    for name in ("ANALYST_MODEL", "CRITIC_MODEL", claude_models.EXPLORER_MODEL_SETTING):
+        monkeypatch.setenv(name, model)
+    wire = CycleWire(world, _librarian_script(explorer=True))
+
+    _run_turn(wire)
+
+    assert sorted(kind for kind, _h, _b in wire.helper) == ["Analyst", "Critic", "Explorer", "Web", "Web", "Web"]
+    for kind, _headers, body in wire.helper:
+        assert body["model"] == model, kind
+        searches = kind in ("Web", "Explorer")
+        assert body["thinking"] == {"type": "adaptive" if searches else sent}, kind
+        assert ("tools" in body) == searches, kind
+        assert body["output_config"]["format"]["type"] == "json_schema", kind
+    (explorer,) = wire.bodies("Explorer")
+    assert explorer["tools"][0]["max_uses"] == claude_chat.EXPLORER_SEARCHES
+    assert gemini_calls == []
+
+
+def test_the_helpers_rule_is_the_agents_list_of_models() -> None:
+    plan = claude_chat.Thinking(stopped=frozenset(), limit=claude_chat.ANSWER_FLOOR, helpers_stop=True)
+
+    assert claude_chat.helper_thinking(plan) is claude_chat.accepts_disabled_thinking
+    assert claude_chat.helper_thinking(replace(plan, helpers_stop=False)) is None
 
 
 # --- the seam -----------------------------------------------------------------------------------------------------------

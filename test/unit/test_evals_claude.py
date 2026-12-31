@@ -659,15 +659,20 @@ def test_the_claude_side_of_the_new_cycle_has_the_gemini_sides_switches_and_only
 
 def test_a_recommend_step_of_the_new_cycle_on_claude_is_priced_helper_by_helper(prices) -> None:
     """Haiku 5.5: input at the 5-minute write rate ($0.125/M, caching on), output $0.50/M, $10 a thousand searches.
-    The Librarian is told not to think (x1); every helper call thinks (x4, the assumption of PR #431)."""
-    librarian = 41 / 57 * (57_000 * 0.125 + 1_400 * 0.50) / 1e6
-    ideas_analyst = (9_000 * 0.125 + 700 * 4 * 0.50) / 1e6
-    one_web_request = (3_000 * 0.125 + 700 * 4 * 0.50) / 1e6 + 2 * 10.0 / 1000
-    the_critic = (3_400 * 0.125 + 670 * 4 * 0.50) / 1e6
+    With CLAUDE_THINKING off (the shipped configuration) the Librarian, the ideas Analyst and the Critic are told not
+    to think (x1); the web requests carry the search tool and think (x4, PR #431's assumption). On, every call may."""
+    base = load_config(NEW_CYCLE)
+    thinking = base.model_copy(update={"settings": {**base.settings, "CLAUDE_THINKING": "on"}})
 
-    estimate = cfg.step_estimate_usd(_recommend_step(), load_config(NEW_CYCLE), prices)
+    def expected(factor: float, web_factor: float) -> float:
+        librarian = 41 / 57 * (57_000 * 0.125 + 1_400 * factor * 0.50) / 1e6
+        ideas_analyst = (9_000 * 0.125 + 700 * factor * 0.50) / 1e6
+        one_web_request = (3_000 * 0.125 + 700 * web_factor * 0.50) / 1e6 + 2 * 10.0 / 1000
+        the_critic = (3_400 * 0.125 + 670 * factor * 0.50) / 1e6
+        return librarian + ideas_analyst + 3 * one_web_request + the_critic
 
-    assert estimate == pytest.approx(librarian + ideas_analyst + 3 * one_web_request + the_critic)
+    assert cfg.step_estimate_usd(_recommend_step(), base, prices) == pytest.approx(expected(1.0, 4.0))
+    assert cfg.step_estimate_usd(_recommend_step(), thinking, prices) == pytest.approx(expected(4.0, 4.0))
 
 
 def test_the_estimate_prices_three_ideas_at_the_two_searches_the_web_request_allows(prices, monkeypatch) -> None:
@@ -690,8 +695,8 @@ def test_the_cycles_critic_and_the_finding_scouts_add_their_calls_on_claude_as_o
     scouts = base.model_copy(update={"settings": {**base.settings, "CHAT_FINDING_SCOUTS": "on"}})
 
     full = cfg.step_estimate_usd(step, base, prices)
-    assert full - cfg.step_estimate_usd(step, no_critic, prices) == pytest.approx((3_400 * 0.125 + 670 * 2.0) / 1e6)
-    assert cfg.step_estimate_usd(step, scouts, prices) - full == pytest.approx((250 * 0.125 + 60 * 2.0) / 1e6)
+    assert full - cfg.step_estimate_usd(step, no_critic, prices) == pytest.approx((3_400 * 0.125 + 670 * 0.50) / 1e6)
+    assert cfg.step_estimate_usd(step, scouts, prices) - full == pytest.approx((250 * 0.125 + 60 * 0.50) / 1e6)
 
 
 def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, tmp_path: Path) -> None:
@@ -709,7 +714,9 @@ def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, 
         "smoke-constraint-no-gore",
         "smoke-plain-request",
     ]
-    assert estimate == pytest.approx(0.15, abs=0.005)
+    assert estimate == pytest.approx(0.148, abs=0.001)
+    thinking = config.model_copy(update={"settings": {**config.settings, "CLAUDE_THINKING": "on"}})
+    assert estimate_usd(smoke, thinking, prices) == pytest.approx(0.155, abs=0.001)
     # A turn may search twice: the cap holds that too.
     assert 2 * estimate < config.max_usd
     cfg.check_budget(estimate, config, cfg.SpendLedger(tmp_path / "ledger.json"), date(2026, 12, 30))

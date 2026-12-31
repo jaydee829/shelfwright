@@ -11177,4 +11177,8 @@ up to $0.09 a search for books in searches alone).
 **Consequences:**
 - The vectors of the catalog's search and the grounded look-up scouts stay on Gemini on a Claude run; a pasted link is
   `unreadable` (no Claude page reader yet).
-- The helper calls always think adaptively (`ClaudeHelper`); whether that fits a 7-8 s share is unmeasured.
+- Thinking, one rule for the route: a call thinks when `CLAUDE_THINKING` is on, when its model cannot be stopped, or
+  when it carries a tool (`ClaudeHelper._stopped`, with the ADK agents' list `accepts_disabled_thinking`). So on Haiku
+  with it off the ideas Analyst and the Critic run without thinking, and the web requests and the Explorer think: the
+  claude-api reference warns that with thinking off a model may skip a needed tool call under a JSON output format.
+  Whether the shares (7-8 s) fit is unmeasured; zero searches on a web request is the smoke run's signal of a miss.

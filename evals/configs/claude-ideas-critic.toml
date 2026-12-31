@@ -8,9 +8,9 @@ backend = "adk"
 repeats = 3
 # One case at a time, as ideas-critic.toml: the comparison must differ in the provider alone.
 workers = 1
-# The smoke run is estimated at $0.15 by the eval's own code (evals.config.estimate_usd), $0.12 of it the
-# searches of two find_books at 3 ideas x 2 searches; this leaves room for turns that search twice. A full side
-# (22 cases, three repeats) is refused by this cap until it is raised.
+# The smoke run is estimated at $0.15 by the eval's own code (evals.config.estimate_usd; $0.16 with
+# CLAUDE_THINKING on), $0.12 of it the searches of two find_books at 3 ideas x 2 searches; this leaves room for
+# turns that search twice. A full side (22 cases, three repeats) is refused by this cap until it is raised.
 max_usd = 0.5
 turn_timeout_seconds = 300
 
@@ -39,8 +39,9 @@ CHAT_PROVIDER = "claude"
 # the web requests' behind find_books (two searches each at most, core.claude_models.IDEAS_WEB_SEARCHES).
 CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
 CLAUDE_EXPLORER_MODEL = "claude-haiku-5-5"
-# Off: the ADK agents whose model can stop thinking are told to (Haiku 5.5 can). The helper calls always think
-# adaptively (claude_helper.ClaudeHelper), whatever this says.
+# Off: every call whose model can stop thinking is told to (Haiku 5.5 can), the ADK agents and the helpers without a
+# tool (the ideas Analyst, the cycle's Critic) alike; a call with web search (the web requests, the Explorer) always
+# thinks, so that structured output cannot make it skip its search (claude_helper.ClaudeHelper._stopped).
 CLAUDE_THINKING = "off"
 # On: the five-minute cache for the agents' heads and the helpers' instructions.
 CLAUDE_PROMPT_CACHE = "on"
