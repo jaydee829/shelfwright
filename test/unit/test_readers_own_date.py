@@ -119,7 +119,7 @@ def logged(monkeypatch: pytest.MonkeyPatch) -> list[date]:
 
 @pytest.fixture
 def catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What update_reading_status looks up before it logs: one work, on no list."""
+    """What update_reading_status, and add_book_to_history in a turn, look up before they log: one work, on no list."""
     from unittest.mock import MagicMock
 
     manager = MagicMock()
@@ -240,7 +240,7 @@ def _told(mesh: GeminiHarness, agent: str) -> str:
     ids=["sydney", "new_york", "not_sent", "null", "unknown"],
 )
 def test_a_turn_runs_on_the_readers_date_from_the_agents_to_the_log(
-    client, mesh, logged, caplog, at, zone, today
+    client, mesh, logged, catalog, caplog, at, zone, today
 ) -> None:
     """Both agents are told it, a read with no date is logged on it, "last night" is the day before it,
     and the day after it is refused. The zone itself goes nowhere."""

@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy import text as sa_text
 
 from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
@@ -466,6 +467,160 @@ def test_a_read_logged_in_a_new_format_creates_the_edition_and_queues_one_fill(
     two_phase.add_read_event(work_id, completed=date(2025, 6, 2), rating=None, notes=None, fmt="paperback")
     assert [row[0] for row in _history(manager)] == [editions["paperback"]["id"]] * 2
     assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+
+# --- a finished read whose format the reader did not name (GH #429) ---------------------------------
+
+
+@pytest.fixture
+def read_calls(monkeypatch) -> list[dict]:
+    """Every `add_read_event` call's keyword flags, the real function still doing the work."""
+    calls: list[dict] = []
+    real = two_phase.add_read_event
+
+    def _spy(work_id, **kwargs):
+        calls.append({key: kwargs.get(key) for key in ("fmt", "no_format", "fill_format")})
+        return real(work_id, **kwargs)
+
+    monkeypatch.setattr(two_phase, "add_read_event", _spy)
+    return calls
+
+
+def test_a_read_with_no_format_named_is_logged_on_a_format_less_edition_and_takes_the_format_named_later(
+    manager, queued, no_scouts, read_calls
+):
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+    _saved(manager, work_id)
+    conversation = uuid4()
+
+    with as_turn(conversation, uuid4(), reader_message="I finished it last week"):
+        logged = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="ebook")
+        again = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01")
+
+    assert logged == f"Successfully updated status for '{TITLE}' to read.{mcp_server.NO_FORMAT_NOTE}"
+    assert again == f"'{TITLE}' is already logged as completed 2024-05-01. No new entry written."
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", None}
+    assert editions["ebook"] == ebook
+    assert _details(editions[None]) == EMPTY
+    assert _history(manager) == [(editions[None]["id"], ME, date(2024, 5, 1), None)]
+    assert [entry["state"] for entry in _entries(manager)] == ["finished"]
+    assert queued == []  # nothing to look up for a format nobody named
+
+    with as_turn(conversation, uuid4(), reader_message="it was the audiobook"):
+        added = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="audiobook")
+
+    assert added == f"'{TITLE}' was logged as completed 2024-05-01 without a format; it is now logged as audiobook."
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", None, "audiobook"}
+    assert _details(editions["audiobook"]) == EMPTY
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
+    assert queued == [(str(work_id), "audiobook", str(ME))]
+    # The format-less read is asked for explicitly; GH #81's guard holds for a bare None.
+    assert read_calls == [
+        {"fmt": None, "no_format": True, "fill_format": True},
+        {"fmt": None, "no_format": True, "fill_format": True},
+        {"fmt": "audiobook", "no_format": False, "fill_format": True},
+    ]
+
+
+def test_a_book_started_on_the_list_and_finished_in_chat_is_logged_in_the_entrys_format(
+    client, manager, queued, no_scouts, read_calls
+):
+    """The commonest flow (ADR-142): started as an audiobook on the To Read page, "finished it" in chat with the
+    model passing a format the reader did not name. The entry's format is logged; the start already made the
+    audiobook edition and queued its one fill, so the read queues nothing more."""
+    work_id = _book(manager)
+    entry_id = _saved(manager, work_id)
+    assert client.post(f"/api/to-read/{entry_id}/start", json={"format": "audiobook"}).status_code == 200
+    started = list(queued)
+
+    with as_turn(uuid4(), uuid4(), reader_message="I finished it last week"):
+        reply = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="ebook")
+
+    assert reply == f"Successfully updated status for '{TITLE}' to read."
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
+    assert [(entry["state"], entry["format"]) for entry in _entries(manager)] == [("finished", "audiobook")]
+    assert started == [(str(work_id), "audiobook", str(ME))]
+    assert queued == started
+    assert read_calls == [{"fmt": "audiobook", "no_format": False, "fill_format": True}]
+
+
+def _lock_waiters(manager) -> int:
+    """How many backends are waiting, right now, for a read lock (`add_read_event`'s class) not yet granted. In the
+    two-key form the first key, the class, is `pg_locks.classid`, and `objsubid` is 2. A single-key (bigint) lock
+    has `objsubid` 1 and its upper 32 bits in `classid`, so without `objsubid = 2` one whose upper bits happened to
+    equal the namespace would be counted too."""
+    with manager.get_session() as s:
+        return s.execute(
+            sa_text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                " AND classid::bigint = :namespace AND objsubid = 2"
+            ),
+            {"namespace": two_phase.READ_LOCK_NAMESPACE},
+        ).scalar_one()
+
+
+def test_a_read_waits_for_another_read_of_the_book_and_then_sees_it(manager, no_scouts, monkeypatch):
+    """Two calls of one turn at once (`add_read_event`'s lock, GH #429), made deterministic: the test's own
+    transaction holds the lock for this reader and work, a thread logs a read with no format, and the test sees
+    the thread WAITING on that lock (pg_locks) before it commits a competing paperback read of the same date and
+    lets go. The thread then runs its check after the commit, finds the read and writes nothing.
+
+    Without the lock the thread never waits: it writes its format-less row at once, `_lock_waiters` is 0 when the
+    loop ends (the thread has finished), and the test fails at that assert. Had it gone on, the paperback read would
+    have been a second row for the same read."""
+    import threading
+    import time
+
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+
+    monkeypatch.setattr(edition_fill, "enqueue_edition_completion", lambda *a, **k: True)
+    work_id = _book(manager)
+    done = date(2024, 5, 1)
+    finished = threading.Event()
+    results: list[dict] = []
+    errors: list[BaseException] = []
+
+    def _log() -> None:
+        try:
+            with as_user(ME):  # a thread starts with no user in context
+                results.append(
+                    two_phase.add_read_event(work_id, completed=done, rating=None, notes=None, fmt=None, no_format=True)
+                )
+        except BaseException as e:  # noqa: BLE001 - reported by the main thread
+            errors.append(e)
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=_log, daemon=True)
+    with manager.get_session() as holder:
+        assert advisory_xact_lock(holder, two_phase.READ_LOCK_NAMESPACE, f"{ME}:{work_id}")
+        thread.start()
+        deadline = time.monotonic() + 20
+        while _lock_waiters(manager) == 0 and not finished.is_set() and time.monotonic() < deadline:
+            time.sleep(0.05)  # polling a condition; the condition, not the sleep, decides
+        assert _lock_waiters(manager) == 1, "the read did not wait for the lock"
+        assert not finished.is_set() and results == [] and errors == []
+        assert _history_rows(manager) == 0
+
+        # The competing read, committed by the lock holder as this block ends (which also releases the lock).
+        paperback = Edition(work_id=work_id, format="paperback")
+        holder.add(paperback)
+        holder.flush()
+        holder.add(ReadingHistory(edition_id=paperback.id, user_id=ME, date_completed=done))
+        holder.flush()
+
+    assert finished.wait(timeout=30), "the read did not finish once the lock was released"
+    thread.join(timeout=5)
+    assert errors == []
+    (event,) = results
+    assert (event["already_logged"], event["read_number"]) == (True, 1)
+    assert _history(manager) == [(_editions(manager, work_id)["paperback"]["id"], ME, done, None)]
+    assert None not in _editions(manager, work_id)  # the waiting read made no format-less edition either
 
 
 # --- the import worker ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import ast
 import inspect
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -217,6 +218,9 @@ def test_add_read_event_resolves_the_entry_before_the_pick(monkeypatch):
     order = []
 
     class _Stop:
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
         def query(self, *a, **k):
             raise RuntimeError("stop after the two resolutions")
 
