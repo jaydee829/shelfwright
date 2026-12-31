@@ -1625,6 +1625,19 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   helpers' models now take no part in the talking steps' dearest (no helper is asked outside a search). On every
   configuration where all of them were one price nothing moved: `ideas-critic.toml` on `ideas` at 2 repeats is $6.6138
   before and after. A helper's model without a price still refuses the run by name.
+- **The web request's own model, `EXPLORER_IDEAS_MODEL` (GH #193, 2026-12-30).** Unset (production), the web request
+  for each idea asks the grounding model exactly as before (`test_ideas_web_model.py` pins the whole request). Set, it
+  moves that request alone: the look-up scouts, the Explorer for one named book, the page reader, the ideas Analyst and
+  the Critic keep theirs. Its usage rows still count against the reader's grounded calls (`tiers.grounded_model_names`,
+  as `STYLE_RESEARCH_MODEL`). In the eval it is a known setting, recorded as `env.EXPLORER_IDEAS_MODEL`, refused when
+  set only around a run, allowed only with `CHAT_IDEAS` on, refused on a Claude configuration (the web request there
+  takes `CLAUDE_EXPLORER_MODEL`). Unlike its two siblings it may be left out.
+- **The comparisons of models (GH #193, plan of 2026-12-30)**: one base, `ideas-critic.toml`; candidates
+  `models-critic.toml` (`CRITIC_IDEAS_MODEL = "gemini-helium"`) and `models-web.toml`
+  (`EXPLORER_IDEAS_MODEL = "gemini-helium"`), each one change. The 22 `ideas` cases at `--repeats 2` (at the files' 3
+  repeats a candidate passes its $10 cap and is refused): base $6.61, Critic $7.04, web $7.85; base plus Critic $13.66,
+  base plus web $14.46, both under $15. First looks (`ideas_look`, once): $0.73 and $0.81; with its look the web's
+  comparison is $15.27, over $15, so it runs without a look or with the owner's word.
 - **What it costs** (the suite's estimate; arithmetic in ADR-133):
 
   | Run | Cases (messages, recommending) | Repeats | Estimate |

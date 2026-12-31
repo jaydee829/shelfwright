@@ -20,6 +20,10 @@ ANALYST_SETTING = "ANALYST_IDEAS_MODEL"
 # The Critic's step's: what its two trials ran on (GH #360, 2026-12-29). CRITIC_MODEL names today's Critic's.
 CRITIC_SETTING = "CRITIC_IDEAS_MODEL"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# The web request for each idea's own (GH #193), so that a comparison can move it without moving the look-up scouts, the
+# Explorer for one named book and the page reader, which read the grounding model too. Unset, it is the grounding model,
+# as before; production sets nothing.
+WEB_SETTING = "EXPLORER_IDEAS_MODEL"
 HELPERS = ("analyst", "critic", "web")
 
 
@@ -31,8 +35,8 @@ def gemini_model_of(helper: str, settings: Mapping[str, str]) -> str:
         settings: The environment the call runs in (the process's, or the one the eval's run will have).
 
     Returns:
-        The Analyst's and the Critic's own setting, else ``DEFAULT_MODEL``; for the web request the grounding model, the
-        model of the chat's Explorer and of the scouts (``core.tiers.grounding_model_from``).
+        The Analyst's and the Critic's own setting, else ``DEFAULT_MODEL``; for the web request its own setting, else the
+        grounding model, the model of the chat's Explorer and of the scouts (``core.tiers.grounding_model_from``).
 
     Raises:
         ValueError: For a helper not in ``HELPERS``.
@@ -42,5 +46,5 @@ def gemini_model_of(helper: str, settings: Mapping[str, str]) -> str:
     if helper == "critic":
         return settings.get(CRITIC_SETTING) or DEFAULT_MODEL
     if helper == "web":
-        return grounding_model_from(settings)
+        return settings.get(WEB_SETTING) or grounding_model_from(settings)
     raise ValueError(f"no helper {helper!r}; the helpers are {', '.join(HELPERS)}")

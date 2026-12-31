@@ -82,6 +82,11 @@ CHAT_SWITCHES: tuple[str, ...] = (
 IDEAS_MODEL_SETTING = ideas_models.ANALYST_SETTING
 # The Critic's model (core/ideas_models, as ideas/critic reads it), refused when set around a run like the switches.
 CRITIC_MODEL_SETTING = ideas_models.CRITIC_SETTING
+# The web request for each idea's own model (GH #193). Unlike the two above it may be left out with CHAT_IDEAS on: the
+# request then asks models.explorer, as it always has.
+WEB_MODEL_SETTING = ideas_models.WEB_SETTING
+# Gemini's helper models: a Claude configuration refuses them, since on Claude the helpers take the roles' models.
+GEMINI_HELPER_SETTINGS: tuple[str, ...] = (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING, WEB_MODEL_SETTING)
 # What the finding scouts need from the environment, as production has it (ADR-131): Hardcover's key, or every Hardcover
 # scout is `not_asked`; Open Library's contact, or its queries take a second each of the imports' pace. Checked for
 # presence only. Never a known setting: `env.<NAME>` records a setting's value.
@@ -198,7 +203,7 @@ class EvalConfig(_Strict):
             )
         claude = claude_route(self)
         if claude:
-            named_gemini = [name for name in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING) if name in self.settings]
+            named_gemini = [name for name in GEMINI_HELPER_SETTINGS if name in self.settings]
             if named_gemini:
                 # On Claude the search's helpers take the roles' models (core.claude_models.model_of): these name the
                 # Gemini models of the same helpers, which nobody calls on a Claude run.
@@ -217,11 +222,11 @@ class EvalConfig(_Strict):
                 f"{IDEAS_SWITCH} needs {IDEAS_MODEL_SETTING} in the same configuration: the run has to say which model"
                 " thought up the ideas, and models.analyst is not it"
             )
-        if IDEAS_MODEL_SETTING in self.settings and not ideas:
-            raise EvalInputError(
-                f'{IDEAS_MODEL_SETTING} needs {IDEAS_SWITCH} = "on" in the same configuration: nobody asks that model'
-                " without it"
-            )
+        for setting in (IDEAS_MODEL_SETTING, WEB_MODEL_SETTING):
+            if setting in self.settings and not ideas:
+                raise EvalInputError(
+                    f'{setting} needs {IDEAS_SWITCH} = "on" in the same configuration: nobody asks that model without it'
+                )
         critic = switched_on(self.settings, CYCLE_CRITIC_SWITCH)
         scouts = switched_on(self.settings, FINDING_SCOUTS_SWITCH)
         for switch in (CYCLE_CRITIC_SWITCH, FINDING_SCOUTS_SWITCH):
@@ -270,11 +275,11 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
     # the Claude route's behaviour and model settings on a Claude configuration, which would otherwise be estimated as
     # their defaults and run as the ambient values. Never the key (CLAUDE_CHAT_API_KEY): a Claude run needs it there.
     claude = CLAUDE_BEHAVIOUR_SETTINGS if claude_route(config) else ()
-    named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING, CLAUDE_PROVIDER_SETTING, *claude)
+    named = (*CHAT_SWITCHES, *GEMINI_HELPER_SETTINGS, CLAUDE_PROVIDER_SETTING, *claude)
     stray = [name for name in named if name in environ and name not in config.settings]
-    gemini_helpers = [name for name in stray if name in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING)]
+    gemini_helpers = [name for name in stray if name in GEMINI_HELPER_SETTINGS]
     if claude_route(config) and gemini_helpers:
-        # A Claude configuration refuses these two on load (its helpers take the roles' models), so the only cure is
+        # A Claude configuration refuses these on load (its helpers take the roles' models), so the only cure is
         # to unset them.
         raise EvalInputError(
             f"{', '.join(gemini_helpers)} set in the environment: configuration {config.name!r} runs on Claude, where"
