@@ -3,15 +3,21 @@ import {
   getCurrentConversation,
   newConversation,
   streamChat,
+  type AnsweredBy,
   type ChatMessage,
   type ChatRec,
   type ResumableConversation,
 } from '../api/client'
 import { labelForActivity, type ActivityStep } from '../api/activityLabels'
 import ChatBookRows from '../components/ChatBookRows'
+import ReplyModelLabel from '../components/ReplyModelLabel'
 import { lastActiveLabel } from '../lib/lastActive'
 import { CompletedActivityTrail, LiveActivityTrail } from './ActivityTrail'
 import './ChatView.css'
+
+// Said while the turn runs (#190); once the reply is stored its label says the same, so the
+// notice is not kept after the turn.
+const FALLBACK_NOTICE = "Claude is not available for this reply, so Shelfwright's standard model is answering."
 
 // Minimal, dependency-free inline markdown for assistant replies: **bold**, *italic* / _italic_,
 // and line breaks. Builds React elements (never innerHTML), so there is no injection surface.
@@ -54,6 +60,7 @@ export default function ChatView() {
   const [resumable, setResumable] = useState<ResumableConversation | null>(null)
   const [input, setInput] = useState('')
   const [liveSteps, setLiveSteps] = useState<ActivityStep[]>([])
+  const [notice, setNotice] = useState<string | undefined>(undefined)
   const [sending, setSending] = useState(false)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [loadAttempt, setLoadAttempt] = useState(0)
@@ -113,7 +120,7 @@ export default function ChatView() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
-  }, [messages, liveSteps])
+  }, [messages, liveSteps, notice])
 
   async function send() {
     const text = input.trim()
@@ -123,6 +130,7 @@ export default function ChatView() {
     setSending(true)
     const showing = conversationId
     setLiveSteps([])
+    setNotice(undefined)
     stepId.current = 0
     let steps: ActivityStep[] = []
     let lastDetail = ''
@@ -133,8 +141,14 @@ export default function ChatView() {
     // The books this reply presented (#163). They arrive after the text, and every later
     // rewrite of the in-flight message must carry them, or the rows would vanish.
     let books: ChatRec[] | undefined
-    const inFlight = (): ChatMessage =>
-      books ? { role: 'assistant', content: reply, recommendations: books } : { role: 'assistant', content: reply }
+    // Who answered (#190) arrives after the text; like the books, every later rewrite carries it.
+    let answeredBy: AnsweredBy | undefined
+    const inFlight = (): ChatMessage => ({
+      role: 'assistant',
+      content: reply,
+      ...(books && { recommendations: books }),
+      ...(answeredBy && { answered_by: answeredBy }),
+    })
     const fail = (detail: string) => {
       reply = reply || detail
       setMessages((m) => [...m.slice(0, -1), inFlight()])
@@ -184,6 +198,11 @@ export default function ChatView() {
         books = items
         setMessages((m) => [...m.slice(0, -1), inFlight()])
       },
+      onNotice: () => setNotice(FALLBACK_NOTICE),
+      onAnsweredBy: (who) => {
+        answeredBy = who
+        setMessages((m) => [...m.slice(0, -1), inFlight()])
+      },
       onError: fail,
     })
     // streamChat reports its failures through onError, but `sending` holds Send and New chat, so a
@@ -198,6 +217,7 @@ export default function ChatView() {
       return copy
     })
     setLiveSteps([])
+    setNotice(undefined)
     setSending(false)
   }
 
@@ -246,12 +266,13 @@ export default function ChatView() {
                 {m.role === 'assistant' ? <FormattedText text={m.content} /> : m.content}
               </div>
             )}
+            {m.role === 'assistant' && m.content && m.answered_by && <ReplyModelLabel answeredBy={m.answered_by} />}
             {m.role === 'assistant' && m.recommendations && m.recommendations.length > 0 && (
               <ChatBookRows items={m.recommendations} />
             )}
           </div>
         ))}
-        {sending && <LiveActivityTrail steps={liveSteps} />}
+        {sending && <LiveActivityTrail steps={liveSteps} notice={notice} />}
         <div ref={bottomRef} />
       </div>
       <form

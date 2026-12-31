@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatHandlers, ChatMessage, Conversation } from '../api/client'
+import type { AnsweredBy, ChatHandlers, ChatMessage, Conversation } from '../api/client'
 import { deferred } from '../test/deferred'
 
 vi.mock('../api/client', () => ({
@@ -47,6 +47,9 @@ function openStream() {
       act(() => handlers!.onConversation?.({ id, startedNew, moved: moved !== undefined, messages: moved?.messages })),
     text: (chunk: string) => act(() => handlers!.onText(chunk)),
     books: (items: ChatRec[]) => act(() => handlers!.onRecommendations?.(items)),
+    notice: () => act(() => handlers!.onNotice?.()),
+    answeredBy: (who: AnsweredBy) => act(() => handlers!.onAnsweredBy?.(who)),
+    activity: (kind: string, detail: string) => act(() => handlers!.onActivity(kind, detail)),
     error: (detail: string) => act(() => handlers!.onError(detail)),
     finish: () => act(async () => done.resolve()),
   }
@@ -748,6 +751,156 @@ describe('ChatView', () => {
       expect(continueButton()).not.toBeInTheDocument() // nothing offered before the load answers
       await act(async () => load.resolve(dormant()))
       expect(continueButton()).toBeEnabled()
+    })
+  })
+  describe('who answered a reply, and a fallback (#190)', () => {
+    const claude: AnsweredBy = { provider: 'anthropic', model: 'claude-haiku-5-5', key_source: 'app', fallback_reason: null }
+    const fallback: AnsweredBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }
+    const NOTICE = "Claude is not available for this reply, so Shelfwright's standard model is answering."
+    const assistantRows = () =>
+      Array.from(document.querySelectorAll('.msg-row')).filter((r) => r.querySelector('.bubble.assistant'))
+    const childClasses = (row: Element) => Array.from(row.children).map((c) => c.className)
+
+    it('a stored reply without answered_by renders exactly as before: the bubble, and nothing under it', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({
+        id: 'c1',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: 'Try **The Quiet Orrery**.' },
+        ],
+      })
+      render(<ChatView />)
+      await screen.findByText('The Quiet Orrery')
+      expect(document.querySelector('.reply-label')).toBeNull()
+      expect(childClasses(assistantRows()[0])).toEqual(['bubble assistant'])
+    })
+
+    it('a streamed reply without answered_by renders exactly as before', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await turn.text('Try The Quiet Orrery.')
+      await turn.finish()
+      expect(document.querySelector('.reply-label')).toBeNull()
+      expect(document.querySelector('.trail-notice')).toBeNull()
+      expect(childClasses(assistantRows()[0])).toEqual(['bubble assistant'])
+    })
+
+    it('a stored reply with answered_by shows its label directly under the bubble', async () => {
+      vi.mocked(getCurrentConversation).mockResolvedValue({
+        id: 'c1',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: 'Try The Quiet Orrery.', answered_by: claude },
+        ],
+      })
+      render(<ChatView />)
+      expect(await screen.findByText('Claude Haiku 5.5')).toHaveClass('reply-label')
+      expect(childClasses(assistantRows()[0])).toEqual(['bubble assistant', 'reply-label'])
+    })
+
+    it('a streamed reply and the same reply loaded later render the same', async () => {
+      const books = [rec({ title: 'The Quiet Orrery', authors: ['Wren Halloway'] })]
+      const stored: ChatMessage = { role: 'assistant', content: 'Try The Quiet Orrery.', answered_by: fallback, recommendations: books }
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: [{ role: 'user', content: 'hi' }, stored] })
+      const loaded = render(<ChatView />)
+      await screen.findByText('Standard model: Claude was not available for this reply')
+      const storedHtml = assistantRows()[0].outerHTML
+      loaded.unmount()
+
+      vi.mocked(getCurrentConversation).mockResolvedValue({ id: 'c1', messages: [] })
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await turn.notice()
+      await turn.text('Try The Quiet Orrery.')
+      await turn.answeredBy(fallback)
+      await turn.books(books)
+      await turn.finish()
+      expect(assistantRows()[0].outerHTML).toBe(storedHtml)
+    })
+
+    it('the label survives the books arriving after it', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await turn.text('Try The Quiet Orrery.')
+      await turn.answeredBy(claude)
+      await turn.books([rec({ title: 'The Quiet Orrery' })])
+      expect(screen.getByText('Claude Haiku 5.5')).toBeInTheDocument()
+      await turn.finish()
+      expect(screen.getByText('Claude Haiku 5.5')).toBeInTheDocument()
+      expect(bookGroups()).toHaveLength(1)
+    })
+
+    it('says in the live trail, politely and not as an alert, that the standard model is answering', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await turn.notice()
+      const status = screen.getByRole('status')
+      expect(status).toHaveAttribute('aria-live', 'polite')
+      expect(status).toHaveTextContent(NOTICE)
+      expect(screen.queryByRole('alert')).toBeNull()
+
+      // it stays in the trail, below the reply, while the turn runs; the steps come under it
+      await turn.activity('tool', 'Explorer')
+      await turn.text('Try The Quiet Orrery.')
+      expect(screen.getByRole('status')).toHaveTextContent(NOTICE)
+      expect(bubbles()).toEqual(['user: hi', 'assistant: Try The Quiet Orrery.'])
+
+      // the turn over, the reply's label says it instead
+      await turn.answeredBy(fallback)
+      await turn.finish()
+      expect(screen.queryByText(NOTICE)).toBeNull()
+      expect(screen.getByText('Standard model: Claude was not available for this reply')).toBeInTheDocument()
+    })
+
+    it('scrolls the notice into view when it arrives before any step', async () => {
+      const scroll = vi.fn()
+      Element.prototype.scrollIntoView = scroll
+      try {
+        render(<ChatView />)
+        await waitFor(() => expect(sendButton()).toBeEnabled())
+        const turn = openStream()
+        await userEvent.type(composer(), 'hi{enter}')
+        const before = scroll.mock.calls.length
+        await turn.notice()
+        expect(scroll.mock.calls.length).toBeGreaterThan(before)
+        await turn.finish()
+      } finally {
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      }
+    })
+
+    it('a notice does not carry over into the next turn', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const first = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await first.notice()
+      await first.text('One.')
+      await first.finish()
+      const second = openStream()
+      await userEvent.type(composer(), 'again{enter}')
+      await second.activity('tool', 'Explorer')
+      expect(screen.getByRole('status')).not.toHaveTextContent(NOTICE)
+      await second.finish()
+    })
+
+    it('shows a failure sentence as the reply, with no label', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await turn.error('Anthropic is busy right now. Please try again in a few minutes.')
+      await turn.finish()
+      expect(bubbles()).toEqual(['user: hi', 'assistant: Anthropic is busy right now. Please try again in a few minutes.'])
+      expect(document.querySelector('.reply-label')).toBeNull()
     })
   })
 })
