@@ -414,6 +414,8 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "claude-ideas-critic.toml",
         "claude-smoke2.toml",
         "claude-smoke2-sonnet.toml",
+        "models-critic.toml",
+        "models-web.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -435,6 +437,30 @@ def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> Non
         assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
         assert price.source.startswith("https://") and price.read_on == date(2026, 12, 15)
     assert prices.search_per_1000_usd > 0 and prices.search_source.startswith("https://")
+
+
+def test_the_newer_gemini_models_carry_the_prices_the_page_gave_on_30_december() -> None:
+    """Read from https://aistudio.google.com/docs/pricing itself (GH #193): Standard tier, per million tokens, thinking
+    billed as output. 3.8 and 3.6 Flash at their prices from 1 January 2027, when every run of the comparisons falls."""
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    expected = {
+        "gemini-helium": (1.50, 7.50, 0.075),
+        "gemini-4-hydrogen": (1.50, 7.50, 0.075),
+        "gemini-4-neon": (3.00, 15.00, 0.15),
+        "gemini-4-carbon": (4.00, 20.00, 0.20),
+        "gemini-3.8-flash": (1.50, 7.50, 0.15),
+        "gemini-3.6-flash": (1.50, 7.50, 0.15),
+        "gemini-3.1-pro-preview": (2.00, 12.00, 0.20),
+    }
+    for model, figures in expected.items():
+        price = prices.price_of(model)
+        read = (price.input_per_million_usd, price.output_per_million_usd, price.cached_input_per_million_usd)
+        assert read == figures, model
+        assert price.source == "https://aistudio.google.com/docs/pricing" and price.read_on == date(2026, 12, 30)
+        # Gemini's search is the file's Google Search price, not a row's own (which would drop the two-search floor).
+        assert price.search_per_1000_usd is None and price.cache_write_per_million_usd is None
+    # Only prompts up to 200k tokens were read for the Pro preview; a longer call is refused, never guessed.
+    assert prices.price_of("gemini-3.1-pro-preview").max_priced_input_tokens == 200_000
 
 
 def test_missing_model_price_is_an_error_not_zero() -> None:
@@ -884,6 +910,9 @@ _COMPARED_WITH = {
     # The second smoke turn (GH #190): claude.toml once, with a short history window; then the same on Sonnet 5.5.
     "claude-smoke2.toml": "claude.toml",
     "claude-smoke2-sonnet.toml": "claude-smoke2.toml",
+    # Comparisons 1 and 2 of GH #193: one helper's model each, against the new cycle as production runs it.
+    "models-critic.toml": "ideas-critic.toml",
+    "models-web.toml": "ideas-critic.toml",
 }
 # The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
 # And the two of that comparison run one case at a time, which the series rule's own, now done, did not.
@@ -953,6 +982,8 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "claude-ideas-critic.toml",
         "claude-smoke2.toml",
         "claude-smoke2-sonnet.toml",
+        "models-critic.toml",
+        "models-web.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
@@ -1168,6 +1199,198 @@ def test_the_critic_is_estimated_at_its_measured_size_and_the_scouts_add_the_ana
     nameless = critic.model_copy(update={"settings": {**critic.settings, "CRITIC_IDEAS_MODEL": "big"}})
     with pytest.raises(MissingPriceError, match="big"):
         step_estimate_usd(asking, nameless, prices)
+
+
+def _ideas_cases() -> list[Case]:
+    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.personas import load_personas
+
+    personas = load_personas(REPO_ROOT / "evals" / "personas")
+    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    return [case for case in cases if "ideas" in case.tags]
+
+
+def test_each_helper_behind_find_books_is_priced_at_its_own_model() -> None:
+    """GH #193: one dearer helper used to price every helper call, and every talking turn, at its price, so a candidate
+    with one Gemini 4 role was refused under the $15 cap. Now each call is priced at the model that answers it."""
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    cases = _ideas_cases()
+    recommending = sum(1 for case in cases for step in case.steps if step.expect and step.expect.move == "recommend")
+    assert (len(cases), recommending) == (22, 29)
+    base = load_config(CONFIGS_DIR / "ideas-critic.toml").model_copy(update={"repeats": 2})
+
+    def moved(setting: str, model: str = "gemini-helium") -> EvalConfig:
+        return base.model_copy(update={"settings": {**base.settings, setting: model}})
+
+    # The base is what it was before the change, to the cent and below.
+    assert estimate_usd(cases, base, prices) == pytest.approx(6.6138275, abs=1e-6)
+    # Helium against 3.5 Flash-Lite: $1.20 more a million tokens in, $5.00 more out. 29 searches a repeat, two repeats.
+    critic = 2 * 29 * (3_400 * 1.20 + 670 * 5.00) / 1e6
+    assert critic == pytest.approx(0.43094)
+    assert estimate_usd(cases, moved("CRITIC_IDEAS_MODEL"), prices) == pytest.approx(6.6138275 + critic, abs=1e-6)
+    analyst = 2 * 29 * (9_000 * 1.20 + 700 * 5.00) / 1e6
+    assert analyst == pytest.approx(0.8294)
+    assert estimate_usd(cases, moved("ANALYST_IDEAS_MODEL"), prices) == pytest.approx(6.6138275 + analyst, abs=1e-6)
+    # The one talking turn stays at the chat agents' dearest: no helper is asked outside a search.
+    talking = Step.model_validate({"say": "Thanks!", "expect": {"move": "answer"}})
+    assert step_estimate_usd(talking, moved("CRITIC_IDEAS_MODEL"), prices) == step_estimate_usd(talking, base, prices)
+    # A helper's model without a price still stops the run, by its name.
+    for setting in ("CRITIC_IDEAS_MODEL", "ANALYST_IDEAS_MODEL"):
+        with pytest.raises(MissingPriceError, match="nameless-model"):
+            estimate_usd(cases, moved(setting, "nameless-model"), prices)
+
+
+def test_with_the_finding_scouts_the_analysts_words_are_priced_at_the_analysts_model() -> None:
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    models = {"librarian": "cheap", "analyst": "cheap", "critic": "cheap", "explorer": "cheap"}
+    asking = Step.model_validate({"say": "What next?", "expect": {"move": "recommend"}})
+    settings = {**_SCOUTS, "ANALYST_IDEAS_MODEL": "cheap", "CRITIC_IDEAS_MODEL": "cheap"}
+    cheap = step_estimate_usd(asking, _config(models=models, settings=settings), prices)
+    dear = step_estimate_usd(
+        asking, _config(models=models, settings={**settings, "ANALYST_IDEAS_MODEL": "dear"}), prices
+    )
+    words = (250 * 9.0 + 60 * 18.0) / 1e6
+    analyst = (9_000 * 9.0 + 700 * 18.0) / 1e6
+    assert dear == pytest.approx(cheap + analyst + words)
+
+
+def test_the_estimate_reads_each_helpers_model_by_the_rule_the_app_calls_it_by(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The estimate cannot drift from what runs: the app's helpers and the eval read one function
+    (core/ideas_models.gemini_model_of), which imports no agents package."""
+    from agentic_librarian.core import ideas_models
+    from agentic_librarian.evals.config import gemini_helper_models
+    from agentic_librarian.ideas import analyst, critic, web
+
+    for name in ("ANALYST_IDEAS_MODEL", "CRITIC_IDEAS_MODEL", "GROUNDING_MODEL", "EXPLORER_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    defaults = (analyst.model_name("gemini"), critic.model_name("gemini"), web.MODELS["gemini"]())
+    assert defaults == ("gemini-3.5-flash-lite",) * 3
+    assert analyst.MODELS["gemini"] == (ideas_models.ANALYST_SETTING, "gemini-3.5-flash-lite")
+    assert critic.MODELS["gemini"] == (ideas_models.CRITIC_SETTING, "gemini-3.5-flash-lite")
+    monkeypatch.setenv("ANALYST_IDEAS_MODEL", "a-model")
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "c-model")
+    monkeypatch.setenv("GROUNDING_MODEL", "w-model")
+    assert (analyst.model_name("gemini"), critic.model_name("gemini"), web.MODELS["gemini"]()) == (
+        "a-model",
+        "c-model",
+        "w-model",
+    )
+    for helper, app in (("analyst", "a-model"), ("critic", "c-model"), ("web", "w-model")):
+        assert ideas_models.gemini_model_of(helper, os.environ) == app
+
+    # The eval resolves them over the environment its run will have: the configuration's settings, and the Explorer's
+    # model as GROUNDING_MODEL, over this process's.
+    config = _config(
+        models={"librarian": "l", "analyst": "l", "critic": "l", "explorer": "x-model"},
+        settings={**_CRITIC, "ANALYST_IDEAS_MODEL": "a2", "CRITIC_IDEAS_MODEL": "c2"},
+    )
+    assert gemini_helper_models(config) == {"analyst": "a2", "critic": "c2", "web": "x-model"}
+    # The web request's own setting (GH #193) moves it alone.
+    web_moved = config.model_copy(update={"settings": {**config.settings, "EXPLORER_IDEAS_MODEL": "w2"}})
+    assert gemini_helper_models(web_moved) == {"analyst": "a2", "critic": "c2", "web": "w2"}
+
+
+# --- the web request's own model (GH #193) ------------------------------------------------------------------------------
+
+
+def test_the_web_requests_model_is_known_recorded_and_refused_when_set_around_the_run() -> None:
+    from agentic_librarian.core import ideas_models
+    from agentic_librarian.evals.config import KNOWN_SETTINGS, WEB_MODEL_SETTING, refuse_stray_switches
+    from agentic_librarian.evals.constants import AMBIENT_SETTINGS
+
+    assert WEB_MODEL_SETTING == ideas_models.WEB_SETTING == "EXPLORER_IDEAS_MODEL"
+    assert WEB_MODEL_SETTING in AMBIENT_SETTINGS and WEB_MODEL_SETTING in KNOWN_SETTINGS
+    with pytest.raises(EvalInputError, match="EXPLORER_IDEAS_MODEL is set in the environment") as raised:
+        refuse_stray_switches(_config(), {"EXPLORER_IDEAS_MODEL": "stray-value-913"})
+    assert "stray-value-913" not in str(raised.value)
+    configured = _config(settings={**_IDEAS, "EXPLORER_IDEAS_MODEL": "gemini-helium"})
+    refuse_stray_switches(configured, {"EXPLORER_IDEAS_MODEL": "anything"})
+
+
+def test_the_web_requests_model_loads_only_where_the_chat_would_ask_it() -> None:
+    model = {"EXPLORER_IDEAS_MODEL": "gemini-helium"}
+    with pytest.raises(EvalInputError, match="EXPLORER_IDEAS_MODEL needs CHAT_IDEAS"):
+        _config(settings=model)
+    with pytest.raises(EvalInputError, match="EXPLORER_IDEAS_MODEL needs CHAT_IDEAS"):
+        _config(settings={"CHAT_IDEAS": "off", **model})
+    # Unlike its siblings it may be left out: the web request then asks models.explorer, as it always has.
+    assert "EXPLORER_IDEAS_MODEL" not in _config(settings=_IDEAS).settings
+    assert _config(settings={**_IDEAS, **model}).settings["EXPLORER_IDEAS_MODEL"] == "gemini-helium"
+
+
+def test_the_web_requests_own_model_is_priced_for_the_web_requests_alone() -> None:
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    cases = _ideas_cases()
+    base = load_config(CONFIGS_DIR / "ideas-critic.toml").model_copy(update={"repeats": 2})
+    web = base.model_copy(update={"settings": {**base.settings, "EXPLORER_IDEAS_MODEL": "gemini-helium"}})
+    # Three web requests a search at helium against 3.5 Flash-Lite; their searches cost what they did.
+    requests = 2 * 29 * 3 * (3_000 * 1.20 + 700 * 5.00) / 1e6
+    assert requests == pytest.approx(1.2354)
+    assert estimate_usd(cases, web, prices) == pytest.approx(6.6138275 + requests, abs=1e-6)
+    talking = Step.model_validate({"say": "Thanks!", "expect": {"move": "answer"}})
+    assert step_estimate_usd(talking, web, prices) == step_estimate_usd(talking, base, prices)
+    nameless = base.model_copy(update={"settings": {**base.settings, "EXPLORER_IDEAS_MODEL": "nameless-model"}})
+    with pytest.raises(MissingPriceError, match="nameless-model"):
+        estimate_usd(cases, nameless, prices)
+    # Refused before the step's kind is looked at: a case set with no recommending step is refused too.
+    chat_only = [_case("answer", "clarify")]
+    for setting in ("EXPLORER_IDEAS_MODEL", "ANALYST_IDEAS_MODEL", "CRITIC_IDEAS_MODEL"):
+        unpriced = base.model_copy(update={"settings": {**base.settings, setting: "nameless-model"}})
+        with pytest.raises(MissingPriceError, match="nameless-model"):
+            estimate_usd(chat_only, unpriced, prices)
+
+
+def test_the_two_comparisons_of_models_cost_what_the_pr_says_and_each_pair_fits_under_15() -> None:
+    """GH #193, comparisons 1 and 2 of the plan: one base, the 22 `ideas` cases at 2 repeats. Each candidate's first
+    look is its four `ideas_look` cases once."""
+    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.personas import load_personas
+
+    personas = load_personas(REPO_ROOT / "evals" / "personas")
+    every = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    look_cases = [case for case in every if "ideas_look" in case.tags]
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    cases = _ideas_cases()
+    base, critic, web = (
+        load_config(CONFIGS_DIR / f"{n}.toml").model_copy(update={"repeats": 2})
+        for n in ("ideas-critic", "models-critic", "models-web")
+    )
+    sides = [estimate_usd(cases, side, prices) for side in (base, critic, web)]
+    assert sides == [
+        pytest.approx(6.6138, abs=0.00005),
+        pytest.approx(7.0448, abs=0.00005),
+        pytest.approx(7.8492, abs=0.00005),
+    ]
+    looks = [estimate_usd(look_cases, side.model_copy(update={"repeats": 1}), prices) for side in (critic, web)]
+    assert looks == [pytest.approx(0.7281, abs=0.00005), pytest.approx(0.8113, abs=0.00005)]
+    # Base and candidate fit under the owner's $15 a comparison, and each side under its own cap at 2 repeats.
+    assert sides[0] + sides[1] == pytest.approx(13.6586, abs=0.0001) and sides[0] + sides[1] < COMPARISON_CAP_USD
+    assert sides[0] + sides[2] == pytest.approx(14.4630, abs=0.0001) and sides[0] + sides[2] < COMPARISON_CAP_USD
+    assert max(sides) < min(side.max_usd for side in (base, critic, web)) == 10.0
+    # With its look the Critic's comparison still fits; the web's does not, by 27 cents.
+    assert sides[0] + sides[1] + looks[0] < COMPARISON_CAP_USD
+    assert sides[0] + sides[2] + looks[1] == pytest.approx(15.2743, abs=0.0001)
+    # At 3 repeats (the configurations' own) the candidates pass their $10 cap: run them with --repeats 2.
+    assert estimate_usd(cases, critic.model_copy(update={"repeats": 3}), prices) > critic.max_usd
+    assert estimate_usd(cases, web.model_copy(update={"repeats": 3}), prices) > web.max_usd
+    # But the base at its own 3 repeats is NOT refused, and with a candidate at 2 it passes $15: only --repeats 2 on the
+    # base's command keeps the comparison under the owner's cap (key_facts.md, "The comparisons of models").
+    base_at_3 = estimate_usd(cases, base.model_copy(update={"repeats": 3}), prices)
+    assert base_at_3 == pytest.approx(9.9207, abs=0.0001) and base_at_3 < base.max_usd
+    assert (base_at_3 + sides[1], base_at_3 + sides[2]) == (
+        pytest.approx(16.9655, abs=0.0001),
+        pytest.approx(17.7699, abs=0.0001),
+    )
+
+
+def test_the_comparisons_of_models_change_one_model_each() -> None:
+    base, critic, web = (
+        load_config(CONFIGS_DIR / f"{n}.toml") for n in ("ideas-critic", "models-critic", "models-web")
+    )
+    assert _differences(critic, base) == ["settings.CRITIC_IDEAS_MODEL"]
+    assert _differences(web, base) == ["settings.EXPLORER_IDEAS_MODEL"]
+    assert critic.settings["CRITIC_IDEAS_MODEL"] == web.settings["EXPLORER_IDEAS_MODEL"] == "gemini-helium"
+    assert critic.models == web.models == base.models and critic.workers == web.workers == 1
 
 
 def test_the_two_new_configurations_change_one_thing_each_and_run_one_case_at_a_time() -> None:

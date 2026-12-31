@@ -32,7 +32,8 @@ Read as a volume, though it may not be meant so. As with a title, what is said A
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Iterator
 from itertools import chain
 from typing import NamedTuple
 
@@ -208,6 +209,27 @@ def _finds(phrase: _Phrase, message: str) -> Iterator[tuple[int, int]]:
         yield found.span("name")
 
 
+def _within_one(spans: Iterable[tuple[int, int]]) -> Callable[[int, int], bool]:
+    """Whether a find lies wholly within one of `spans`, in one search per find (GH #449).
+
+    Checking each find against every span took time by the square on a message full of a longer name. The spans
+    are not merged: a find across two that touch or overlap lies within neither. Sorted by their start, a find
+    lies within one exactly when the furthest end of those starting at or before it reaches its own end."""
+    ordered = sorted(spans)
+    starts = [left for left, _right in ordered]
+    furthest: list[float] = []
+    reach = float("-inf")
+    for _left, right in ordered:
+        reach = max(reach, right)
+        furthest.append(reach)
+
+    def within(start: int, end: int) -> bool:
+        before = bisect_right(starts, start)
+        return before > 0 and furthest[before - 1] >= end
+
+    return within
+
+
 def names_volume(texts: Iterable[object], volumes: Iterable[SeriesVolume], other_series: Iterable[str] = ()) -> bool:
     """Whether any of `texts` (what the reader wrote) asks for the book by one of its series and its number there.
 
@@ -231,9 +253,9 @@ def names_volume(texts: Iterable[object], volumes: Iterable[SeriesVolume], other
             phrases = list(_phrases(name, number))
             for message in naming:
                 rates = _RATES_OR_LISTS.search(re.sub(_name(name), "it", message))  # a name may hold "stars"
-                inside = [found.span() for other in longer for found in re.finditer(other, message)]
+                inside = _within_one(found.span() for other in longer for found in re.finditer(other, message))
                 fitting = (phrase for phrase in phrases if not (phrase.bare and rates))
                 for start, end in chain.from_iterable(_finds(phrase, message) for phrase in fitting):
-                    if not any(left <= start and end <= right for left, right in inside):
+                    if not inside(start, end):
                         return True
     return False

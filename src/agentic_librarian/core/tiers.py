@@ -10,6 +10,7 @@ values fall back to the defaults below."""
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -97,15 +98,24 @@ DEFAULT_GROUNDING_MODEL = "gemini-3.5-flash-lite"
 def grounding_model_name() -> str:
     """Single source of truth for the grounded-scout model id — budgets count usage rows
     by this name, and scouts/grounded_llm.py resolves its model from it."""
-    return os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or DEFAULT_GROUNDING_MODEL
+    return grounding_model_from(os.environ)
+
+
+def grounding_model_from(settings: Mapping[str, str]) -> str:
+    """``grounding_model_name``'s rule over any environment: the eval's estimate reads it over the one its run will have."""
+    return settings.get("GROUNDING_MODEL") or settings.get("EXPLORER_MODEL") or DEFAULT_GROUNDING_MODEL
 
 
 def grounded_model_names() -> tuple[str, ...]:
     """Every model whose usage rows count against the grounded-call budgets: the grounding
     model, and the style scout's research model when STYLE_RESEARCH_MODEL names another
-    (GH #72). With that setting unset this is the grounding model alone, as before."""
+    (GH #72), and the web request for each idea's when EXPLORER_IDEAS_MODEL names another (GH #193): a web request is
+    one of the reader's grounded calls on any model. With both unset this is the grounding model alone, as before."""
+    from agentic_librarian.core.ideas_models import WEB_SETTING  # it imports this module
+
     names = [grounding_model_name()]
-    research = os.environ.get("STYLE_RESEARCH_MODEL")
-    if research and research not in names:
-        names.append(research)
+    for setting in ("STYLE_RESEARCH_MODEL", WEB_SETTING):
+        model = os.environ.get(setting)
+        if model and model not in names:
+            names.append(model)
     return tuple(names)
