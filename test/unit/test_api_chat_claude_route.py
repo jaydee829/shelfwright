@@ -17,6 +17,7 @@ What is measured:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import json
 import logging
@@ -27,7 +28,7 @@ import threading
 import traceback
 from collections.abc import Iterator
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx2
 import pytest
@@ -47,6 +48,7 @@ from test.unit.adk_scripted import row_tuples
 from test.unit.chat_conformance import CONVERSATION, HISTORY_USER_FIRST, REPLY, USER, CallTools, Reply
 from test.unit.conformance_gemini import GeminiHarness
 from test.unit.ideas_harness import READER
+from test.unit.test_claude_chat import built  # noqa: F401 - a fixture, read with `request.getfixturevalue`
 from test.unit.test_claude_new_cycle import REPLY as CYCLE_REPLY
 from test.unit.test_claude_new_cycle import (
     CycleWire,
@@ -62,6 +64,7 @@ pytestmark = pytest.mark.usefixtures("wire_env", "claude_ready")
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 OTHER = UUID("a0b1c2d3-e4f5-4a6b-8c7d-8e9f0a1b2c3d")
+SECOND_CONVERSATION = UUID("00000000-0000-4000-8000-0000000000c2")
 KEY = cw.FAKE_KEY
 KEY_MARK = "OFFLINE-PROOF-NOT-A-KEY"
 # As production sets them (deploy.yml): the agents' settings name Gemini models.
@@ -123,6 +126,7 @@ class Opened:
     def __init__(self) -> None:
         self.routes: list[Route] = []
         self.plans: list[chat_turn.TurnPlan] = []
+        self.requests: list[TurnRequest] = []
 
 
 @pytest.fixture
@@ -132,6 +136,7 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> Opened:
 
     async def recording_open(request: TurnRequest):
         seen.routes.append(request.route)
+        seen.requests.append(request)
         return await open_conversation(request)
 
     def recording_plan(*args, **kwargs):
@@ -213,7 +218,7 @@ def test_without_the_reader_on_a_valid_list_the_turn_is_todays_byte_for_byte(
         monkeypatch.setenv(routing.ALLOW_SETTING, allowed)
     if key is not None:
         monkeypatch.setenv(routing.KEY_SETTING, key)
-    monkeypatch.setenv(claude_models.WEB_MODEL_SETTING, "claude-opus-5-5")
+    monkeypatch.setenv(claude_models.PRESET_SETTING, "best")
     now = _gemini_turn(client, mesh, opened, caplog)
 
     malformed = allowed is not None and allowed.strip() and str(OTHER) not in allowed
@@ -293,41 +298,60 @@ def _claude_script(wire: cw.ClaudeWire) -> None:
     ]
 
 
-def test_an_allow_listed_turn_runs_on_claude_with_the_webs_model_not_the_agents_gemini_settings(
-    client, mesh, opened, monkeypatch
+@pytest.mark.parametrize("preset", [None, "economy", "balanced"], ids=["unset", "economy", "balanced"])
+def test_an_allow_listed_turn_runs_on_claude_with_its_presets_models_not_the_agents_gemini_settings(
+    client, mesh, opened, monkeypatch, caplog, preset: str | None
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     wire = cw.ClaudeWire()
     seat_wire(monkeypatch, wire.handle)
-    _allow(monkeypatch, USER)
+    _allow(monkeypatch, USER, **({} if preset is None else {"CLAUDE_WEB_PRESET": preset}))
     _claude_script(wire)
+    models = claude_models.PRESETS[preset or "economy"]
 
     frames = _post(client)
 
     assert "event: done" in frames and json.dumps({"text": REPLY}) in frames
     (route,) = opened.routes
-    assert route.provider == "claude" and route.key_source == "app"
-    assert dict(route.models) == dict.fromkeys(claude_models.ROLES, claude_models.DEFAULT_MODEL)
+    assert route.provider == "claude" and route.key_source == "app" and dict(route.models) == models
     assert opened.plans[-1].fallback == GEMINI_APP_ROUTE and opened.plans[-1].unavailable is None
     assert not wire.leftovers()
-    assert {s.body["model"] for s in wire.sent} == {claude_models.DEFAULT_MODEL}
+    librarian = wire.bodies("Librarian")
+    assert len(librarian) == 2 and {body["model"] for body in librarian} == {models["librarian"]}
+    # The thinking plan of a mixed turn: Haiku is told not to think; Sonnet 5.5 cannot be, so it thinks (no field), and
+    # the output floor doubles for every agent of the turn.
+    if models["librarian"] == "claude-haiku-5-5" and models["critic"] == "claude-haiku-5-5":
+        assert all(body["thinking"] == {"type": "disabled"} and body["max_tokens"] == 8192 for body in librarian)
+    else:
+        assert all("thinking" not in body and body["max_tokens"] == 16384 for body in librarian)
     assert all(s.headers["authorization"] == f"Bearer {KEY}" for s in wire.sent)
     assert [(role, content) for _c, role, content, _t in mesh.stored] == [
         ("user", "Something like the last one?"),
         ("assistant", REPLY),
     ]
-    assert {(r.vendor, r.model, r.key_source, r.user_id) for r in mesh.rows} == {
-        ("anthropic", claude_models.DEFAULT_MODEL, "app", USER)
+    assert {(r.vendor, r.model, r.key_source, r.user_id, r.conversation_id) for r in mesh.rows} == {
+        ("anthropic", models["librarian"], "app", USER, CONVERSATION)
     }
     assert mesh.received() == []  # no Gemini model was asked
+    # No account id in any log record of the turn: the routing line says that it was allow-listed, never who.
+    logged = caplog.text + repr([(r.msg, r.args, r.getMessage()) for r in caplog.records])
+    assert "chat turn on claude" in logged
+    assert str(USER) not in logged and USER.hex not in logged
 
 
-def test_the_helpers_behind_find_books_name_the_webs_model_too_with_the_new_cycle_on(
-    request: pytest.FixtureRequest, monkeypatch
+# Which role's model each helper of the search takes (`claude_models.model_of`): the ideas Analyst the analyst's, a web
+# request the explorer's, the cycle's Critic the critic's.
+_HELPER_ROLE = {"Analyst": "analyst", "Web": "explorer", "Critic": "critic"}
+
+
+@pytest.mark.parametrize("preset", ["economy", "balanced"])
+def test_the_helpers_behind_find_books_take_their_roles_models_of_the_preset_with_the_new_cycle_on(
+    request: pytest.FixtureRequest, monkeypatch, preset: str
 ) -> None:
     made, gemini_asked = request.getfixturevalue("world"), request.getfixturevalue("gemini_calls")
     monkeypatch.setenv("CHAT_IDEAS", "on")
     monkeypatch.setenv("CHAT_CYCLE_CRITIC", "on")
-    _allow(monkeypatch, READER, CLAUDE_WEB_MODEL="claude-opus-5")
+    _allow(monkeypatch, READER, CLAUDE_WEB_PRESET=preset)
     monkeypatch.setattr(
         transcript, "get_or_create_active_conversation", lambda: TurnContext(conversation_id=CONVERSATION, history=[])
     )
@@ -336,15 +360,74 @@ def test_the_helpers_behind_find_books_name_the_webs_model_too_with_the_new_cycl
     monkeypatch.setattr("agentic_librarian.core.usage.db_manager", table)
     wire = CycleWire(made, _librarian_script())
     seat_wire(monkeypatch, wire.handle)
+    models = claude_models.PRESETS[preset]
 
     frames = _post(_client(monkeypatch, READER))
 
     assert "event: done" in frames and json.dumps({"text": CYCLE_REPLY}) in frames
     assert len(gemini_asked) == 0  # neither a Gemini helper nor a Gemini model on this turn
     assert sorted(kind for kind, _h, _b in wire.helper) == ["Analyst", "Critic", "Web", "Web", "Web"]
-    models = {body["model"] for _k, _h, body in wire.helper} | {s.body["model"] for s in wire.adk.sent}
-    assert models == {"claude-opus-5"}
-    assert {(r.vendor, r.model, r.key_source) for r in table.rows} == {("anthropic", "claude-opus-5", "app")}
+    for kind, _headers, body in wire.helper:
+        assert body["model"] == models[_HELPER_ROLE[kind]], kind
+    # A helper with no tool is told not to think where its model allows it (Haiku); Sonnet 5.5 thinks.
+    (critic,) = [body for kind, _h, body in wire.helper if kind == "Critic"]
+    (analyst,) = [body for kind, _h, body in wire.helper if kind == "Analyst"]
+    assert analyst["thinking"] == {"type": "disabled"}
+    assert critic["thinking"] == ({"type": "disabled"} if preset == "economy" else {"type": "adaptive"})
+    assert {s.body["model"] for s in wire.adk.sent} == {models["librarian"]}
+    expected = {models["librarian"]} | {models[role] for role in _HELPER_ROLE.values()}
+    assert {r.model for r in table.rows} == expected
+    assert {(r.vendor, r.key_source, r.conversation_id) for r in table.rows} == {("anthropic", "app", CONVERSATION)}
+
+
+def test_a_route_saying_a_readers_key_pays_is_never_served_by_the_claude_backend() -> None:
+    """The backend pays with the app's key: a route of the reader's key (#192) must be refused, whatever its models."""
+    route = Route("claude", "reader", models=tuple(claude_models.PRESETS["economy"].items()))
+    request = TurnRequest(user_id=str(USER), session_id=CONVERSATION.hex, history=[], on_event=None, route=route)
+
+    with pytest.raises(ValueError, match="cannot serve route"):
+        asyncio.run(claude_chat.ClaudeChatBackend(api_key=KEY).open(request))
+
+
+def test_two_allow_listed_web_turns_at_once_share_no_client_and_close_every_one(
+    mesh, monkeypatch, request: pytest.FixtureRequest
+) -> None:
+    """Through the registry as the endpoint opens them (`chat.backend.open_backend`): each turn builds its own two
+    clients in its own task, every client is closed after, and each turn's rows carry its own conversation."""
+    from agentic_librarian.chat import backend as chat_backend
+
+    clients = request.getfixturevalue("built")
+    wire = cw.ClaudeWire()
+    seat_wire(monkeypatch, wire.handle)
+    _allow(monkeypatch, USER)
+    wire.scripts["Librarian"] = [cw.message(cw.text_block(REPLY), usage=cw.usage(10, 1)) for _ in range(2)]
+    choice = routing.web_route(USER)
+    assert choice.route.provider == "claude"
+    conversations = (CONVERSATION, SECOND_CONVERSATION)
+    plans = [
+        chat_turn.TurnPlan(
+            ctx=TurnContext(conversation_id=c, history=[]),
+            note="",
+            turn_id=uuid4(),
+            route=choice.route,
+            fallback=choice.fallback,
+        )
+        for c in conversations
+    ]
+
+    async def both() -> list:
+        turns = (chat_turn.run_turn(p, "hi", USER, open_conversation=chat_backend.open_backend) for p in plans)
+        return await asyncio.gather(*turns)
+
+    results = asyncio.run(both())
+
+    assert [r.reply for r in results] == [REPLY, REPLY]
+    assert len(clients.adk) == len(clients.helper) == 2
+    assert len({id(c) for _t, c in clients.adk}) == 2 and len({id(c) for _t, c in clients.helper}) == 2
+    assert len({id(t) for t, _c in clients.adk}) == 2  # each built in its own turn's task
+    assert clients.open_after() == []
+    assert sorted(r.conversation_id for r in mesh.rows) == sorted(conversations)
+    assert {(r.vendor, r.key_source) for r in mesh.rows} == {("anthropic", "app")}
 
 
 # --- 3. The turn's models are in its own context only -------------------------------------------------------------
@@ -504,6 +587,12 @@ def test_the_key_is_in_no_log_error_span_row_frame_or_repr_of_a_web_turn(
         "stored": repr(mesh.stored),
         "plans": repr(opened.plans),
         "routes": repr(opened.routes),
+        "plan_fields": repr([dataclasses.asdict(p) for p in opened.plans]),
+        "requests": repr(opened.requests) + repr([dataclasses.asdict(r) for r in opened.requests]),
     }
+    assert opened.plans and opened.requests
+    # Nor the account id of the turn, in any log record: message, arguments or formatted.
+    logged = caplog.text + repr([(r.msg, r.args, r.getMessage()) for r in caplog.records])
+    assert str(USER) not in logged and USER.hex not in logged
     for place, text in left.items():
         assert KEY not in text and KEY_MARK not in text, place

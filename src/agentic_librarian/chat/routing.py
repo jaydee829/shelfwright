@@ -10,7 +10,8 @@ default, and empty, every turn is Gemini's exactly as before.
 2. any entry that is not exactly an account id in its canonical form (36 characters, hex and hyphens; upper case is
    read as lower): the whole list is ignored, so a typo can switch Claude off but never widen who gets it;
 3. the reader not on the list: Gemini, and nothing about Claude is read (not the key, not the models);
-4. on the list, but no key in `CLAUDE_CHAT_API_KEY`, a setting the route would refuse, or a failed warm-up at start-up:
+4. on the list, but no key in `CLAUDE_CHAT_API_KEY`, a setting the route would refuse (`CLAUDE_WEB_PRESET` naming no
+   preset among them), or a warm-up that failed at start-up and again on the first allow-listed turn:
    Gemini, with the reason named on the choice (`unavailable`), so the owner can be told;
 5. otherwise Claude on the app's key, with its models on the route, and Gemini named as the fallback.
 
@@ -27,6 +28,7 @@ import importlib
 import logging
 import os
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -71,9 +73,32 @@ GEMINI_CHOICE = RouteChoice(route=GEMINI_APP_ROUTE)
 
 
 class _Warm:
-    """Whether the start-up warm-up of the Claude route failed in this process."""
+    """Whether the start-up warm-up of the Claude route failed in this process, and whether it was tried again."""
 
     failed = False
+    retried = False
+    lock = threading.Lock()
+
+
+def _warm_again() -> bool:
+    """After a failed start-up warm-up, load the route once more, on the first allow-listed turn; True once loaded.
+
+    Called from `web_route`, which runs in the chat endpoint's worker thread (a sync endpoint), off the event loop. Only
+    one try: a second failure leaves allow-listed accounts on Gemini until the instance is replaced.
+    """
+    with _Warm.lock:
+        if not _Warm.failed:
+            return True
+        if _Warm.retried:
+            return False
+        _Warm.retried = True
+    try:
+        _import_route()
+    except Exception as error:  # noqa: BLE001 - the turn runs on Gemini
+        logger.warning("could not load the Claude route on a second try (%s)", type(error).__name__)
+        return False
+    _Warm.failed = False
+    return True
 
 
 @functools.lru_cache(maxsize=8)
@@ -122,17 +147,16 @@ def web_route(user_id: UUID, settings: Mapping[str, str] | None = None) -> Route
             models = claude_models.web_models(env)
         except ValueError:
             logger.warning(
-                "chat turn of an allow-listed account on Gemini: %s names no model the route runs",
-                claude_models.WEB_MODEL_SETTING,
+                "chat turn of an allow-listed account on Gemini: %s names no preset", claude_models.PRESET_SETTING
             )
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="settings")
-        problems = claude_models.route_setting_problems(env, models["librarian"])
+        problems = claude_models.route_setting_problems(env, models)
         if problems:
             logger.warning(
                 "chat turn of an allow-listed account on Gemini: the Claude route refuses %s", ", ".join(problems)
             )
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="settings")
-        if _Warm.failed:
+        if _Warm.failed and not _warm_again():
             logger.warning("chat turn of an allow-listed account on Gemini: the Claude route failed to load")
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="warm_failed")
         logger.info("chat turn on claude (allow-listed)")

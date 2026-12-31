@@ -119,8 +119,18 @@ Quoted where the owner decided.
 |---|---|---|---|
 | `CLAUDE_WEB_ALLOWED_USERS` | Secret Manager secret `librarian-claude-web-allow`, mounted as an env var | Comma-separated Shelfwright account ids (`users.id`, UUIDs) | nobody: every turn on Gemini |
 | `CLAUDE_CHAT_API_KEY` | Secret Manager secret `librarian-claude-chat-key`, mounted as an env var (the name the Claude route already reads, `claude_chat.py:85`) | The owner's Anthropic API key | no Claude turn for anyone |
-| `CLAUDE_WEB_MODEL` | env var, set by the deploy only when enabled, from the repo Variable `CLAUDE_WEB_MODEL` | One Claude model id for all four roles | `claude-haiku-5-5` (`claude_models.DEFAULT_MODEL`) |
-| `CLAUDE_WEB_SECRETS` | repo Variable (not a runtime setting) | `enabled` mounts the two secrets and sets `CLAUDE_WEB_MODEL` | the deploy's flags are byte-identical to today's |
+| `CLAUDE_WEB_PRESET` | env var, set by the deploy only when enabled, from the repo Variable `CLAUDE_WEB_PRESET` | One of the owner's three presets (decision 4, 16 Dec): `economy`, `balanced` or `best`, lower case and exact; the table is `core.claude_models.PRESETS`, which #192's Settings choice will use too | `economy` (the only preset run on this route so far; the design's default, Balanced, waits for the comparison) |
+| `CLAUDE_WEB_SECRETS` | repo Variable (not a runtime setting) | `enabled` mounts the two secrets and sets `CLAUDE_WEB_PRESET` | the deploy's flags are byte-identical to today's |
+
+The presets (corrected on 31 Dec at the owner's word; the first draft had one model for all roles):
+
+| Preset | Librarian | Analyst | Critic | Explorer |
+|---|---|---|---|---|
+| economy | Haiku 5.5 | Haiku 5.5 | Haiku 5.5 | Haiku 5.5 |
+| balanced | Sonnet 5.5 | Haiku 5.5 | Sonnet 5.5 | Haiku 5.5 |
+| best | Opus 5.5 | Haiku 5.5 | Opus 5.5 | Haiku 5.5 |
+
+The design names only the Librarian and the Critic for Best; its Analyst and Explorer stay as in Balanced.
 
 Not an `ANTHROPIC_*` name anywhere (the SDK reads those itself). `CLAUDE_THINKING`, `CLAUDE_PROMPT_CACHE`,
 `CLAUDE_MAX_OUTPUT_TOKENS` stay unset in production (thinking off where the model allows, caching on, the floor).
@@ -171,12 +181,12 @@ so the eval (`evals/runner.py:645`, which calls `plan_turn(user_id)` and then `e
    not the key, not the models.
 4. The reader is in the list but `CLAUDE_CHAT_API_KEY` is unset or blank: Gemini, `unavailable="no_key"`. Only its
    presence is read here (`bool(value.strip())`); the value is not kept in the route, the plan or anything else.
-5. In the list, but `CLAUDE_WEB_MODEL` is not in `ACCEPTED_MODELS`, `ANTHROPIC_LOG` is set, or `CLAUDE_THINKING` /
+5. In the list, but `CLAUDE_WEB_PRESET` names no preset, `ANTHROPIC_LOG` is set, or `CLAUDE_THINKING` /
    `CLAUDE_PROMPT_CACHE` / `CLAUDE_MAX_OUTPUT_TOKENS` would make `ClaudeChatBackend.open` refuse: Gemini,
    `unavailable="settings"`, a WARNING naming the setting, never its value.
-6. In the list, but the startup warm-up failed (3.5): Gemini, `unavailable="warm_failed"`.
-7. Otherwise: `Route("claude", "app", models=(("librarian", m), ("analyst", m), ("critic", m), ("explorer", m)))`,
-   `fallback=GEMINI_APP_ROUTE`.
+6. In the list, but the startup warm-up failed (3.5) and a second try on this first listed turn failed too: Gemini,
+   `unavailable="warm_failed"`.
+7. Otherwise: `Route("claude", "app", models=<the preset's (role, model) pairs>)`, `fallback=GEMINI_APP_ROUTE`.
 
 For cases 4 to 6 the owner gets a Gemini reply with a label saying Claude was not available (S4, S5). Other readers
 never see a label.
@@ -253,8 +263,8 @@ and `uvx ruff format` on the touched files before every commit.
 - `chat/routing.py`: `web_route`, `RouteChoice`, the parse of `CLAUDE_WEB_ALLOWED_USERS`, section 3.4's order.
 - `chat/backend.py`: `Route` gains `models: tuple[tuple[str, str], ...] = ()` (no default change for Gemini;
   `GEMINI_APP_ROUTE` equal to today's). `claude` added to `_BACKENDS` (lazy, as `gemini`).
-- `core/claude_models.py`: `web_models(settings)` (one id from `CLAUDE_WEB_MODEL`, else Haiku 5.5, refused if not
-  accepted); a turn-scoped `ContextVar` (`serving_models`) that `model_of` reads first, so the search's helpers take
+- `core/claude_models.py`: `PRESETS`, `preset_models(name)` and `web_models(settings)` (the preset
+  `CLAUDE_WEB_PRESET` names, else Economy; any other value refused); a turn-scoped `ContextVar` (`serving_models`) that `model_of` reads first, so the search's helpers take
   the turn's models without touching `cycle.py` or the Gemini path (ADR-141's rejected alternative stays rejected).
 - `agents/claude_chat.py`: `open` accepts any `Route("claude", "app", ...)` (provider and key source compared, not
   the whole route); models from `route.models` when present, else `models()` from the environment (the eval,
@@ -272,7 +282,7 @@ and `uvx ruff format` on the touched files before every commit.
 **Tests (written first)**
 - Unit, routing matrix: unset, blank, spaces only, one valid id, several, upper case, duplicates, one malformed
   entry among valid ones (all Gemini), braces and `urn:uuid:` (refused), another reader's id, key unset, key blank,
-  `CLAUDE_WEB_MODEL` unknown or a Gemini id, `ANTHROPIC_LOG` set, a bad `CLAUDE_THINKING`, warm-up failed, an
+  `CLAUDE_WEB_PRESET` unknown or mis-cased, `ANTHROPIC_LOG` set, a bad `CLAUDE_THINKING`, warm-up failed, an
   exception inside the parse (monkeypatched): each the exact `RouteChoice`, and for a reader not on the list a probe
   that the key setting was never read.
 - **The empty-list pin (API):** a scripted Gemini turn through `POST /api/chat` with the list unset, blank, and
@@ -282,9 +292,9 @@ and `uvx ruff format` on the touched files before every commit.
   (`test_the_web_app_loads_nothing_of_the_claude_route_in_a_fresh_process`): with the list empty, and with a list but
   no key, no `anthropic` or `agentic_librarian.agents.claude*` module is loaded.
 - **The collision regression:** an allow-listed turn on the fake Anthropic transport (`claude_wire.py`) with
-  `LIBRARIAN_MODEL=gemini-3.5-flash-lite` and `GEMINI_MODEL` set as in production: it opens, every request names
-  `CLAUDE_WEB_MODEL`'s id, and with `CHAT_IDEAS` on the ideas Analyst, the web requests and the cycle's Critic name it
-  too.
+  `LIBRARIAN_MODEL=gemini-3.5-flash-lite` and `GEMINI_MODEL` set as in production, for Economy and for Balanced (a
+  mixed turn): it opens, every request names its role's model of the preset, and with `CHAT_IDEAS` on the ideas
+  Analyst takes the analyst's, the web requests the explorer's and the cycle's Critic the critic's.
 - Allow-listed turn: usage rows `vendor="anthropic"`, `key_source="app"`, the conversation id; the clients counted
   open after the turn == 0; two allow-listed turns at once share no client.
 - The canary sweep of 3.7 for the success path and the generic-error path.
@@ -370,9 +380,9 @@ the Librarian's; the ContextVars of the failed Claude open still set when Gemini
 
 **Ships:** `deploy.yml:249-250`: `${{ vars.CLAUDE_WEB_SECRETS == 'enabled' &&
 ',CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest,CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest' ||
-'' }}` appended to `--set-secrets`, and `CLAUDE_WEB_MODEL` appended to `--set-env-vars` only under the same
+'' }}` appended to `--set-secrets`, and `CLAUDE_WEB_PRESET` appended to `--set-env-vars` only under the same
 condition, with a comment block in the style of `:176-181`. `evals/config.py`'s stray-setting list learns
-`CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_WEB_MODEL` (an eval process must not carry them). The runbook for section 7
+`CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_WEB_PRESET` (an eval process must not carry them). The runbook for section 7
 goes into `docs/project_notes/key_facts.md`.
 
 **Tests:** a unit test that renders the two flag lines with the Variable unset and checks them byte-equal to today's;
@@ -491,12 +501,13 @@ Two. Everything else in this plan is settled from the spec, the records or the c
    key does not stop the other. At the smoke runs' prices (Haiku 5.5, about $0.004 to $0.01 a turn) $10 is about a
    thousand turns.
    Reply: `190 web: new key in its own workspace, limit $10`
-2. **Which model answers his web turns at first.** Recommended: Claude Haiku 5.5 for all four agents (the default,
-   the only model both smoke runs used), until the comparison of Claude against Gemini decides the presets. He can
-   change it later without a code change by setting the repo Variable `CLAUDE_WEB_MODEL` to another accepted id
-   (Sonnet 5.5 and Opus 5.5 think on every call and cost 20 to 40 times more) and redeploying. One model for all four
-   agents keeps stage 4 simple; per-agent presets are #192's.
-   Reply: `190 web: Haiku 5.5 for all agents`
+2. **Which preset his own turns start on.** The owner's three presets (decision 4) are built; unset is Economy (Haiku
+   5.5 for all four), the only one that has run on this route (both smoke runs). The design's default, Balanced
+   (Sonnet 5.5 for the Librarian and the Critic), is "confirmed or changed by the comparison", and neither Balanced nor
+   Best has run on this route: Sonnet 5.5 and Opus 5.5 think on every call, and the new cycle's Critic step has 7
+   seconds. Recommended: start on Economy, and move to Balanced after the comparison, by the repo Variable
+   `CLAUDE_WEB_PRESET` and a redeploy, no code change.
+   Reply: `190 web: start on Economy`
 
 ---
 
@@ -508,7 +519,11 @@ In order, each on his word, after S1 to S5 are merged (O5 belongs to S4's merge)
 - **O2. The key into Secret Manager**, pasted by him, never through an assistant:
   `gcloud secrets create librarian-claude-chat-key --replication-policy=automatic --data-file=-`
   then paste the key, Enter, Ctrl-D (Ctrl-Z, Enter in a Windows terminal).
-- **O3. The allow-list into Secret Manager, never printed:** through the Cloud SQL proxy, a read-only query of his
+- **O3. The allow-list into Secret Manager, never printed.** Written exactly `id` or `id1,id2`: a trailing newline or
+  CRLF and spaces around the whole or an entry are stripped; a trailing, leading or doubled comma, `;`, a newline or a
+  space as separator, quotes, a JSON list, a BOM or a zero-width character void the WHOLE list (one warning; every
+  turn, his included, is Gemini with no reason shown).
+  Through the Cloud SQL proxy, a read-only query of his through the Cloud SQL proxy, a read-only query of his
   own account id piped straight in:
   `psql "$DATABASE_URL" -tA -c "select id from users where email = lower('<his sign-in email>')" | tr -d '\n' |
   gcloud secrets create librarian-claude-web-allow --replication-policy=automatic --data-file=-`
@@ -519,9 +534,11 @@ In order, each on his word, after S1 to S5 are merged (O5 belongs to S4's merge)
 - **O5. (S4) The migration:** back up (`gcloud sql backups create ... --description="pre messages answered_by
   migration (#190)"`), migrate one revision, read back the four columns and the row count (read-only), merge S4,
   deploy.
-- **O6. Turn it on:** set the repo Variable `CLAUDE_WEB_SECRETS=enabled` (and `CLAUDE_WEB_MODEL` if question 2's
-  answer is not the default), then re-run the deploy workflow. If a secret is missing or unreadable the deploy fails
-  and the old revision keeps serving.
+- **O6. Turn it on:** set the repo Variable `CLAUDE_WEB_SECRETS=enabled` (and `CLAUDE_WEB_PRESET` to `balanced` or
+  `best` if question 2's answer is not Economy), then re-run the deploy workflow. If a secret is missing or unreadable
+  the deploy fails and the old revision keeps serving. Never set `ANTHROPIC_LOG`. With the list in use every instance
+  loads the Anthropic SDK and ADK's Anthropic module at start-up: watch instance memory after the deploy (production
+  has had out-of-memory kills).
 - **O7. Turn it off:** delete the Variable `CLAUDE_WEB_SECRETS` and redeploy (the secrets are no longer mounted;
   every turn on Gemini). Quicker for a key problem: add an empty version to `librarian-claude-web-allow`
   (`printf '' | gcloud secrets versions add librarian-claude-web-allow --data-file=-`) and redeploy. Revoking the key

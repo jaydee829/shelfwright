@@ -6,8 +6,8 @@ estimate prices is by construction the model the run calls. Standard library onl
 may not import the agents package, and the web chat's routing (`chat/routing.py`) must decide a turn's route without
 loading the Claude route's modules.
 
-The web chat's route carries its own models (`web_models`), because the agents' shared settings (`LIBRARIAN_MODEL`
-...) hold Gemini ids in production. While a turn on such a route runs, `serving_models` puts them in the turn's context,
+The web chat's route carries its own models (`web_models`, from one of the owner's three presets, `PRESETS`), because
+the agents' shared settings (`LIBRARIAN_MODEL` ...) hold Gemini ids in production. While a turn on such a route runs, `serving_models` puts them in the turn's context,
 and `model_of` (what the helpers behind `find_books` ask) answers from there first.
 """
 
@@ -43,8 +43,20 @@ ROLES: tuple[str, ...] = tuple(ROLE_SETTINGS)
 # Server configuration: the key Shelfwright's own Claude turns pay with (`agents/claude_chat.py` reads it when a turn
 # opens). Not an `ANTHROPIC_*` name, which the SDK and other tools read by themselves.
 KEY_SETTING = "CLAUDE_CHAT_API_KEY"
-# The one Claude model of every role on the web chat's Claude route (GH #190 slice 7); unset, `DEFAULT_MODEL`.
-WEB_MODEL_SETTING = "CLAUDE_WEB_MODEL"
+# The web chat's Claude preset (GH #190 slice 7): one of `PRESETS`, exactly as written; unset or empty, `WEB_PRESET`.
+PRESET_SETTING = "CLAUDE_WEB_PRESET"
+_HAIKU, _SONNET, _OPUS = "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"
+# The owner's three presets (decision 4 of 2026-12-16, the design's question 4): which model runs which agent. One
+# table, for the web chat's allow-listed account now and for a reader's choice in Settings later (#192). The design
+# names only the Librarian and the Critic for "Best"; its Analyst and Explorer stay on Haiku, as in "Balanced".
+PRESETS: dict[str, dict[str, str]] = {
+    "economy": {"librarian": _HAIKU, "analyst": _HAIKU, "critic": _HAIKU, "explorer": _HAIKU},
+    "balanced": {"librarian": _SONNET, "analyst": _HAIKU, "critic": _SONNET, "explorer": _HAIKU},
+    "best": {"librarian": _OPUS, "analyst": _HAIKU, "critic": _OPUS, "explorer": _HAIKU},
+}
+# The design's default is Balanced, "confirmed or changed by the comparison"; until then the web's is Economy, the only
+# preset that has run on this route (both smoke runs were Haiku 5.5). Sonnet 5.5 and Opus 5.5 think on every call.
+WEB_PRESET = "economy"
 # The settings the route refuses to open with, read here so the web chat's routing can refuse first (fail closed to
 # Gemini) without loading the route. `agents/claude_chat.py` and `agents/claude_client.py` use these names.
 LOG_SETTING = "ANTHROPIC_LOG"
@@ -129,29 +141,44 @@ def check_models(models: Mapping[str, str]) -> dict[str, str]:
     return chosen
 
 
+def preset_models(preset: str) -> dict[str, str]:
+    """The model of each role under one of `PRESETS`.
+
+    Args:
+        preset: `economy`, `balanced` or `best`, exactly.
+
+    Returns:
+        A copy of the preset's model id by role.
+
+    Raises:
+        ValueError: For any other name.
+    """
+    if preset not in PRESETS:
+        raise ValueError(f"no Claude preset of that name; the presets are {', '.join(PRESETS)}")
+    return dict(PRESETS[preset])
+
+
 def web_models(settings: Mapping[str, str]) -> dict[str, str]:
-    """The web chat's Claude models: `CLAUDE_WEB_MODEL` (else `DEFAULT_MODEL`) for every role.
+    """The web chat's Claude models: the preset `CLAUDE_WEB_PRESET` names, `WEB_PRESET` when it is unset or empty.
 
     The agents' own settings (`LIBRARIAN_MODEL` ...) are never read: in production they name Gemini models.
 
     Raises:
-        ValueError: When `CLAUDE_WEB_MODEL` names a model the route does not run (a Gemini id included).
+        ValueError: When `CLAUDE_WEB_PRESET` names no preset (only the lower-case names, exactly as written).
     """
-    model = (settings.get(WEB_MODEL_SETTING) or "").strip() or DEFAULT_MODEL
-    if model not in ACCEPTED_MODELS:
-        raise ValueError(f"{WEB_MODEL_SETTING} names a model the Claude route does not run")
-    return dict.fromkeys(ROLES, model)
+    return preset_models(settings.get(PRESET_SETTING) or WEB_PRESET)
 
 
-def route_setting_problems(settings: Mapping[str, str], model: str) -> list[str]:
-    """The names of the settings the Claude route would refuse to open a turn with, for a turn on `model`.
+def route_setting_problems(settings: Mapping[str, str], models: Mapping[str, str]) -> list[str]:
+    """The names of the settings the Claude route would refuse to open a turn with, for a turn on `models`.
 
     The rules of `agents/claude_client.refuse_sdk_logging`, `claude_chat.thinking_on`, `claude_chat.caching_on` and
-    `claude_chat.output_limit`, read over `settings` (a test ties the two). Only names are returned, never values.
+    `claude_chat.output_limit` with `claude_chat.thinking_plan`'s floor (only the three ADK agents count), read over
+    `settings` (a test ties the two). Only names are returned, never values.
 
     Args:
         settings: The environment the turn would run in.
-        model: The one model of every role.
+        models: The model id by role.
 
     Returns:
         The names of the settings at fault; empty when the route would open.
@@ -167,9 +194,16 @@ def route_setting_problems(settings: Mapping[str, str], model: str) -> list[str]
             problems.append(name)
     limit = settings.get(OUTPUT_LIMIT_SETTING)
     if limit:
-        may_think = switches[THINKING_SETTING] == "on" or model not in ACCEPTS_DISABLED_THINKING
+        may_think = switches[THINKING_SETTING] == "on" or any(
+            models[role] not in ACCEPTS_DISABLED_THINKING for role in ("librarian", "analyst", "critic")
+        )
         floor = THINKING_FLOOR if may_think else ANSWER_FLOOR
-        if not limit.strip().isdigit() or int(limit) < floor:
+        try:
+            # `isdigit` takes "²", which `int` refuses: the route then refuses too, so this must say so, not raise.
+            too_low = not limit.strip().isdigit() or int(limit) < floor
+        except ValueError:
+            too_low = True
+        if too_low:
             problems.append(OUTPUT_LIMIT_SETTING)
     return problems
 

@@ -37,10 +37,10 @@ CLAUDE_ROUTE = Route(
 def fresh_parse() -> Iterator[None]:
     parse = routing._allowed  # a test may replace it; the cache to clear is the module's own
     parse.cache_clear()
-    routing._Warm.failed = False
+    routing._Warm.failed = routing._Warm.retried = False
     yield
     parse.cache_clear()
-    routing._Warm.failed = False
+    routing._Warm.failed = routing._Warm.retried = False
 
 
 class Reads(Mapping[str, str]):
@@ -168,11 +168,18 @@ def test_a_changed_list_is_read_anew() -> None:
 
 @pytest.mark.parametrize("allowed", [None, "", str(OTHER), f"{OWNER},nope"], ids=["unset", "blank", "other", "void"])
 def test_for_a_reader_not_on_the_list_nothing_but_the_list_is_read(allowed: str | None) -> None:
-    settings = Reads(_settings(allowed, CLAUDE_WEB_MODEL="claude-opus-5-5", CLAUDE_THINKING="on"))
+    settings = Reads(_settings(allowed, CLAUDE_WEB_PRESET="best", CLAUDE_THINKING="on"))
 
     assert routing.web_route(OWNER, settings) is routing.GEMINI_CHOICE
     assert set(settings.read) == {routing.ALLOW_SETTING}
     assert routing.KEY_SETTING not in settings.read
+
+
+def test_a_route_has_no_field_for_a_key_but_whose_key_pays() -> None:
+    import dataclasses
+
+    assert [f.name for f in dataclasses.fields(Route) if "key" in f.name.lower()] == ["key_source"]
+    assert [f.name for f in dataclasses.fields(routing.RouteChoice) if "key" in f.name.lower()] == []
 
 
 def test_for_an_account_on_the_list_the_key_is_read_for_its_presence_only() -> None:
@@ -204,16 +211,22 @@ def test_no_key_is_gemini_saying_why(key: str | None, caplog) -> None:
 @pytest.mark.parametrize(
     "more",
     [
-        {"CLAUDE_WEB_MODEL": "gemini-3.5-flash-lite"},
-        {"CLAUDE_WEB_MODEL": "claude-fable-5-2"},
-        {"CLAUDE_WEB_MODEL": "claude-haiku"},
+        {"CLAUDE_WEB_PRESET": "Balanced"},
+        {"CLAUDE_WEB_PRESET": " economy"},
+        {"CLAUDE_WEB_PRESET": "economy "},
+        {"CLAUDE_WEB_PRESET": "standard"},
+        {"CLAUDE_WEB_PRESET": "   "},
+        {"CLAUDE_WEB_PRESET": "claude-haiku-5-5"},
+        {"CLAUDE_WEB_PRESET": "gemini-3.5-flash-lite"},
         {"ANTHROPIC_LOG": "debug"},
         {"CLAUDE_THINKING": "sometimes"},
         {"CLAUDE_PROMPT_CACHE": "1"},
         {"CLAUDE_MAX_OUTPUT_TOKENS": "lots"},
         {"CLAUDE_MAX_OUTPUT_TOKENS": "4096"},
         {"CLAUDE_MAX_OUTPUT_TOKENS": "9000", "CLAUDE_THINKING": "on"},
-        {"CLAUDE_MAX_OUTPUT_TOKENS": "9000", "CLAUDE_WEB_MODEL": "claude-sonnet-5-5"},
+        {"CLAUDE_MAX_OUTPUT_TOKENS": "9000", "CLAUDE_WEB_PRESET": "balanced"},
+        {"CLAUDE_MAX_OUTPUT_TOKENS": "\u00b2"},  # a superscript two: `isdigit` takes it, `int` does not
+        {"CLAUDE_MAX_OUTPUT_TOKENS": "\u0661\u0662"},  # Arabic-Indic digits: 12, under the floor
     ],
     ids=lambda more: ",".join(f"{k}={v}" for k, v in more.items()),
 )
@@ -227,29 +240,79 @@ def test_a_setting_the_route_would_refuse_is_gemini_saying_why_without_its_value
         assert value not in caplog.text
 
 
-def test_the_web_model_setting_picks_every_roles_model_and_the_agents_settings_are_never_read() -> None:
+# The owner's three presets, as the design writes them (decision 4 and question 4 of 2026-12-16): "Balanced":
+# Librarian and Critic on Claude Sonnet 5.5, Analyst and Explorer on Claude Haiku 5.5. "Best": Claude Opus 5.5 for
+# Librarian and Critic (the Analyst and Explorer as in Balanced). "Economy": Claude Haiku 5.5 for all four.
+DESIGN_PRESETS = {
+    "economy": {"librarian": "claude-haiku-5-5", "analyst": "claude-haiku-5-5", "critic": "claude-haiku-5-5",
+                "explorer": "claude-haiku-5-5"},
+    "balanced": {"librarian": "claude-sonnet-5-5", "analyst": "claude-haiku-5-5", "critic": "claude-sonnet-5-5",
+                 "explorer": "claude-haiku-5-5"},
+    "best": {"librarian": "claude-opus-5-5", "analyst": "claude-haiku-5-5", "critic": "claude-opus-5-5",
+             "explorer": "claude-haiku-5-5"},
+}  # fmt: skip
+
+
+def test_the_presets_are_the_designs_three_on_models_the_route_runs() -> None:
+    assert claude_models.PRESETS == DESIGN_PRESETS
+    for name, models in claude_models.PRESETS.items():
+        assert tuple(models) == claude_models.ROLES, name
+        assert set(models.values()) <= claude_models.ACCEPTED_MODELS, name
+        assert claude_models.check_models(models) == models
+    assert claude_models.WEB_PRESET == "economy"  # until the comparison decides; the design's default is Balanced
+
+
+@pytest.mark.parametrize("preset", [None, "", "economy", "balanced", "best"])
+def test_the_preset_setting_picks_each_roles_model_and_the_agents_settings_are_never_read(preset: str | None) -> None:
+    more = {} if preset is None else {"CLAUDE_WEB_PRESET": preset}
     settings = Reads(
-        _settings(
-            str(OWNER),
-            CLAUDE_WEB_MODEL="claude-sonnet-5-5",
-            LIBRARIAN_MODEL="gemini-3.5-flash-lite",
-            GEMINI_MODEL="gemini-3.1-flash-lite",
-        )
+        _settings(str(OWNER), LIBRARIAN_MODEL="gemini-3.5-flash-lite", GEMINI_MODEL="gemini-3.1-flash-lite", **more)
     )
 
     choice = routing.web_route(OWNER, settings)
 
-    assert dict(choice.route.models) == dict.fromkeys(claude_models.ROLES, "claude-sonnet-5-5")
+    assert dict(choice.route.models) == DESIGN_PRESETS[preset or "economy"]
+    assert [role for role, _model in choice.route.models] == list(claude_models.ROLES)
     assert not {"LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL", "GEMINI_MODEL"} & set(settings.read)
 
 
-def test_a_failed_warm_up_is_gemini_saying_why() -> None:
-    routing._Warm.failed = True
+def test_the_claude_path_logs_no_account_id(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
 
-    assert routing.web_route(OWNER, _settings(str(OWNER))) == routing.RouteChoice(
-        route=GEMINI_APP_ROUTE, unavailable="warm_failed"
-    )
+    assert routing.web_route(OWNER, _settings(f"{OTHER},{OWNER}")).route.provider == "claude"
+
+    text = caplog.text + repr([(r.msg, r.args, r.getMessage()) for r in caplog.records])
+    assert "chat turn on claude" in text
+    for leaked in (str(OWNER), OWNER.hex, str(OTHER), OTHER.hex):
+        assert leaked not in text
+
+
+def test_a_failed_warm_up_is_tried_once_more_on_the_first_listed_turn_then_gemini_saying_why(monkeypatch) -> None:
+    routing._Warm.failed = True
+    tried: list[str] = []
+
+    def broken(name: str) -> None:
+        tried.append(name)
+        raise ImportError("still broken")
+
+    monkeypatch.setattr(routing.importlib, "import_module", broken)
+
     assert routing.web_route(OTHER, _settings(str(OWNER))) is routing.GEMINI_CHOICE
+    assert tried == []  # a reader not on the list never sets it off
+    for _ in range(3):
+        assert routing.web_route(OWNER, _settings(str(OWNER))) == routing.RouteChoice(
+            route=GEMINI_APP_ROUTE, unavailable="warm_failed"
+        )
+    assert len(tried) == 1  # one more try, not one a turn
+
+
+def test_a_second_try_that_loads_the_route_puts_the_listed_account_back_on_claude(monkeypatch) -> None:
+    routing._Warm.failed = True
+    loaded: list[str] = []
+    monkeypatch.setattr(routing.importlib, "import_module", loaded.append)
+
+    assert routing.web_route(OWNER, _settings(str(OWNER))).route == CLAUDE_ROUTE
+    assert loaded == list(routing._WARM_MODULES) and routing._Warm.failed is False
 
 
 def test_anything_raised_while_routing_is_gemini(monkeypatch, caplog) -> None:
@@ -280,13 +343,15 @@ _GRID = [
     {"CLAUDE_MAX_OUTPUT_TOKENS": "16383", "CLAUDE_THINKING": "on"},
     {"CLAUDE_MAX_OUTPUT_TOKENS": "-1"},
     {"CLAUDE_MAX_OUTPUT_TOKENS": "1e5"},
+    {"CLAUDE_MAX_OUTPUT_TOKENS": "\u00b2"},
+    {"CLAUDE_MAX_OUTPUT_TOKENS": "\u0661\u0666\u0663\u0668\u0664"},  # 16384 in Arabic-Indic digits
 ]
 
 
-@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
+@pytest.mark.parametrize("preset", ["economy", "balanced", "best"])
 @pytest.mark.parametrize("more", _GRID, ids=lambda more: ",".join(f"{k}={v}" for k, v in more.items()) or "none")
 def test_routing_refuses_exactly_what_the_claude_backend_would_refuse_to_open(
-    model: str, more: dict, monkeypatch
+    preset: str, more: dict, monkeypatch
 ) -> None:
     """Routing reads the route's rules without loading the route; this ties the two, so the web's choice of Gemini
     for bad settings and the backend's refusal cannot drift apart."""
@@ -297,8 +362,8 @@ def test_routing_refuses_exactly_what_the_claude_backend_would_refuse_to_open(
         monkeypatch.delenv(name, raising=False)
     for name, value in more.items():
         monkeypatch.setenv(name, value)
-    settings = _settings(str(OWNER), CLAUDE_WEB_MODEL=model, **more)
-    route = Route("claude", "app", models=tuple((role, model) for role in claude_models.ROLES))
+    settings = _settings(str(OWNER), CLAUDE_WEB_PRESET=preset, **more)
+    route = Route("claude", "app", models=tuple(claude_models.PRESETS[preset].items()))
     request = TurnRequest(user_id=str(OWNER), session_id=OWNER.hex, history=[], on_event=None, route=route)
 
     try:

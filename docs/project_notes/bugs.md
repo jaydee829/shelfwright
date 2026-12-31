@@ -1273,7 +1273,7 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the eval opens it would have failed.
 - **Root Cause**: the route was built for the eval, whose configuration sets those settings to Claude ids; in the web
   process the same names hold Gemini ids.
-- **Solution**: the web's route carries its own models (`Route.models`, from `CLAUDE_WEB_MODEL`), the backend runs them,
+- **Solution**: the web's route carries its own models (`Route.models`, from the preset `CLAUDE_WEB_PRESET` names), the backend runs them,
   and `claude_models.serving_models` gives them to the helpers behind `find_books` for the turn (ADR-144). Pinned with
   production's settings set: `test_api_chat_claude_route.py`.
 - **Prevention**: before a path built for the eval is reached from production, read every setting it reads against

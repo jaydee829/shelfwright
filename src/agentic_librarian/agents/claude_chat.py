@@ -467,6 +467,8 @@ class ClaudeChatBackend:
                 `CLAUDE_PROMPT_CACHE`, or an output limit under its floor.
         """
         route = request.route
+        # The key source as well as the provider: this backend pays with the app's key (or the one it was handed), so a
+        # route that says a reader's own key pays must never be served by it.
         if (route.provider, route.key_source) != (CLAUDE_APP_ROUTE.provider, CLAUDE_APP_ROUTE.key_source):
             raise ValueError(f"the claude backend cannot serve route {route!r}")
         api_key = self._api_key or os.environ.get(KEY_SETTING)

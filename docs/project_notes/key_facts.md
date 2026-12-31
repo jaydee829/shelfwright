@@ -1775,14 +1775,23 @@ source and the API documentation of 2026-12-29:
   Runbook `docs/runbooks/read-link.md`.
 
 ## Claude in the web chat (ADR-144, GH #190 slice 7, 2026-12-31)
-- **Off by default.** Every web turn is Gemini's unless the account is on `CLAUDE_WEB_ALLOWED_USERS` (account ids,
-  `users.id`, comma-separated; any malformed entry voids the whole list). Routing: `chat/routing.py::web_route`.
+- **Off by default.** Every web turn is Gemini's unless the account is on `CLAUDE_WEB_ALLOWED_USERS`. Routing:
+  `chat/routing.py::web_route`.
+- **How the list must be written:** exactly `id` or `id1,id2`, each a `users.id` in its canonical form
+  (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; upper case is read as lower). A trailing newline or CRLF and spaces around
+  the whole value or around an entry are fine (stripped). A trailing, leading or doubled comma, `;` or a newline or a
+  space as the separator, quotes, a JSON list, braces or `urn:uuid:`, a BOM or a zero-width character void the WHOLE
+  list: one warning (a count, no id), and every turn, the listed account's included, is Gemini with no reason shown.
 - **Settings** (names only; none exists in production yet): `CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_CHAT_API_KEY`, to
-  come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_MODEL`
-  (unset: `claude-haiku-5-5`, the same model for all four roles). Never an `ANTHROPIC_*` name; `ANTHROPIC_LOG` must
-  never be set (the route then refuses and the turn is Gemini's).
+  come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_PRESET`:
+  `economy` (the default when unset), `balanced` or `best`, lower case and exact (`core.claude_models.PRESETS`).
+  Never an `ANTHROPIC_*` name; never set `ANTHROPIC_LOG` (the route then refuses and the turn is Gemini's).
+- **A change to the list or the key needs a redeploy**: Secret Manager values are read when an instance starts.
+- **Memory:** with a list and a key set, every instance loads the Anthropic SDK and ADK's Anthropic module at start-up;
+  watch instance memory (production has had out-of-memory kills). A failed load is tried once more on the first
+  allow-listed turn; a second failure keeps that instance's listed turns on Gemini until it is replaced.
 - **Usage rows** of such a turn: `vendor="anthropic"`, `key_source="app"`; the daily chat limit counts the turn as
-  any other; grounded budgets do not count Claude rows.
+  any other; grounded budgets and the global governor do not count Claude rows or Claude's web searches.
 - **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
   empty until the frontend slice (S5) shows a fallback.
 
