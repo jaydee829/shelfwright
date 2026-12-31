@@ -11162,3 +11162,36 @@ turn-id column (for #192's daily cap).
   step's wanted books as its count or 3.
 - Executed locally: the touched unit test files, one at a time, with the house's fake judge on a throwaway MLflow
   store. No judge call, model call or eval run was made.
+
+### ADR-141: A finished read logged in chat with no format the reader named is stored at once with none (GH #429, 2026-12-30)
+
+**Context:**
+- PR #430 stopped the Librarian inventing a format when a reader starts a book. Its two neighbours, status `read` of
+  `update_reading_status` and `add_book_to_history`, still logged any format the model passed, and
+  `add_book_to_history` defaulted to "ebook". The first version of PR #439 asked once per book and logged nothing
+  until the reader answered.
+- The owner decided on 30 Dec (comment on PR #439): store the read at once with no format.
+
+**Decision:**
+- Inside a chat turn the format written for a finished read is the one the reader's latest message names
+  (`format_match.mentions_format` via `server._reader_format`), else none. The To Read entry's format and the work's
+  single edition are not the reader's word. Outside a turn (CLI, scripts) nothing changes.
+- A read with no format is a `reading_history` row on the work's format-less edition (`editions.format` NULL; the
+  schema already allowed it). No edition fill is queued for it.
+- The format can be added later on the History page, or by the same tool called again with the format for the same
+  date (`add_read_event(fill_format=True)`), which moves the format-less read to that format's edition.
+- Starting a book keeps its one question (PR #430).
+
+**Alternatives considered:**
+- *Today (main)*: log "ebook" nobody named -> a wrong format the reader never sees, an invented edition, sometimes a
+  paid look-up for it.
+- *A. Ask once, log nothing until answered* (PR #439's first version) -> one more turn per book ("I read A, B and C"
+  is three questions), and a read lost when the reader never answers or the model says "logged" anyway: not in
+  history, still under Reading, suggested again.
+
+**Consequences:**
+- Features keyed on a read's format (an audiobook's narrator, the edition look-up, the format breakdown on Analysis)
+  get nothing for that read until the reader names one; the read still counts everywhere else.
+- A reader who chose a format on the To Read page and finishes the book in chat gets no format, since an entry's
+  format cannot be told apart from a model's guess.
+- `add_read_event` serialises one reader's reads of one work with a transaction-scoped advisory lock (Postgres only).

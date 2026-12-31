@@ -183,7 +183,7 @@ _TOOL_SCHEMAS: list[tuple[str, str, dict[str, Any], Any]] = [
     ),
     (
         "add_book_to_history",
-        "Add ONE book to the reading history (enrich first if needed); a re-read with a new date adds a new read event. format is ebook, audiobook, paperback or hardcover (default ebook).",
+        "Add ONE book to the reading history (enrich first if needed); a re-read with a new date adds a new read event. format is ebook, audiobook, paperback or hardcover (with none, the read is logged without a format).",
         _schema(
             {
                 "title": _STR,

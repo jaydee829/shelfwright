@@ -286,7 +286,8 @@ def test_a_duplicate_read_writes_and_queues_nothing(monkeypatch, timeline, queue
     assert queue == []
 
 
-@pytest.mark.parametrize("fmt", ["Unknown", "graphic novel", "", None])
+# None is a read with no format (GH #429): test_finished_read_format.py.
+@pytest.mark.parametrize("fmt", ["Unknown", "graphic novel", ""])
 def test_a_read_in_a_refused_format_queues_nothing(monkeypatch, timeline, queue, read_event, fmt):
     _edition_lookup(monkeypatch, two_phase, created=True)
 

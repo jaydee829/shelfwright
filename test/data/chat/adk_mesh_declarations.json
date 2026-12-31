@@ -433,7 +433,7 @@
       {
         "class": "FunctionTool",
         "declaration": {
-          "description": "Add ONE book to the reading history (single-title import). Enriches + persists the\nwork first if it isn't in the catalog (fast metadata in seconds; the deep trope/style\nanalysis runs in the background \u2014 the return message says when that applies), then logs\na READ EVENT. History is a log of read events: a re-read (different completion date)\ninserts a new row; the same work+date is a duplicate and is not double-logged.\ndate_completed defaults to today (the Phase-4 UI will auto-fill it visibly).\nformat is one of ebook, audiobook, paperback, hardcover (default ebook); any other\nvalue is refused and nothing is written.",
+          "description": "Add ONE book to the reading history (single-title import). Enriches + persists the\nwork first if it isn't in the catalog (fast metadata in seconds; the deep trope/style\nanalysis runs in the background \u2014 the return message says when that applies), then logs\na READ EVENT. History is a log of read events: a re-read (different completion date)\ninserts a new row; the same work+date is a duplicate and is not double-logged.\ndate_completed defaults to today (the Phase-4 UI will auto-fill it visibly).\nformat is one of ebook, audiobook, paperback, hardcover (with none, the read is logged\nwithout a format); any other value is refused and nothing is written.",
           "name": "add_book_to_history",
           "parameters_json_schema": {
             "properties": {
@@ -454,9 +454,16 @@
                 "title": "Date Completed"
               },
               "format": {
-                "default": "ebook",
-                "title": "Format",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Format"
               },
               "notes": {
                 "anyOf": [

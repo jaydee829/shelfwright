@@ -59,16 +59,25 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   must only ever add a question, bounded, never pick a value: a word list cannot read negations, comparisons or other
   languages, and a guard with no way past it loops. Not done here: status `read` and `add_book_to_history` still log
   the format passed (and `add_book_to_history` defaults to "ebook"), with the same harm possible.
-- **Neighbours (second PR for GH #429)**: status `read` and `add_book_to_history` now take the same rule through the
-  same `_reader_format` and `format_asks` (one ask per book, shared with the start). `read`: a passed format the
-  reader said nothing of is logged at once only when it equals what the tool would use with none passed (the entry's,
-  else the work's single edition); otherwise `SET_ASIDE_READ_FORMAT_REPLY`. Its old question with no format known
-  (GH #81) now counts as the one ask. `add_book_to_history`: the default "ebook", or any format passed, is set aside
-  once when the message names none; the book is looked up (stored if new, its analysis queued) before the ask, since
-  the ask is remembered by work id. Residuals: the ask comes before the duplicate check (a read already logged on that
-  date is asked about, then reported as already logged); a new book's first catalog edition is in the format of the
-  first call, as on main; a model that omits `format` again after the ask gets "ebook" from `add_book_to_history`, as
-  on main; the tool description and `librarian.md` still say "defaults to ebook".
+- **Neighbours (second PR for GH #429, PR #439; ADR-141)**: a finished read (status `read`, `add_book_to_history`)
+  inside a chat turn is logged at once, in the format the reader's latest message names (`_reader_format`, as for a
+  start), else with NO format; no question is asked (the owner's decision; the PR's first version asked once and
+  logged nothing until answered). Neither the To Read entry's format (a chat start before PR #430 could store a
+  model's guess there, and no column says who chose it) nor the work's single stored edition (for most chat-added
+  books the ebook it was catalogued as: the review's one fault in the first version) counts as the reader's. A read
+  with no format sits on the work's format-less edition (`editions.format` NULL, one per work under
+  `uq_editions_work_format` NULLS NOT DISTINCT; no migration) and queues no edition fill. The reply says it is logged
+  without a format and how to add one: the History page's format edit (already handles a NULL row), or the same tool
+  again with the format and the same date, which moves that read to the format's edition (`add_read_event`
+  `fill_format`, chat tools in a turn only, only when that date's read has no format). `add_read_event` takes a
+  per-(reader, work) advisory lock on Postgres so two parallel calls cannot write two rows for one read. Found on the
+  way: the deep pass took `work.editions[0].format` (no fixed order), which on the format-less edition reached
+  `format.lower()` in the scouts and failed for ever; it now takes the first edition with a format.
+  Residuals: a book new to the catalog is still stored with an ebook first edition (the catalog's default, as when a
+  book is saved to To Read by title); the read is not on it. A reader who started a book on the To Read page as an
+  audiobook and says "finished it" in chat now gets no format (main took the entry's). The format named later fills
+  only the format: a rating or notes sent with it are not written to the existing read. `librarian.md` (and its
+  three siblings) still say `add_book_to_history`'s format "defaults to ebook"; inside a chat turn it now means none.
 
 ### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
 - **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd

@@ -468,6 +468,69 @@ def test_a_read_logged_in_a_new_format_creates_the_edition_and_queues_one_fill(
     assert (_editions(manager, work_id), queued) == (editions, one_task)
 
 
+# --- a finished read whose format the reader did not name (GH #429) ---------------------------------
+
+
+def test_a_read_with_no_format_named_is_logged_on_a_format_less_edition_and_takes_the_format_named_later(
+    manager, queued, no_scouts
+):
+    work_id = _book(manager)
+    ebook = _editions(manager, work_id)["ebook"]
+    _saved(manager, work_id)
+    conversation = uuid4()
+
+    with as_turn(conversation, uuid4(), reader_message="I finished it last week"):
+        logged = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="ebook")
+        again = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01")
+
+    assert logged == f"Successfully updated status for '{TITLE}' to read.{mcp_server.NO_FORMAT_NOTE}"
+    assert again == f"'{TITLE}' is already logged as completed 2024-05-01. No new entry written."
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", None}
+    assert editions["ebook"] == ebook
+    assert _details(editions[None]) == EMPTY
+    assert _history(manager) == [(editions[None]["id"], ME, date(2024, 5, 1), None)]
+    assert [entry["state"] for entry in _entries(manager)] == ["finished"]
+    assert queued == []  # nothing to look up for a format nobody named
+
+    with as_turn(conversation, uuid4(), reader_message="it was the audiobook"):
+        added = mcp_server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2024-05-01", format="audiobook")
+
+    assert added == f"'{TITLE}' was logged as completed 2024-05-01 without a format; it is now logged as audiobook."
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", None, "audiobook"}
+    assert _details(editions["audiobook"]) == EMPTY
+    assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
+    assert queued == [(str(work_id), "audiobook", str(ME))]
+
+
+def test_two_reads_of_one_book_at_once_write_one_row(manager, no_scouts, monkeypatch):
+    """Two calls of one turn, sent in parallel, one with no format and one in a format: the advisory lock in
+    `add_read_event` makes the second see the first's row, so one read is one row."""
+    import threading
+
+    monkeypatch.setattr(edition_fill, "enqueue_edition_completion", lambda *a, **k: True)
+    work_id = _book(manager)
+    gate = threading.Barrier(2)
+    events: list[dict] = []
+
+    def _log(fmt):
+        gate.wait()
+        with as_user(ME):  # a thread starts with no user in context
+            events.append(
+                two_phase.add_read_event(work_id, completed=date(2024, 5, 1), rating=None, notes=None, fmt=fmt)
+            )
+
+    threads = [threading.Thread(target=_log, args=(fmt,)) for fmt in (None, "paperback")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(event["already_logged"] for event in events) == [False, True]
+    assert _history_rows(manager) == 1
+
+
 # --- the import worker ---------------------------------------------------------------------------
 
 

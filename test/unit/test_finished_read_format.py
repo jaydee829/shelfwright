@@ -1,33 +1,44 @@
-"""A finished read through the Librarian: a format the reader said nothing about is set aside, at most once per
-book in a conversation (GH #429, the two neighbours of the start).
+"""A finished read through the Librarian is logged at once; with no format the reader named, it has none (GH #429).
 
-`update_reading_status` (read) and `add_book_to_history` take the same rule as a start
-(`test_start_reading_format.py`): inside a chat turn whose reader message names no format, a format the model
-passed (or `add_book_to_history`'s default "ebook") is not logged on the first call; the reader is asked once and
-the next turn's call is taken. Every case asserts what a read writes (the read event, and with it the To Read
-entry finished, the pick resolved and the edition made: all inside `add_read_event`, which writes either all or
-nothing), what the tool replies, and what is remembered for the conversation.
+The owner's decision (30 Dec 2026, on PR #439): when a reader says in chat that they finished a book, or asks to add
+a book they read, and names no format, the read is stored at once with no format. No question is asked, no format is
+invented, no read is lost. The format written inside a chat turn is the one the reader's latest message names
+(`format_match.mentions_format`, through `server._reader_format` as for a start), else none. Neither the To Read
+entry's format nor the work's single stored edition counts as the reader's: the first can hold a model's guess (a
+chat start before PR #430, or one let through by a stray format word), the second is in most cases the ebook the
+chat itself catalogued the book as. Outside a turn (the CLI, scripts) everything is as on main.
+
+The tools are measured over the counting manager of test_edition_fill.py with `add_read_event` recorded; then
+`add_read_event` itself is measured: how a read with no format is stored, that the To Read entry and the pick are
+still resolved, the duplicate check with and without a format, adding the format later to the same read, and the
+lock that keeps two calls from writing two rows.
 """
 
 from __future__ import annotations
 
 from datetime import date
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.db.models import Edition, ReadingHistory
+from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.mcp import server
 from agentic_librarian.toread import format_asks
-from test.unit.test_edition_fill import AUTHOR, ENTRY_ID, ME, TITLE, WORK_ID
+from test.unit.test_edition_fill import AUTHOR, ENTRY_ID, ME, TITLE, WORK_ID, _CountingManager, _Timeline
 from test.unit.test_start_reading_format import MARKED, _Start
 
 FINISHED = f"Successfully updated status for '{TITLE}' to read."
 ASSUMED = " (completion date assumed today — ask the user when they read it if it matters)"
 TODAY = date(2026, 12, 30)
 DONE_ON = "2026-12-23"
+DONE = date(2026, 12, 23)
 NO_FORMAT_YET = f"Error: nothing was logged for '{TITLE}'. {server.ASK_FORMAT_REPLY}"
+ALREADY = f"'{TITLE}' is already logged as completed {DONE_ON}. No new entry written."
 
 
 @pytest.fixture(autouse=True)
@@ -45,13 +56,16 @@ def _finish(fmt: str | None, *, date_completed: str | None = DONE_ON) -> str:
     return server.update_reading_status(TITLE, AUTHOR, "read", date_completed=date_completed, format=fmt)
 
 
-def _logged(start: _Start, *reads: tuple[str, date]) -> None:
-    """Exactly these reads were logged, and nothing was started."""
-    assert [(read["work_id"], read["fmt"], read["completed"]) for read in start.history] == [
-        (WORK_ID, fmt, done) for fmt, done in reads
+def _logged(start: _Start, *reads: tuple[str | None, date, bool]) -> None:
+    """Exactly these reads were logged (format, date, whether a format-less read of that date may be filled), and
+    nothing was started, saved, looked up or queued by the tool itself."""
+    assert [(r["work_id"], r["fmt"], r["completed"], r.get("fill_format", False)) for r in start.history] == [
+        (WORK_ID, fmt, done, fill) for fmt, done, fill in reads
     ]
     start.to_read.save.assert_not_called()
     start.to_read.start.assert_not_called()
+    assert start.lookups == []
+    assert start.queued == []
 
 
 def _asked_about(conversation: UUID) -> bool:
@@ -59,45 +73,65 @@ def _asked_about(conversation: UUID) -> bool:
     return format_asks.asked_before(user_id=ME, conversation_id=conversation, turn_id=uuid4(), work_id=WORK_ID)
 
 
+def _answers(start: _Start, monkeypatch, **event) -> None:
+    """`add_read_event` answers with `event` (over its usual first-read answer) and still records the call."""
+
+    def _log_read(work_id, **kwargs):
+        start.history.append({"work_id": work_id, **kwargs})
+        return {"already_logged": False, "read_number": 1, "title": TITLE, **event}
+
+    monkeypatch.setattr(server.two_phase, "add_read_event", _log_read)
+
+
 # --- update_reading_status (read) ------------------------------------------------------------------
 
 
-def test_a_finished_read_in_a_format_the_reader_said_nothing_about_is_not_logged_and_is_asked(monkeypatch):
+@pytest.mark.parametrize("passed", [None, "audiobook", "ebook"])
+def test_a_finished_read_whose_message_names_no_format_is_logged_at_once_with_none(monkeypatch, passed):
+    """A format the model passed that the reader did not name is not written; nothing is asked."""
     start = _Start(monkeypatch)
     conversation = uuid4()
 
     with _said("I finished it last week", conversation):
-        reply = _finish("audiobook")
+        reply = _finish(passed)
 
-    assert reply == server.SET_ASIDE_READ_FORMAT_REPLY
-    assert "do not offer a guess" in reply
-    start.assert_nothing_written()
-    assert _asked_about(conversation)
-
-
-@pytest.mark.parametrize("answer", ["the audiobook", "yes", "Hörbuch", "the one you said"])
-def test_after_one_ask_the_finished_read_is_logged_in_the_format_passed(monkeypatch, answer):
-    start = _Start(monkeypatch)
-    conversation = uuid4()
-    with _said("I finished it last week", conversation):
-        assert _finish("ebook") == server.SET_ASIDE_READ_FORMAT_REPLY
-
-    with _said(answer, conversation):
-        reply = _finish("audiobook")
-
-    assert reply == FINISHED
-    _logged(start, ("audiobook", date(2026, 12, 23)))
-    assert not _asked_about(conversation)  # forgotten once logged
+    assert reply == FINISHED + server.NO_FORMAT_NOTE
+    _logged(start, (None, DONE, True))
+    assert not _asked_about(conversation)
 
 
-def test_a_retry_of_a_finished_read_in_the_same_turn_is_not_an_answer(monkeypatch):
-    start = _Start(monkeypatch)
+def test_the_note_says_the_read_is_logged_without_a_format_and_how_to_add_one():
+    note = server.NO_FORMAT_NOTE
+    assert "logged without a format" in note
+    assert "do not ask" in note
+    assert "History page" in note
+    assert "same date" in note
+    for fmt in ("ebook", "audiobook", "paperback", "hardcover"):
+        assert fmt in note
 
-    with _said("Done with it!"):
-        assert _finish("ebook") == server.SET_ASIDE_READ_FORMAT_REPLY
-        assert _finish("ebook") == server.SET_ASIDE_READ_FORMAT_REPLY
 
-    start.assert_nothing_written()
+def test_the_entrys_format_is_not_taken_for_the_readers(monkeypatch):
+    """An entry's format can be a model's guess (a chat start before PR #430), so it is not the reader's."""
+    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="reading", format="audiobook"))
+
+    with _said("I finished it last week"):
+        reply = _finish(None)
+
+    assert reply == FINISHED + server.NO_FORMAT_NOTE
+    _logged(start, (None, DONE, True))
+
+
+@pytest.mark.parametrize("passed", [None, "ebook"])
+def test_the_works_single_edition_is_not_taken_for_the_readers(monkeypatch, passed):
+    """The review's fault in the first version: the work's one stored edition (an ebook, for most books the chat
+    added) was logged as the reader's format."""
+    start = _Start(monkeypatch, editions=("ebook",))
+
+    with _said("I finished it last week"):
+        reply = _finish(passed)
+
+    assert reply == FINISHED + server.NO_FORMAT_NOTE
+    _logged(start, (None, DONE, True))
 
 
 @pytest.mark.parametrize(
@@ -109,113 +143,18 @@ def test_a_retry_of_a_finished_read_in_the_same_turn_is_not_an_answer(monkeypatc
     ],
 )
 def test_a_message_that_speaks_of_a_format_lets_the_models_reading_of_a_finished_read_stand(monkeypatch, message):
-    """The newly named format wins over an older one on the reader's list entry, as today."""
+    """The newly named format wins over an older one on the reader's list entry, as on main."""
     start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="reading", format="ebook"))
 
     with _said(message):
         reply = _finish("audiobook")
 
     assert reply == FINISHED
-    _logged(start, ("audiobook", date(2026, 12, 23)))
+    _logged(start, ("audiobook", DONE, True))
 
 
-def test_a_finished_read_whose_format_equals_the_entrys_is_logged_at_once(monkeypatch):
-    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="reading", format="audiobook"))
-
-    with _said("I finished it last week"):
-        reply = _finish("audiobook")
-
-    assert reply == FINISHED
-    _logged(start, ("audiobook", date(2026, 12, 23)))
-
-
-def test_an_entry_format_other_than_the_one_passed_asks_once_then_takes_the_answer(monkeypatch):
-    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="reading", format="hardcover"))
-    conversation = uuid4()
-
-    with _said("I finished it last week", conversation):
-        assert _finish("ebook") == server.SET_ASIDE_READ_FORMAT_REPLY
-    start.assert_nothing_written()
-
-    with _said("yes", conversation):
-        reply = _finish("ebook")
-
-    assert reply == FINISHED
-    _logged(start, ("ebook", date(2026, 12, 23)))
-
-
-def test_the_works_one_edition_equal_to_the_format_passed_is_logged_at_once(monkeypatch):
-    start = _Start(monkeypatch, editions=("paperback",))
-
-    with _said("I finished it last week"):
-        reply = _finish("paperback")
-
-    assert reply == FINISHED
-    _logged(start, ("paperback", date(2026, 12, 23)))
-
-
-def test_the_works_one_edition_in_another_format_asks(monkeypatch):
-    start = _Start(monkeypatch, editions=("paperback",))
-
-    with _said("I finished it last week"):
-        reply = _finish("ebook")
-
-    assert reply == server.SET_ASIDE_READ_FORMAT_REPLY
-    start.assert_nothing_written()
-
-
-@pytest.mark.parametrize(
-    ("entry", "editions", "fmt"),
-    [
-        (SimpleNamespace(id=ENTRY_ID, state="reading", format="hardcover"), (), "hardcover"),
-        (None, ("paperback",), "paperback"),
-    ],
-)
-def test_with_no_format_passed_a_known_format_is_logged_as_today(monkeypatch, entry, editions, fmt):
-    start = _Start(monkeypatch, entry=entry, editions=editions)
-    conversation = uuid4()
-
-    with _said("I finished it last week", conversation):
-        reply = _finish(None)
-
-    assert reply == FINISHED
-    _logged(start, (fmt, date(2026, 12, 23)))
-    assert not _asked_about(conversation)
-
-
-def test_with_no_format_known_the_question_counts_as_the_one_ask(monkeypatch):
-    """Today's question (GH #81) stays; the format passed in the next turn is taken without a second ask."""
-    start = _Start(monkeypatch, editions=("paperback", "ebook"))
-    conversation = uuid4()
-
-    with _said("I finished it last week", conversation):
-        assert _finish(None) == NO_FORMAT_YET
-    start.assert_nothing_written()
-
-    with _said("a library copy, the big one", conversation):
-        reply = _finish("hardcover")
-
-    assert reply == FINISHED
-    _logged(start, ("hardcover", date(2026, 12, 23)))
-
-
-def test_a_book_logged_and_finished_again_later_is_asked_again(monkeypatch):
-    start = _Start(monkeypatch)
-    conversation = uuid4()
-    with _said("I finished it last week", conversation):
-        assert _finish("audiobook") == server.SET_ASIDE_READ_FORMAT_REPLY
-    with _said("yes", conversation):
-        assert _finish("audiobook") == FINISHED
-
-    with _said("and I read it again this month", conversation):
-        reply = _finish("ebook", date_completed="2026-12-29")
-
-    assert reply == server.SET_ASIDE_READ_FORMAT_REPLY
-    _logged(start, ("audiobook", date(2026, 12, 23)))
-
-
-def test_an_ask_at_the_start_of_a_book_counts_for_its_finished_read(monkeypatch):
-    """One ask per book: asked when it was started, the reader then says they finished it instead."""
+def test_an_ask_at_the_start_of_a_book_lets_the_next_turns_format_through_for_its_finished_read(monkeypatch):
+    """The start's one ask (PR #430) is answered in any wording; the read takes the answer like the start would."""
     start = _Start(monkeypatch)
     conversation = uuid4()
     with _said("I'll start it", conversation):
@@ -225,29 +164,90 @@ def test_an_ask_at_the_start_of_a_book_counts_for_its_finished_read(monkeypatch)
         reply = _finish("ebook")
 
     assert reply == FINISHED
-    _logged(start, ("ebook", date(2026, 12, 23)))
+    _logged(start, ("ebook", DONE, True))
 
 
-def test_the_assumed_date_note_stays_on_a_finished_read_logged_after_the_ask(monkeypatch):
+def test_a_finished_read_remembers_no_ask_so_a_later_start_of_the_book_still_asks(monkeypatch):
     start = _Start(monkeypatch)
     conversation = uuid4()
-    with _said("I finished it", conversation):
-        assert _finish("paperback", date_completed=None) == server.SET_ASIDE_READ_FORMAT_REPLY
+    with _said("I finished it last week", conversation):
+        assert _finish("ebook") == FINISHED + server.NO_FORMAT_NOTE
 
-    with _said("paperback", conversation):
-        reply = _finish("paperback", date_completed=None)
+    with _said("I'm going to read it again", conversation):
+        reply = server.update_reading_status(TITLE, AUTHOR, "reading", format="ebook")
 
-    assert reply == FINISHED + ASSUMED
-    _logged(start, ("paperback", TODAY))
+    assert reply == server.SET_ASIDE_FORMAT_REPLY
+    start.to_read.start.assert_not_called()
 
 
-def test_outside_a_chat_turn_a_finished_read_takes_the_format_passed_as_today(monkeypatch):
+def test_the_assumed_date_note_stays_beside_the_no_format_note(monkeypatch):
+    start = _Start(monkeypatch)
+
+    with _said("I finished it"):
+        reply = _finish(None, date_completed=None)
+
+    assert reply == FINISHED + ASSUMED + server.NO_FORMAT_NOTE
+    _logged(start, (None, TODAY, True))
+
+
+@pytest.mark.parametrize("passed", [None, "paperback"])
+def test_a_read_already_logged_on_that_date_is_reported_so(monkeypatch, passed):
+    start = _Start(monkeypatch)
+    _answers(start, monkeypatch, already_logged=True)
+
+    with _said("I finished it last week" if passed is None else "finished the paperback last week"):
+        reply = _finish(passed)
+
+    assert reply == ALREADY
+    _logged(start, (passed, DONE, True))
+
+
+def test_the_format_named_later_is_added_to_the_read_logged_without_one(monkeypatch):
+    start = _Start(monkeypatch)
+    conversation = uuid4()
+    with _said("I finished it last week", conversation):
+        assert _finish(None) == FINISHED + server.NO_FORMAT_NOTE
+
+    _answers(start, monkeypatch, already_logged=True, format_added=True)
+    with _said("it was the audiobook", conversation):
+        reply = _finish("audiobook")
+
+    assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="audiobook")
+    _logged(start, (None, DONE, True), ("audiobook", DONE, True))
+
+
+def test_outside_a_chat_turn_a_finished_read_takes_the_format_passed_as_on_main(monkeypatch):
     start = _Start(monkeypatch)
 
     reply = _finish("audiobook")
 
     assert reply == FINISHED
-    _logged(start, ("audiobook", date(2026, 12, 23)))
+    _logged(start, ("audiobook", DONE, False))
+
+
+@pytest.mark.parametrize(
+    ("entry", "editions", "fmt"),
+    [
+        (SimpleNamespace(id=ENTRY_ID, state="reading", format="hardcover"), (), "hardcover"),
+        (None, ("paperback",), "paperback"),
+    ],
+)
+def test_outside_a_chat_turn_with_no_format_passed_a_known_format_is_logged_as_on_main(
+    monkeypatch, entry, editions, fmt
+):
+    start = _Start(monkeypatch, entry=entry, editions=editions)
+
+    reply = _finish(None)
+
+    assert reply == FINISHED
+    _logged(start, (fmt, DONE, False))
+
+
+def test_outside_a_chat_turn_with_no_format_known_the_tool_asks_as_on_main(monkeypatch):
+    start = _Start(monkeypatch, editions=("paperback", "ebook"))
+
+    assert _finish(None) == NO_FORMAT_YET
+    start.assert_nothing_written()
 
 
 def test_a_start_still_reads_as_before_beside_a_finished_read(monkeypatch):
@@ -288,8 +288,8 @@ class _Add:
         monkeypatch.setattr(server, "enqueue_enrichment", _enqueue)
 
     @property
-    def history(self) -> list[dict]:
-        return self.start.history
+    def history(self) -> list[tuple]:
+        return [(r["work_id"], r["fmt"], r["completed"], r["fill_format"]) for r in self.start.history]
 
 
 def _add(**kwargs) -> str:
@@ -299,87 +299,301 @@ def _add(**kwargs) -> str:
 ADDED = f"Added '{TITLE}' to your reading history (work {WORK_ID}, read #1)."
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"format": "ebook"}, {"format": "audiobook"}])
-def test_an_added_read_in_a_format_the_reader_said_nothing_about_is_not_logged_and_is_asked(monkeypatch, kwargs):
-    """No format passed means the default "ebook": nobody named it either."""
+@pytest.mark.parametrize("kwargs", [{}, {"format": "ebook"}, {"format": "audiobook"}, {"format": None}])
+def test_an_added_read_whose_message_names_no_format_is_logged_at_once_with_none(monkeypatch, kwargs):
+    """No format passed is no format; one the model passed is not the reader's either. A new book is still
+    catalogued with the catalog's default first edition (ebook), never in the model's guess."""
     add = _Add(monkeypatch)
     conversation = uuid4()
 
     with _said("I read The Salt Cartographer last week", conversation):
         reply = _add(**kwargs)
 
-    assert reply == server.SET_ASIDE_READ_FORMAT_REPLY
-    assert add.history == []
-    assert len(add.lookups) == 1  # the book is looked up (and stored if new) to know which one to ask about
+    assert reply == ADDED + server.NO_FORMAT_NOTE
+    assert add.history == [(WORK_ID, None, DONE, True)]
+    assert add.lookups == [(TITLE, AUTHOR, "ebook")]
     assert add.enqueued == []
-    assert _asked_about(conversation)
-
-
-@pytest.mark.parametrize("answer", ["audiobook", "yes", "Hörbuch"])
-def test_after_one_ask_the_added_read_is_logged_in_the_format_passed(monkeypatch, answer):
-    add = _Add(monkeypatch)
-    conversation = uuid4()
-    with _said("I read The Salt Cartographer last week", conversation):
-        assert _add() == server.SET_ASIDE_READ_FORMAT_REPLY
-
-    with _said(answer, conversation):
-        reply = _add(format="audiobook")
-
-    assert reply == ADDED
-    assert [(read["work_id"], read["fmt"], read["completed"]) for read in add.history] == [
-        (WORK_ID, "audiobook", date(2026, 12, 23))
-    ]
-    assert add.lookups[-1] == (TITLE, AUTHOR, "audiobook")
     assert not _asked_about(conversation)
 
 
-def test_an_added_read_whose_message_names_a_format_is_logged_at_once(monkeypatch):
+def test_an_added_read_whose_message_names_a_format_is_logged_in_it(monkeypatch):
     add = _Add(monkeypatch)
 
     with _said("I listened to The Salt Cartographer last week"):
-        reply = _add(format="audiobook")
+        reply = _add(format="audiobook", rating=4)
 
     assert reply == ADDED
-    assert [(read["fmt"], read["rating"], read["notes"]) for read in add.history] == [("audiobook", None, None)]
+    assert add.history == [(WORK_ID, "audiobook", DONE, True)]
+    assert [(r["rating"], r["notes"]) for r in add.start.history] == [(4, None)]
     assert add.lookups == [(TITLE, AUTHOR, "audiobook")]
 
 
-def test_a_new_book_asked_about_still_says_it_is_being_analysed(monkeypatch):
-    """The work is stored and its analysis queued on the first call; the reply that asks still tells the model,
-    since the answering call finds the work already there and would not say it."""
+def test_a_new_book_added_without_a_format_still_says_it_is_being_analysed(monkeypatch):
     add = _Add(monkeypatch, created=True)
-    conversation = uuid4()
 
-    with _said("I read The Salt Cartographer last week", conversation):
-        asked = _add()
-    with _said("paperback", conversation):
-        logged = _add(format="paperback")
+    with _said("I read The Salt Cartographer last week"):
+        reply = _add()
 
-    assert asked.startswith(server.SET_ASIDE_READ_FORMAT_REPLY)
-    assert add.ANALYSING in asked
+    assert reply.startswith(ADDED)
+    assert add.ANALYSING in reply
+    assert reply.endswith(server.NO_FORMAT_NOTE)
     assert add.enqueued == [str(WORK_ID)]
-    assert logged == ADDED
-    assert [read["fmt"] for read in add.history] == ["paperback"]
+    assert add.history == [(WORK_ID, None, DONE, True)]
 
 
-def test_outside_a_chat_turn_an_added_read_defaults_to_ebook_as_today(monkeypatch):
-    """The CLI's `add` passes its own default; scripts may pass none."""
+def test_an_added_read_already_logged_on_that_date_is_reported_so(monkeypatch):
+    add = _Add(monkeypatch)
+    _answers(add.start, monkeypatch, already_logged=True)
+
+    with _said("I read The Salt Cartographer last week"):
+        reply = _add()
+
+    assert reply == ALREADY
+    assert add.history == [(WORK_ID, None, DONE, True)]
+
+
+def test_the_format_named_later_is_added_through_add_book_to_history_too(monkeypatch):
+    add = _Add(monkeypatch)
+    _answers(add.start, monkeypatch, already_logged=True, format_added=True)
+
+    with _said("oh, and it was the paperback"):
+        reply = _add(format="paperback")
+
+    assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="paperback")
+    assert add.history == [(WORK_ID, "paperback", DONE, True)]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "fmt"), [({}, "ebook"), ({"format": None}, "ebook"), ({"format": "audiobook"}, "audiobook")]
+)
+def test_outside_a_chat_turn_an_added_read_is_as_on_main(monkeypatch, kwargs, fmt):
+    """The CLI's `add` passes its own default; scripts may pass none, which is "ebook" as before."""
     add = _Add(monkeypatch)
 
-    reply = _add()
+    reply = _add(**kwargs)
 
     assert reply == ADDED
-    assert [read["fmt"] for read in add.history] == ["ebook"]
-    assert add.lookups == [(TITLE, AUTHOR, "ebook")]
+    assert add.history == [(WORK_ID, fmt, DONE, False)]
+    assert add.lookups == [(TITLE, AUTHOR, fmt)]
 
 
 def test_an_unknown_format_is_still_refused_before_anything(monkeypatch):
     add = _Add(monkeypatch)
-    conversation = uuid4()
 
-    with _said("I read it on vinyl", conversation):
+    with _said("I read it on vinyl"):
         reply = _add(format="vinyl")
 
     assert reply.startswith("Error: format must be one of")
     assert (add.lookups, add.history, add.enqueued) == ([], [], [])
-    assert not _asked_about(conversation)
+
+
+# --- add_read_event: how a read with no format is stored ----------------------------------------------
+
+
+class _Reads:
+    """add_read_event over the counting manager: the reader's prior reads of the work, the edition lookup, the
+    To Read entry and the pick it resolves, and the fills it queues."""
+
+    def __init__(self, monkeypatch, *, prior_reads=(), created: bool = True, dialect: str = "sqlite") -> None:
+        self.timeline = _Timeline()
+        self.finished: list[dict] = []
+        self.picks: list[dict] = []
+        self.lookups: list[dict] = []
+        self.queued: list[tuple] = []
+        self.edition = SimpleNamespace(id="new-edition", format=None)
+
+        def configure(session):
+            session.get_bind.return_value.dialect.name = dialect
+            session.query.return_value.join.return_value.filter.return_value.all.return_value = list(prior_reads)
+            session.execute.return_value.scalar.return_value = TITLE
+
+        def _mark_finished(session, **kwargs):
+            self.finished.append(kwargs)
+            return True
+
+        def _resolve_pick(session, **kwargs):
+            self.picks.append(kwargs)
+            return True
+
+        def _get_or_create(session, model, **keys):
+            assert model is Edition
+            self.lookups.append(keys)
+            self.edition.format = keys["format"]
+            return self.edition, created
+
+        monkeypatch.setattr(two_phase, "db_manager", _CountingManager(self.timeline, configure))
+        monkeypatch.setattr(two_phase.toread, "mark_finished", _mark_finished)
+        monkeypatch.setattr(two_phase, "_resolve_active_pick", _resolve_pick)
+        monkeypatch.setattr(two_phase, "get_or_create", _get_or_create)
+        monkeypatch.setattr(
+            edition_fill, "request", lambda work_id, fmt, user_id=None: self.queued.append((work_id, fmt))
+        )
+
+    def log(self, fmt: str | None, **kwargs) -> dict:
+        return two_phase.add_read_event(WORK_ID, completed=DONE, rating=4, notes="on the ferry", fmt=fmt, **kwargs)
+
+    @property
+    def session(self) -> MagicMock:
+        (session,) = self.timeline.sessions
+        return session
+
+    def added(self) -> list:
+        return [call.args[0] for call in self.session.add.call_args_list]
+
+    def assert_resolved(self) -> None:
+        """The To Read entry leaves the list and the pick is resolved, on every branch."""
+        assert self.finished == [{"user_id": ME, "work_id": WORK_ID}]
+        assert self.picks == [{"work_id": WORK_ID, "user_id": ME}]
+
+
+def _prior(fmt: str | None, on: date = DONE) -> SimpleNamespace:
+    return SimpleNamespace(date_completed=on, edition=SimpleNamespace(id=f"edition-{fmt}", format=fmt))
+
+
+def test_a_read_with_no_format_is_logged_on_the_works_format_less_edition_and_nothing_is_queued(monkeypatch):
+    reads = _Reads(monkeypatch)
+
+    event = reads.log(None)
+
+    assert event == {
+        "read_number": 1,
+        "already_logged": False,
+        "pick_resolved": True,
+        "to_read_resolved": True,
+        "title": TITLE,
+    }
+    assert reads.lookups == [{"work_id": WORK_ID, "format": None}]
+    (read,) = reads.added()
+    assert isinstance(read, ReadingHistory)
+    assert (read.edition_id, read.user_id, read.date_completed, read.user_rating, read.user_notes) == (
+        "new-edition",
+        ME,
+        DONE,
+        4,
+        "on the ferry",
+    )
+    assert reads.queued == []  # no paid edition look-up for a format nobody named
+    reads.assert_resolved()
+    assert reads.timeline.events == ["commit"]
+
+
+@pytest.mark.parametrize("fmt", [None, "audiobook"])
+@pytest.mark.parametrize("prior", [None, "ebook"])
+def test_a_read_already_logged_on_that_date_is_reported_with_and_without_a_format(monkeypatch, fmt, prior):
+    reads = _Reads(monkeypatch, prior_reads=[_prior(prior)])
+
+    event = reads.log(fmt)
+
+    assert event == {
+        "read_number": 1,
+        "already_logged": True,
+        "pick_resolved": True,
+        "to_read_resolved": True,
+        "title": TITLE,
+    }
+    assert reads.lookups == []
+    assert reads.added() == []
+    assert reads.queued == []
+    reads.assert_resolved()
+
+
+@pytest.mark.parametrize("created", [True, False])
+def test_the_format_named_later_moves_the_format_less_read_to_that_formats_edition(monkeypatch, created):
+    old = _prior(None)
+    reads = _Reads(monkeypatch, prior_reads=[old, _prior("ebook", on=date(2025, 1, 1))], created=created)
+
+    event = reads.log("audiobook", fill_format=True)
+
+    assert event == {
+        "read_number": 2,
+        "already_logged": True,
+        "format_added": True,
+        "pick_resolved": True,
+        "to_read_resolved": True,
+        "title": TITLE,
+    }
+    assert reads.lookups == [{"work_id": WORK_ID, "format": "audiobook"}]
+    assert old.edition is reads.edition  # the same read, now on the audiobook edition
+    assert reads.added() == []  # no second row
+    reads.session.flush.assert_called()
+    assert reads.queued == ([(WORK_ID, "audiobook")] if created else [])
+    reads.assert_resolved()
+
+
+@pytest.mark.parametrize(
+    ("prior_reads", "kwargs"),
+    [
+        ([_prior(None)], {}),  # the other paths (POST /books, the import, To Read) never fill
+        ([_prior("ebook")], {"fill_format": True}),  # a read with a format keeps it
+        ([_prior(None), _prior("audiobook")], {"fill_format": True}),  # that format is already logged that day
+    ],
+)
+def test_a_format_is_added_only_to_a_format_less_read_and_only_when_asked(monkeypatch, prior_reads, kwargs):
+    reads = _Reads(monkeypatch, prior_reads=prior_reads)
+    before = [r.edition for r in prior_reads]
+
+    event = reads.log("audiobook", **kwargs)
+
+    assert event["already_logged"] is True
+    assert "format_added" not in event
+    assert [r.edition for r in prior_reads] == before
+    assert reads.lookups == []
+    assert reads.added() == []
+    assert reads.queued == []
+
+
+def test_a_format_less_read_given_no_format_again_is_already_logged(monkeypatch):
+    old = _prior(None)
+    reads = _Reads(monkeypatch, prior_reads=[old])
+
+    event = reads.log(None, fill_format=True)
+
+    assert (event["already_logged"], "format_added" in event) == (True, False)
+    assert old.edition.format is None
+    assert reads.lookups == []
+
+
+def test_reads_of_one_book_by_one_reader_are_serialised_on_postgres(monkeypatch):
+    """Two calls in one turn (a model may send them in parallel) must not write two rows for one read: the check
+    and the insert run under a transaction lock on (reader, work), taken before the entry's row lock."""
+    reads = _Reads(monkeypatch, dialect="postgresql")
+
+    reads.log(None)
+
+    first = reads.session.execute.call_args_list[0]
+    sql = str(first.args[0].compile(dialect=postgresql.dialect()))
+    assert sql == "SELECT pg_advisory_xact_lock(hashtext(%(k)s))"
+    assert first.args[1] == {"k": f"reading_history:{ME}:{WORK_ID}"}
+
+
+def test_no_lock_is_taken_off_postgres(monkeypatch):
+    reads = _Reads(monkeypatch)
+
+    reads.log(None)
+
+    assert all("advisory" not in str(c.args[0]) for c in reads.session.execute.call_args_list)
+
+
+# --- the deep pass beside a format-less edition --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("formats", "asked"),
+    [((None,), "ebook"), ((None, "audiobook"), "audiobook"), (("paperback", None), "paperback")],
+)
+def test_the_deep_pass_never_asks_the_scouts_in_the_format_less_editions_format(monkeypatch, formats, asked):
+    """A None format reached `format.lower()` in the scouts (the pass failed and was retried for ever), and
+    persist would have written what they found into the format-less edition."""
+    author = MagicMock(role="Author")
+    author.author.name = AUTHOR
+    work = MagicMock(id=WORK_ID, title=TITLE, contributors=[author], editions=[Edition(format=f) for f in formats])
+    manager = MagicMock()
+    manager.get_session.return_value.__enter__.return_value.get.return_value = work
+    monkeypatch.setattr(two_phase, "db_manager", manager)
+    monkeypatch.setattr(two_phase, "create_deep_scout_manager", lambda: "deep-scouts")
+    seen: list[str] = []
+    monkeypatch.setattr(two_phase, "_run_scouts", lambda scouts, **kwargs: seen.append(kwargs["fmt"]))
+
+    assert two_phase.enrich_deep(WORK_ID) == "empty"
+
+    assert seen == [asked]
