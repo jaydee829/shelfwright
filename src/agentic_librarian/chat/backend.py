@@ -59,15 +59,25 @@ KeySource = Literal["app", "reader"]
 
 @dataclass(frozen=True)
 class Route:
-    """Which provider answers a turn, and whose API key pays for it.
+    """Which provider answers a turn, whose API key pays for it, and, where the provider needs it, its models.
+
+    A route never carries a key: whose key pays is named here, and the backend that is handed the route fetches it.
 
     Attributes:
         provider: Registered provider name, for example ``"gemini"``.
         key_source: ``"app"`` for the app's own key, ``"reader"`` for the reader's.
+        models: ``(role, model id)`` pairs for a provider whose models the turn chooses (the web chat's Claude route,
+            GH #190); empty where the provider reads its models from the environment (Gemini, the eval's Claude route).
     """
 
     provider: str
     key_source: KeySource
+    models: tuple[tuple[str, str], ...] = ()
+
+    def __repr__(self) -> str:
+        # As before for a route without models, which every log line and test of the Gemini route reads.
+        models = f", models={self.models!r}" if self.models else ""
+        return f"Route(provider={self.provider!r}, key_source={self.key_source!r}{models})"
 
 
 GEMINI_APP_ROUTE: Route = Route(provider="gemini", key_source="app")
@@ -129,6 +139,7 @@ ErrorKind = Literal[
     "provider_error",
     "refused",
     "call_ceiling",
+    "unavailable",
 ]
 
 ERROR_KINDS: frozenset[str] = frozenset(
@@ -142,6 +153,9 @@ ERROR_KINDS: frozenset[str] = frozenset(
         "provider_error",
         "refused",
         "call_ceiling",
+        # The route could not start and sent nothing: its client refused to build, or `open` refused its settings
+        # (GH #190 slice 7, S2).
+        "unavailable",
     }
 )
 
@@ -184,8 +198,10 @@ class ChatBackendError(Exception):
 
 # Module and class are named, not imported, so loading this module never loads ADK or the
 # agents; the evaluation harness relies on that.
+# `claude` is opened only for a route `chat.routing.web_route` made (an allow-listed account) or the eval's opener.
 _BACKENDS: dict[str, tuple[str, str]] = {
     "gemini": ("agentic_librarian.agents.gemini_chat", "GeminiChatBackend"),
+    "claude": ("agentic_librarian.agents.claude_chat", "ClaudeWebChatBackend"),
 }
 
 

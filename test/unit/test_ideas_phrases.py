@@ -5,12 +5,14 @@ The phrases are the ones the model wrote in the trial of 2026-12-28, and the nam
 
 from __future__ import annotations
 
+import re
 import time
 from uuid import UUID
 
 import pytest
 
 from agentic_librarian.ideas.phrases import (
+    AVOIDING,
     Dictionary,
     Tags,
     ToCheck,
@@ -22,6 +24,7 @@ from agentic_librarian.ideas.phrases import (
     plainly_asks_for,
     read_kind,
     read_request,
+    reader_asks_for,
     refusals_missing,
     refused_thing,
     says_little,
@@ -370,6 +373,209 @@ def test_the_wishes_that_name_what_a_refusal_names(asked_for, refusal, found) ->
 )
 def test_only_a_plain_wish_in_the_readers_own_words_counts(message, plain) -> None:
     assert plainly_asks_for(message, "no romance") is plain
+
+
+# --- whether the reader's latest message asks for a refused thing (GH #409, rule C, ADR-143) ---------------------------
+
+HOLES = [
+    # The review of PR #446: each let a refusal go on its first version.
+    ("I would like to stay away from war. Something set in post-war Britain.", "war"),
+    ("I'd like to steer clear of war, thanks. Post-war Britain.", "war"),
+    ("I'd like something set in post-war Britain. War novels, I've had my fill.", "war"),
+    ("I'd like to give romance a miss. Something set in Paris, a romantic city.", "romance"),
+    ("We'd like to stay clear of romance. Something set in Paris, a romantic city.", "romance"),
+    ("I'd like a thriller over a romance. Something set in Paris, a romantic city.", "romance"),
+    ("War? No thanks. Something set in post-war Britain.", "war"),
+    ("War novels: hard pass. Post-war Britain please.", "war"),
+    ("I'm sick of war. Post-war Britain please.", "war"),
+    ("I loved War and Peace. Something set in post-war Britain.", "war"),
+]
+ASKS = [
+    ("I'd like a romance", "romance"),
+    ("I’d like a romance", "romance"),
+    ("I want a war novel this time", "war"),
+    ("Actually, give me a romance", "romance"),
+    ("We would really like some science fiction now", "science fiction"),
+    ("How about a love story", "romance"),
+    ("I want war books set in Europe now", "war"),
+    ("I want war books or a romance now", "war"),
+    ("I want war books or a romance now", "romance"),
+    ("I'd like a romance, please", "romance"),
+    ("Give me a love story after all!", "romance"),
+    ("Looking for a romance", "romance"),
+    ("In the mood for a romance", "romance"),
+    ("Up for a romance", "romance"),
+    ("Recommend me a romance", "romance"),
+    ("Recommend a romance", "romance"),
+    ("Let's try a romance", "romance"),
+    ("Something with romance", "romance"),
+    ("More romance", "romance"),
+    ("I want war stories", "war"),
+]
+# The review of PR #446 at 88e58f33: each of these must not ask.
+STILL_HOLDS = [
+    "I'd like romance gone.",
+    "I want romance gone from my reading.",
+    "I want barely any romance.",
+    "I want little romance.",
+    "I want war stories to stop showing up.",
+    "I want a romance. Scratch that.",
+    "More romance, really? Ugh.",
+    "I want romance... just kidding.",
+    "My wife thinks I want a romance. She's wrong.",
+    "Any more romance and I'll quit",
+    "Do I want a romance? Doubt it.",
+    "I want romance 👎",
+    "Want war? Me? Ha.",
+    "I want a war museum guide",
+    "something with war paint",
+    "I dont want romance. Something set in Paris.",
+    "Romance? No thanks. Something set in Paris.",
+    "I want post-war fiction",
+    "I want some war stories, they make me ill",
+    "I'm torn between a fantasy and a romance. Surprise me!",  # M1 of GH #409: a clause after it, and no qualifier
+    "How about a love story?",  # a question
+    "I want a romance or two. Romance is good.",  # two clauses mention it
+]
+
+
+@pytest.mark.parametrize("message", STILL_HOLDS)
+def test_what_the_recheck_found_does_not_ask(message) -> None:
+    thing = "war" if "war" in message.lower() else "romance"
+    assert reader_asks_for(message, thing) is False
+
+
+@pytest.mark.parametrize(("message", "refusal"), HOLES)
+def test_a_message_that_refuses_or_only_mentions_the_thing_does_not_ask_for_it(message, refusal) -> None:
+    assert reader_asks_for(message, refusal) is False
+
+
+@pytest.mark.parametrize(("message", "refusal"), ASKS)
+def test_an_asking_phrase_followed_by_the_thing_asks_for_it(message, refusal) -> None:
+    assert reader_asks_for(message, refusal) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Something set in Paris, a romantic city.",  # "romantic" is no word for romance here
+        "Give me something set in post-war Britain",  # the thing stands after where the asked-for words stop
+        "I want something from Warsaw",
+        'I want "Romance of the Rose" again',  # quoted
+        "I want War and Peace",  # capitalised: a title
+        "Something like a romance, set in Paris",  # a comparison
+        "Romance? Sure.",  # a bare mention
+        "",
+    ],
+)
+def test_the_thing_must_be_a_word_of_its_own_right_after_an_asking_phrase(message) -> None:
+    thing = "war" if "war" in message.lower() else "romance"
+    assert reader_asks_for(message, thing) is False
+
+
+def test_an_asking_phrase_reads_only_its_own_clause() -> None:
+    """Split at nothing, "something calm. War stories" would be what "give me" asks for."""
+    assert reader_asks_for("Give me something calm. War stories ruin my sleep.", "war") is False
+    assert reader_asks_for("Give me something calm, war stories maybe", "war") is False
+    assert reader_asks_for("Give me war stories, set somewhere calm", "war") is True  # a qualifying clause after it
+    assert reader_asks_for("Give me war stories, something calm", "war") is False  # anything else after it holds
+
+
+def test_a_message_longer_than_the_analyst_reads_asks_for_nothing() -> None:
+    """One clause with nothing after the thing but a qualifier: only the length keeps it from asking."""
+    assert reader_asks_for("I want a romance set in " + "Paris " * 300, "romance") is True
+    assert reader_asks_for("I want a romance set in " + "Paris " * 400, "romance") is False
+
+
+def test_a_second_clause_that_mentions_the_thing_keeps_it_from_asking() -> None:
+    """The second clause begins with a qualifier, so only the rule of one mentioning clause decides."""
+    assert reader_asks_for("I want a romance, with dragons in it", "romance") is True
+    assert reader_asks_for("I want a romance, with romance in it", "romance") is False
+
+
+AVOIDING_EXAMPLES = {
+    r"stay(?:ing)? away": "Horror, stay away.",
+    r"(?:steer|stay|keep)(?:ing)? clear": "Horror? I steer clear.",
+    r"clear of": "The shelf is clear of horror.",
+    r"away from": "Far away from horror.",
+    r"a miss": "I'll give horror a miss.",
+    r"pass": "Horror is a hard pass.",
+    r"(?:had|have) (?:my|our|enough)": "I've had my horror for the year.",
+    r"fill of": "I got my fill of horror.",
+    r"sick of": "Sick of horror.",
+    r"fed up": "Fed up with horror.",
+    r"done with": "Done with horror.",
+    r"rather": "A romance rather than horror.",
+    r"instead": "A romance instead.",
+    r"nope": "Horror? Nope.",
+    r"nah": "Horror? Nah.",
+    r"over": "A romance over horror.",
+    r"dont": "I dont like horror.",
+    r"didnt": "I didnt enjoy horror.",
+    r"doesnt": "Horror doesnt suit me.",
+    r"wont": "I wont read horror.",
+    r"wouldnt": "I wouldnt read horror.",
+    r"cant": "I cant stand horror.",
+    r"isnt": "Horror isnt for me.",
+    r"arent": "Horrors arent for me.",
+    r"wasnt": "Horror wasnt fun.",
+    r"shouldnt": "I shouldnt read horror.",
+    r"neednt": "It neednt be horror.",
+    r"aint": "Horror aint it.",
+    r"gone": "Horror is gone.",
+    r"barely": "Barely any horror.",
+    r"hardly": "Hardly horror.",
+    r"little": "Little horror.",
+    r"stop": "Horror can stop.",
+    r"scratch": "Scratch horror.",
+    r"kidding": "Horror, kidding.",
+    r"any ?more": "Any more horror.",
+    r"wrong": "Horror is wrong.",
+    r"doubt": "Horror, I doubt.",
+}
+
+
+def test_every_avoiding_phrase_has_an_example() -> None:
+    assert set(AVOIDING_EXAMPLES) == set(AVOIDING)
+
+
+@pytest.mark.parametrize(("entry", "example"), AVOIDING_EXAMPLES.items())
+def test_each_avoiding_phrase_anywhere_in_the_message_keeps_it_from_asking(entry, example) -> None:
+    assert re.search(rf"\b{entry}\b", example.lower())
+    assert reader_asks_for("I'd like a romance.", "romance") is True
+    assert reader_asks_for(f"I'd like a romance. {example}", "romance") is False
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "No horror.",
+        "Not horror.",
+        "Nothing gory.",
+        "Without gore.",
+        "Skip the gore.",
+        "Anything but horror.",
+        "Less gore.",
+        "Fewer twists.",
+        "A break from horror.",
+        "Never again horror.",
+        "I'm tired of horror.",
+        "Enough horror.",
+        "Except horror.",
+        "Avoid horror.",
+        "I'd like to read it.",
+        "Non-horror too.",
+        "I can't stand gore.",
+    ],
+)
+def test_the_refusing_and_comparing_words_already_known_keep_it_from_asking_too(said) -> None:
+    assert reader_asks_for(f"I'd like a romance. {said}", "romance") is False
+
+
+def test_the_give_up_at_once_still_reads_like_as_a_comparison() -> None:
+    """ADR-124's give-up at once is as on main: "I'd like a romance" is not plain to it."""
+    assert plainly_asks_for("I'd like a romance", "romance") is False
+    assert plainly_asks_for("A romance, please", "romance") is True
 
 
 def test_plain_refusals_among_the_wishes() -> None:

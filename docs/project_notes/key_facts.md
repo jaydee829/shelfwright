@@ -1633,6 +1633,53 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   step of `ideas.toml` is $0.11122; the Critic adds (3,400 × 0.30 + 670 × 2.50) / 10^6 = $0.00269, so $0.11391; the
   scouts add the Analyst's words, (250 × 0.30 + 60 × 2.50) / 10^6 = $0.000225, so $0.11414. Base: $0.0486. A talking step
   is $0.00345 everywhere. Hardcover and Open Library charge nothing.
+- **Each helper at its own model (GH #193, 2026-12-30).** The ideas Analyst's call (and its search words), each web
+  request and the Critic's call are priced at the model that helper will call, read by the helpers' own rule
+  (`core/ideas_models.gemini_model_of`, standard library and `core` only, so `evals/config.py` may import it) over the
+  run's environment (`config.gemini_helper_models`); the web request's is `models.explorer`. Before, every one of them,
+  and the talking steps, took the dearest of the configuration, so one Gemini 4 helper priced them all at Gemini 4. The
+  helpers' models now take no part in the talking steps' dearest (no helper is asked outside a search). On every
+  configuration where all of them were one price nothing moved: `ideas-critic.toml` on `ideas` at 2 repeats is $6.6138
+  before and after. A helper's model without a price still refuses the run by name.
+- **The web request's own model, `EXPLORER_IDEAS_MODEL` (GH #193, 2026-12-30).** Unset (production), the web request
+  for each idea asks the grounding model exactly as before (`test_ideas_web_model.py` pins the whole request). Set, it
+  moves that request alone: the look-up scouts, the Explorer for one named book, the page reader, the ideas Analyst and
+  the Critic keep theirs. Its usage rows still count against the reader's grounded calls (`tiers.grounded_model_names`,
+  as `STYLE_RESEARCH_MODEL`). In the eval it is a known setting, recorded as `env.EXPLORER_IDEAS_MODEL`, refused when
+  set only around a run, allowed only with `CHAT_IDEAS` on, refused on a Claude configuration (the web request there
+  takes `CLAUDE_EXPLORER_MODEL`). Unlike its two siblings it may be left out.
+  - **Operator rule: set it only to a model no chat agent uses, or the grounded budgets over-count.** The budgets count
+    usage rows by model name (`core/budgets.py`), so every Librarian, Analyst or Critic row on that model would count as
+    a grounded call. The same over-count already exists on main for the grounding model itself, since production's
+    Librarian runs on it (the budget's over-count issue). An eval run is not affected by the budgets' limits in practice;
+    a production use of the setting is.
+- **The comparisons of models (GH #193, plan of 2026-12-30)**: one base, `ideas-critic.toml`; candidates
+  `models-critic.toml` (`CRITIC_IDEAS_MODEL = "gemini-helium"`) and `models-web.toml`
+  (`EXPLORER_IDEAS_MODEL = "gemini-helium"`), each one change. The 22 `ideas` cases at `--repeats 2`: base $6.61, Critic
+  $7.04, web $7.85; base plus Critic $13.66, base plus web $14.46, both under $15. First looks (`ideas_look`, once): $0.73
+  and $0.81; with its look the web's comparison is $15.27, over $15, so it runs without a look or with the owner's word.
+  - **The base is not refused at 3 repeats: pass --repeats 2.** At the files' own 3 repeats a candidate passes its $10
+    cap and is refused, but the base ($9.92) is not, and base at 3 with a candidate at 2 is $16.97 or $17.77. `run` has
+    no per-run cap option (`evals/cli.py` has `--repeats`, no `--max-usd`), so nothing refuses a forgotten flag on the
+    base: read each command before it runs.
+  - The commands, from the main checkout with #450 and #451 merged, one at a time; each starred one is paid and needs the
+    owner's go-ahead. `--template` may be added; without it the newest `eval_base_` template is used. Run both sides on
+    the same day, before 12 Jan 2027 if possible (Gemini 4's paid cache writes start then and are not counted).
+    1. `uv run librarian-eval cases check`, `git status --short` (prints nothing), `git rev-parse --short HEAD`. No
+       `EXPLORER_IDEAS_MODEL`, `CRITIC_IDEAS_MODEL` or chat switch in the environment or `.env`.
+    2. \* Optional, $0.73: `uv run librarian-eval run --config evals/configs/models-critic.toml --cases ideas_look
+       --repeats 1 --comparison models-critic-look-1`
+    3. \* **Base, $6.61**: `uv run librarian-eval run --config evals/configs/ideas-critic.toml --cases ideas --repeats 2
+       --comparison models-1 --role base`
+    4. \* **Comparison 1, $7.04**: `uv run librarian-eval run --config evals/configs/models-critic.toml --cases ideas
+       --repeats 2 --comparison models-1`
+    5. \* **Comparison 2, $7.85**: `uv run librarian-eval run --config evals/configs/models-web.toml --cases ideas
+       --repeats 2 --comparison models-1`
+    6. `uv run librarian-eval compare --comparison models-1 --candidate-config models-critic`, then the same with
+       `--candidate-config models-web`. Each pair must differ in its one `settings.` line, its `env.` line and the name.
+  - Residual: a helium call answered under a `model_version` that is not a dated build of `gemini-helium` would count
+    as rerouted and be priced at the dearest Gemini row (Carbon, $4 / $20), which could trip the budget check between
+    repeats. It cannot be tested without a call; read "rerouted" in the first repeat's report.
 - **What it costs** (the suite's estimate; arithmetic in ADR-133):
 
   | Run | Cases (messages, recommending) | Repeats | Estimate |
@@ -1789,6 +1836,27 @@ source and the API documentation of 2026-12-29:
 - **Operator**: `python scripts/read_link.py URL` (check only) / `--read --yes` (paid, est. 1 to 1.5 cents, not
   measured; prints the token counts) / `--show-metadata` (Google's record, our trial pages only); exit 0/2/3/4.
   Runbook `docs/runbooks/read-link.md`.
+
+## Claude in the web chat (ADR-144, GH #190 slice 7, 2026-12-31)
+- **Off by default.** Every web turn is Gemini's unless the account is on `CLAUDE_WEB_ALLOWED_USERS`. Routing:
+  `chat/routing.py::web_route`.
+- **How the list must be written:** exactly `id` or `id1,id2`, each a `users.id` in its canonical form
+  (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; upper case is read as lower). A trailing newline or CRLF and spaces around
+  the whole value or around an entry are fine (stripped). A trailing, leading or doubled comma, `;` or a newline or a
+  space as the separator, quotes, a JSON list, braces or `urn:uuid:`, a BOM or a zero-width character void the WHOLE
+  list: one warning (a count, no id), and every turn, the listed account's included, is Gemini with no reason shown.
+- **Settings** (names only; none exists in production yet): `CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_CHAT_API_KEY`, to
+  come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_PRESET`:
+  `economy` (the default when unset or blank), `balanced` or `best`: surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; a refused value puts the listed account on Gemini (`core.claude_models.PRESETS`). A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
+  Never an `ANTHROPIC_*` name; never set `ANTHROPIC_LOG` (the route then refuses and the turn is Gemini's).
+- **A change to the list or the key needs a redeploy**: Secret Manager values are read when an instance starts.
+- **Memory:** with a list and a key set, every instance loads the Anthropic SDK and ADK's Anthropic module at start-up;
+  watch instance memory (production has had out-of-memory kills). A failed load is tried once more on the first
+  allow-listed turn; a second failure keeps that instance's listed turns on Gemini until it is replaced.
+- **Usage rows** of such a turn: `vendor="anthropic"`, `key_source="app"`; the daily chat limit counts the turn as
+  any other; grounded budgets and the global governor do not count Claude rows or Claude's web searches.
+- **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
+  empty until the frontend slice (S5) shows a fallback.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

@@ -184,8 +184,8 @@ def _pin_catalog_names() -> None:
         names._CACHE.install(_names_loaded[1])  # anew for each turn: what is young is not loaded again
 
 
-# The one switch to the Claude route (GH #190, ADR-139). Read here and nowhere else: the API process never imports
-# this module, and `chat.turn.plan_turn` gives every web turn Gemini's route.
+# The eval's one switch to the Claude route (GH #190, ADR-139). Read here and nowhere else: the API process never
+# imports this module; a web turn's route is `chat.routing.web_route`'s (Gemini unless the account is allow-listed).
 PROVIDER_SETTING = "CHAT_PROVIDER"
 
 
@@ -209,7 +209,7 @@ def eval_plan(plan: Any) -> Any:
     (`chat.turn._search_state`, `TurnState.provider`) asks Claude's helpers and not Gemini's. Else the plan as made.
 
     Args:
-        plan: What `chat.turn.plan_turn` made, always with Gemini's route.
+        plan: What `chat.turn.plan_turn` made for the eval, with its default route, Gemini's.
     """
     if not claude_selected():
         return plan
