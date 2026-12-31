@@ -10,11 +10,11 @@ import re
 import pytest
 
 from agentic_librarian.style_vocab import settings
-from test.unit.test_access_deploy_wiring import _flag
+from test.unit.test_access_deploy_wiring import _env_pairs
 
 
 def _expressions() -> dict[str, str]:
-    pairs = [pair.split("=", 1) for pair in _flag("set-env-vars").split(",")]
+    pairs = [pair.split("=", 1) for pair in _env_pairs()]
     return {name: value for name, value in pairs if name.startswith("STYLE_")}
 
 
