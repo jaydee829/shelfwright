@@ -295,7 +295,16 @@ def record_tool(monkeypatch: pytest.MonkeyPatch, name: str, returns: object) -> 
     return seen
 
 
-def capture_transcript(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> list[tuple]:
+class StoredMessages(list):
+    """The stored messages as `(conversation_id, role, content, turn_id)`, with `answered_by`: what each stored
+    assistant message was given (GH #190 slice 7, S4), None for a plain Gemini turn's."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answered_by: list = []
+
+
+def capture_transcript(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> StoredMessages:
     """Replace the transcript writes and the turn's book rows.
 
     Args:
@@ -303,12 +312,19 @@ def capture_transcript(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> li
         items: What `transcript.turn_recommendations` returns.
 
     Returns:
-        One `(conversation_id, role, content, turn_id)` per stored message, in order.
+        One `(conversation_id, role, content, turn_id)` per stored message, in order; its `answered_by` holds what each
+        assistant message was stored with.
     """
-    stored: list[tuple] = []
+    stored = StoredMessages()
 
-    def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None) -> None:
+    def append_message(
+        conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None, **kwargs: object
+    ) -> None:
+        unexpected = set(kwargs) - {"answered_by"}
+        assert not unexpected, f"append_message was given {sorted(unexpected)}"
         stored.append((conversation_id, role, content, turn_id))
+        if role == "assistant":
+            stored.answered_by.append(kwargs.get("answered_by", "not passed"))
 
     monkeypatch.setattr(transcript, "append_message", append_message)
     monkeypatch.setattr(transcript, "turn_recommendations", lambda turn_id: items)

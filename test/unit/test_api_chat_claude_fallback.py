@@ -177,7 +177,8 @@ def test_a_key_failure_or_a_rate_limit_before_any_tool_falls_back_to_gemini_and_
     events = [event for event, _data in frames]
     assert events.count("notice") == 1 and NOTICE_FRAME in body
     assert events.index("notice") < events.index("text")  # before the reply begins
-    assert frames[-2:] == [("text", {"text": REPLY}), ("done", {})]
+    # Slice 4 adds `answered_by` after the reply on such a turn (test_api_chat_answered_by.py).
+    assert [f for f in frames if f[0] != "answered_by"][-2:] == [("text", {"text": REPLY}), ("done", {})]
     assert [data for event, data in frames if event == "activity"].count({"kind": "agent", "detail": "Librarian"}) == 1
     assert [route.provider for route in opened.routes] == ["claude", "gemini"]
     assert opened.routes[1] == GEMINI_APP_ROUTE
@@ -232,7 +233,10 @@ def test_a_fallback_turn_with_the_new_cycle_on_asks_every_helper_of_find_books_o
 
     body = _post(_client(monkeypatch, READER), MESSAGE)
 
-    assert NOTICE_FRAME in body and frames_of(body)[-2:] == [("text", {"text": REPLY}), ("done", {})]
+    assert NOTICE_FRAME in body and [f for f in frames_of(body) if f[0] != "answered_by"][-2:] == [
+        ("text", {"text": REPLY}),
+        ("done", {}),
+    ]
     assert [route.provider for route in opened.routes] == ["claude", "gemini"]
     asked = sorted(request.helper for request in made.asked)
     assert asked == ["Analyst", "Critic", "Explorer", "Explorer", "Explorer"]
@@ -279,7 +283,7 @@ def test_a_route_that_cannot_start_falls_back_as_unavailable(
     body = _post(client, MESSAGE)
 
     assert NOTICE_FRAME in body and body.count("event: notice") == 1
-    assert frames_of(body)[-2:] == [("text", {"text": REPLY}), ("done", {})]
+    assert [f for f in frames_of(body) if f[0] != "answered_by"][-2:] == [("text", {"text": REPLY}), ("done", {})]
     assert [route.provider for route in opened.routes] == ["claude", "gemini"]
     assert wire.claude.sent == []  # nothing was sent to Claude
     assert [(role, content) for _c, role, content, _t in mesh.stored] == [("user", MESSAGE), ("assistant", REPLY)]

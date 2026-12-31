@@ -1792,6 +1792,10 @@ source and the API documentation of 2026-12-29:
   allow-listed turn; a second failure keeps that instance's listed turns on Gemini until it is replaced.
 - **Usage rows** of such a turn: `vendor="anthropic"`, `key_source="app"`; the daily chat limit counts the turn as
   any other; grounded budgets and the global governor do not count Claude rows or Claude's web searches.
+- **Who answered** (ADR-146, migration `e8f9a0b1c2d3`, parent `d7e8f9a0b1c2`): `messages.provider`, `model`,
+  `key_source`, `fallback_reason`, nullable, NULL on every plain Gemini turn; written only for a turn on Claude, a
+  fallback, or a listed account's turn with Claude not set up. Returned as `answered_by` only while the allow-list is in
+  use. Rollout: back up, migrate, merge, deploy.
 - **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
   empty until the frontend slice (S5) shows a fallback.
 

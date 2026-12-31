@@ -26,6 +26,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from agentic_librarian.chat import routing
 from agentic_librarian.chat.reply_text import without_links
 from agentic_librarian.chat.thread_note import build_note
 from agentic_librarian.core import turn_context
@@ -44,6 +45,37 @@ def set_db_manager(new_manager: DatabaseManager) -> None:
     """Override the module db_manager (for tests) — the mcp/server.py pattern."""
     global db_manager
     db_manager = new_manager
+
+
+@dataclass(frozen=True)
+class AnsweredBy:
+    """Who answered a stored reply, when it was not a plain Gemini turn (GH #190 slice 7, S4; ADR-146).
+
+    The one shape, stored in the message's four columns and given to the client as `answered_by`, in the stream and in
+    a conversation's messages. It holds no key, no account id and no reader text: a provider and model name, whose key
+    paid, and a reason word.
+
+    Attributes:
+        provider: `anthropic` or `gemini`.
+        model: The Librarian's model, as the turn asked for it.
+        key_source: `app`, or `reader` with a reader's own key (#192).
+        fallback_reason: The kind a turn fell back to Gemini for (`chat.backend.ERROR_KINDS`), or the reason an
+            allow-listed account was answered on Gemini (`chat.routing.Unavailable`); None for a turn on Claude.
+    """
+
+    provider: str
+    model: str
+    key_source: str
+    fallback_reason: str | None = None
+
+    def as_dict(self) -> dict[str, str | None]:
+        """The shape the client receives."""
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "key_source": self.key_source,
+            "fallback_reason": self.fallback_reason,
+        }
 
 
 @dataclass(frozen=True)
@@ -287,7 +319,13 @@ def _moves_owed(role: str, turn_id: UUID | None) -> dict[UUID, int | None]:
     return dict(turn_context.pending_moves() or {})
 
 
-def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None) -> None:
+def append_message(
+    conversation_id: UUID,
+    role: str,
+    content: str,
+    turn_id: UUID | None = None,
+    answered_by: AnsweredBy | None = None,
+) -> None:
     """Store one message of the current user's conversation.
 
     Storing the running turn's reply (`role` "assistant" under that turn's id) also moves
@@ -301,6 +339,8 @@ def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID
         role: "user" or "assistant".
         content: The message text.
         turn_id: The turn that produced an assistant message (GH #163).
+        answered_by: Who answered the reply, only when it was not a plain Gemini turn (GH #190). None leaves the four
+            columns out of the INSERT, so a plain turn's row is written as before and on a schema without them.
 
     Raises:
         PermissionError: The conversation is not the current user's. Nothing is written.
@@ -315,7 +355,8 @@ def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID
         )
         if conv is None:
             raise PermissionError(f"conversation {conversation_id} not found for this user")
-        session.add(Message(conversation_id=conversation_id, role=role, content=content, turn_id=turn_id))
+        who = {} if answered_by is None else _columns(answered_by)
+        session.add(Message(conversation_id=conversation_id, role=role, content=content, turn_id=turn_id, **who))
         session.flush()
         moves = _moves_owed(role, turn_id)
         if moves:
@@ -357,16 +398,60 @@ def turn_recommendations(turn_id: UUID) -> list[BookRow]:
         return _book_rows(session, user_id, [turn_id]).get(turn_id, [])
 
 
+def _columns(answered_by: AnsweredBy) -> dict[str, str | None]:
+    return {
+        "provider": answered_by.provider,
+        "model": answered_by.model,
+        "key_source": answered_by.key_source,
+        "fallback_reason": answered_by.fallback_reason,
+    }
+
+
+def _answered_by(conversation_id: UUID, turn_ids: list[UUID]) -> dict[UUID, AnsweredBy]:
+    """Who answered each of these turns' replies, for the replies that say (a plain Gemini turn's does not).
+
+    Column-explicit, in a session of its own, and quiet when the columns are missing: the one read of them, so that the
+    conversation endpoints work on a schema before migration e8f9a0b1c2d3 (rule 11) and a failure costs only the
+    labels."""
+    try:
+        with db_manager.get_session() as session:
+            rows = session.execute(
+                select(Message.turn_id, Message.provider, Message.model, Message.key_source, Message.fallback_reason)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    Conversation.user_id == get_required_user_id(),  # scoping: my threads only
+                    Message.conversation_id == conversation_id,
+                    Message.role == "assistant",
+                    Message.turn_id.in_(turn_ids),
+                    Message.provider.is_not(None),
+                )
+            ).all()
+            return {
+                row.turn_id: AnsweredBy(row.provider, row.model or "", row.key_source or "", row.fallback_reason)
+                for row in rows
+            }
+    except Exception as error:  # noqa: BLE001 - the labels matter less than the conversation
+        logger.warning("could not read who answered the replies (%s); they are shown without", type(error).__name__)
+        return {}
+
+
 def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
     """`ctx.history` as the client receives it: each assistant message that presented
     books gains `recommendations` (live state, so a reload shows what the reader has done
-    since). The key is absent when there are none."""
+    since). The key is absent when there are none. An assistant message whose turn was not a plain Gemini turn gains
+    `answered_by` (GH #190, `AnsweredBy.as_dict`), read only while the allow-list is in use (`routing.claude_in_use`);
+    absent otherwise, so a plain turn's message, and the statements a load makes, are as they always were."""
     user_id = get_required_user_id()
     turn_ids = [t for t in ctx.message_turn_ids if t is not None]
     by_turn: dict = {}
+    who: dict[UUID, AnsweredBy] = {}
     if turn_ids:
         with db_manager.get_session() as session:
             by_turn = _book_rows(session, user_id, turn_ids)
+        # Only while an account can be on Claude: with the allow-list empty a conversation loads with the statements it
+        # always did, and a reply stored with who answered shows it again once the list is in use (ADR-146).
+        if routing.claude_in_use():
+            who = _answered_by(ctx.conversation_id, turn_ids)
     messages = []
     for index, message in enumerate(ctx.history):
         out = dict(message)
@@ -375,6 +460,8 @@ def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
             out["content"] = without_links(message["content"])  # stored before replies were cleaned
             if turn_id in by_turn:
                 out["recommendations"] = by_turn[turn_id]
+            if turn_id in who:
+                out["answered_by"] = who[turn_id].as_dict()
         messages.append(out)
     return messages
 
