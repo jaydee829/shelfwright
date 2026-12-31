@@ -105,6 +105,10 @@ async def sse_turn(
             yield _sse("error", failed)
             return
         yield _sse("text", {"text": result.reply})
+        if result.answered_by is not None:
+            # GH #190 slice 7 (S4): who answered, in the one shape a stored reply gives (transcript.AnsweredBy); only
+            # for a turn that was not a plain Gemini turn, so every other stream is as it was.
+            yield _sse("answered_by", result.answered_by.as_dict())
         if result.items:
             yield _sse("recommendations", {"items": result.items})
         yield _sse("done", {})

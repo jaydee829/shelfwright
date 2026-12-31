@@ -11532,3 +11532,68 @@ fake) keeps today's frame, so the rule is the route's and not an accident of wha
 - A frame's locals hold the message being sent (`asend`'s argument), on Gemini too; no reporter in production renders
   them.
 - Until slice 5 the reader is not shown the notice: the list stays empty until then.
+
+### ADR-146: A stored reply says who answered it, in four nullable columns, only when it was not a plain Gemini turn; one shape, `answered_by`, stored, streamed and returned (GH #190 slice 7, S4, 2026-12-31)
+
+Numbering: ADR-143 is held by `fix/409-refusal-also-wished`; ADR-144 and ADR-145 by slices 1 and 2 (PRs #448, #455), on
+which this branch is stacked.
+
+**Context:**
+- Slice 4 of `docs/superpowers/plans/2026-12-31-claude-web-chat.md`; appendix J of the design lists the message columns
+  (`provider`, `model`, `key_source`, `fallback_reason`). The label under a reply (slice 5) needs to survive a reload.
+
+**Decision:**
+- **Migration `e8f9a0b1c2d3`** (parent `d7e8f9a0b1c2`): four nullable `VARCHAR` columns on `messages`, no default, no
+  index, no backfill, no constraint; `lock_timeout` 5 s. On Postgres 16 (production, key_facts) ADD COLUMN of a nullable
+  column without a default is a catalog change: no rewrite, no scan. While it waits for its lock (at most 5 s), chat
+  statements on `messages` queue behind it; a lock timeout rolls all four ADD COLUMNs back together, and the upgrade
+  can simply be run again. Rollout: back up, migrate, read back, health of the previous image, merge, deploy
+  (`docs/runbooks/messages-answered-by-migration.md`, with a pre-check script that refuses on any other state).
+- **The model** maps them as `Usage`'s counts (d7e8f9a0b1c2): `deferred`, `server_default=FetchedValue()`, the mapper's
+  `eager_defaults` off. An entity load names none of them; an INSERT that does not set them names none of them.
+- **Written only for a turn that was not a plain Gemini turn** (`chat.turn.answered_by`), on the assistant message:
+  a turn on the web's Claude route (`anthropic`, the route's Librarian model, the route's key source, no reason); an
+  eval turn on the Claude route (`anthropic`, the Librarian model the eval's backend chose by the same rule,
+  `core.claude_models.resolve` over the environment: never an empty name; `routing.librarian_model_of`); a
+  fallback (the fallback route's provider, Gemini's Librarian model from `services.model_for`, its key source, the
+  kind); an allow-listed account answered on Gemini because Claude was not set up (`gemini`, Gemini's Librarian model,
+  `app`, the routing reason `no_key`, `settings` or `warm_failed`). A plain Gemini turn calls `append_message` exactly
+  as before (no new argument), so its row and INSERT are today's. A turn that stops stores no reply, so no values.
+- **The one shape, `answered_by`** (`transcript.AnsweredBy.as_dict`):
+  `{"provider": "anthropic" | "gemini", "model": "<the Librarian's model id>", "key_source": "app" | "reader",
+  "fallback_reason": null | "<kind or routing reason>"}`. It is the stored columns, the `answered_by` SSE event (sent
+  after `text`, only for such a turn), and the key on an assistant message a conversation returns (only when stored).
+  The preset is not stored: the Librarian's model names it for slice 5's label (Haiku 5.5 for Economy, Sonnet 5.5 for
+  Balanced, Opus 5.5 for Best). It holds no key, no account id and no reader text.
+- **Absent, not null**, on a plain turn's message and stream: the web client's `ChatMessage` type
+  (`frontend/src/api/client.ts`) and its SSE handler ignore keys and event types they do not know, but an absent key
+  leaves every other reader's responses byte for byte today's, which a null would not.
+- **The read** (`transcript._answered_by`) is column-explicit, scoped to the reader, in a session of its own, quiet on any
+  failure (the warning names the error's class), and runs only while `routing.claude_in_use()`: with the allow-list
+  empty a conversation loads with exactly the statements it always did (`test_chat_rows_series.py` counts them).
+
+**If the code ever meets the schema before the migration** (the start-up guard skipped: an unreachable database at a
+cold start, or `MIGRATION_GUARD=off`) while the list is in use: the labelled INSERT runs in a savepoint and, when it
+fails with SQLSTATE 42703 (UndefinedColumn, read from `pgcode`, nothing else), the reply is stored by exactly the plain
+INSERT a Gemini turn makes, with one warning naming no reader text and no id; any other error is raised as before. The
+paid reply is not lost and the daily count stays one per turn; labels written in that window are simply absent.
+
+**Rule 11 invariant (stated in the migration and the model):** code on the schema before `e8f9a0b1c2d3` never names the
+four columns unless it is storing who answered, which only a non-plain turn does, and that turn runs only on the new
+image, which the startup guard holds back until the migration has run. Pinned on a real database (CI only):
+`test/integration/test_messages_answered_by_db.py` drops the columns and runs a plain turn's writes, the transcript's
+active conversation and history, the messages a conversation returns, the thread note and its items, the server's
+history select and the daily-limit count; and after the migration, the previous image's INSERT, a plain reply's NULLs
+and a Claude and a fallback reply read back. The eval: its run database is migrated to head before a turn; `preflight`
+and the hold-out copy read no `messages` (`evals/holdout.py` skips the table); the eval's turns write through
+`append_message` like the web's.
+
+**Rejected:** a null `answered_by` on every message (changes every reader's responses); reading the columns in the
+history query (names them before the migration); storing the preset name (the model says it, and a second word could
+disagree); a read of who answered on every load with the list empty (one more statement for every reader).
+
+**Residuals:**
+- Once the allow-list is emptied again, stored labels are not shown (the read is gated); they come back with the list.
+- `model` for a Gemini answer is the Librarian's configured model (`services.model_for`), not the response's own
+  model version; for Claude it is the route's.
+- The `db_integration` test has never run on the build host; CI is its first run.

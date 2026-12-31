@@ -1617,3 +1617,9 @@ This file tracks work history and ticket references.
   the web route as `call_ceiling`; `refused`; the error event's `kind` off Gemini; the conformance suite on Claude with
   items 11 and 12 (ADR-145).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
+### 2026-12-31 - GH #190 slice 7, S4: who answered a stored reply (migration e8f9a0b1c2d3)
+- **Status**: In review (branch `feat/190-web-answered-by`, stacked on `feat/190-web-fallback`). The migration waits for
+  the owner's word and runs before the merge.
+- **Description**: four nullable `messages` columns, written only for a non-plain turn; `answered_by` stored, streamed
+  and returned (ADR-146).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190

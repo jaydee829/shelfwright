@@ -15,7 +15,7 @@ from datetime import date
 from uuid import UUID, uuid4
 
 from agentic_librarian.agents import switches
-from agentic_librarian.chat import transcript
+from agentic_librarian.chat import routing, transcript
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, Opener, Route, TurnRequest
 from agentic_librarian.chat.brief import Brief
 from agentic_librarian.chat.reply_text import without_links
@@ -72,6 +72,8 @@ class TurnResult:
     brief: Brief | None = None
     # GH #190 slice 7: the kind of the failure the reply fell back for, when it was answered on the plan's fallback.
     fallback_reason: str | None = None
+    # GH #190 slice 7 (S4): who answered, when it was not a plain Gemini turn; stored with the reply and streamed.
+    answered_by: transcript.AnsweredBy | None = None
 
 
 def _thread_note(conversation_id: UUID, today: date) -> tuple[str, tuple[dict, ...]]:
@@ -159,6 +161,35 @@ class _OnceLibrarian:
                 return
             self._agents.add(detail)
         self._on_event(kind, detail)
+
+
+def answered_by(plan: TurnPlan, fallback_reason: str | None) -> transcript.AnsweredBy | None:
+    """Who answered the turn, when it was not a plain Gemini turn (GH #190 slice 7, S4; ADR-146); None when it was.
+
+    Args:
+        plan: The turn's plan.
+        fallback_reason: The kind the turn fell back to its fallback route for, or None.
+
+    Returns:
+        On a fallback: the fallback route's vendor and Librarian model, and the kind. On a non-Gemini route: its vendor,
+        its Librarian's model (`routing.librarian_model_of`) and whose key paid. For an allow-listed account answered on
+        Gemini because its route was not set up: Gemini, and the reason. Otherwise None.
+    """
+    if fallback_reason is not None and plan.fallback is not None:
+        route = plan.fallback
+        return transcript.AnsweredBy(
+            routing.vendor_of(route.provider), routing.librarian_model_of(route), route.key_source, fallback_reason
+        )
+    if plan.route != GEMINI_APP_ROUTE:
+        route = plan.route
+        return transcript.AnsweredBy(
+            routing.vendor_of(route.provider), routing.librarian_model_of(route), route.key_source
+        )
+    if plan.unavailable is not None:
+        return transcript.AnsweredBy(
+            "gemini", routing.librarian_model_of(GEMINI_APP_ROUTE), plan.route.key_source, plan.unavailable
+        )
+    return None
 
 
 def _search_state(plan: TurnPlan, on_event: Callable[[str, str], None] | None) -> TurnState | None:
@@ -265,8 +296,16 @@ async def run_turn(
             # INF-030: persist off the event loop (sync INSERT). to_thread copies the
             # context, so append_message's get_required_user_id still resolves this user.
             await asyncio.to_thread(transcript.append_message, plan.ctx.conversation_id, "user", message)
+            who = answered_by(plan, fallback_reason)
+            # Passed only for a turn that says who answered, so a plain turn's call is what it was.
+            stored_who = {} if who is None else {"answered_by": who}
             await asyncio.to_thread(
-                transcript.append_message, plan.ctx.conversation_id, "assistant", reply, turn_id=plan.turn_id
+                transcript.append_message,
+                plan.ctx.conversation_id,
+                "assistant",
+                reply,
+                turn_id=plan.turn_id,
+                **stored_who,
             )
             items: list[dict] = []
             try:
@@ -280,6 +319,7 @@ async def run_turn(
             turn_id=plan.turn_id,
             brief=brief,
             fallback_reason=fallback_reason,
+            answered_by=who,
         )
     finally:
         if conv is not None:

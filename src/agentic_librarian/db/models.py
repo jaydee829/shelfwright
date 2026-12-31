@@ -420,8 +420,20 @@ class Message(Base):
     # GH #163: ties an assistant message to the pitches made in the same turn. Unused until
     # the Save-from-chat PR; shipped with the to_read revision so prod is migrated once.
     turn_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # GH #190 slice 7 (S4, migration e8f9a0b1c2d3): who answered a reply, only when it was not a plain Gemini turn
+    # (a turn on the web's Claude route, a fallback, a listed account's turn with Claude not set up); NULL in all four
+    # otherwise. As `Usage`'s counts (rule 11): deferred, so an entity load names none of them; FetchedValue (no DDL
+    # default), so an INSERT that does not set them leaves them out; the mapper's eager_defaults off, so no RETURNING
+    # fetches them back. So code on the schema before the migration never names them unless it sets them.
+    provider: Mapped[str | None] = mapped_column(String, nullable=True, deferred=True, server_default=FetchedValue())
+    model: Mapped[str | None] = mapped_column(String, nullable=True, deferred=True, server_default=FetchedValue())
+    key_source: Mapped[str | None] = mapped_column(String, nullable=True, deferred=True, server_default=FetchedValue())
+    fallback_reason: Mapped[str | None] = mapped_column(
+        String, nullable=True, deferred=True, server_default=FetchedValue()
+    )
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
+    __mapper_args__ = {"eager_defaults": False}
 
 
 class User(Base):
