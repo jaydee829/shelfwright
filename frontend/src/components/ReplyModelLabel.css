@@ -1,0 +1,2 @@
+/* ---- label under a chat reply (lifted from the PR #275 mock-up) ---- */
+.reply-label { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); }
