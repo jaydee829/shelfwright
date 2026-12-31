@@ -472,8 +472,22 @@ def test_a_read_logged_in_a_new_format_creates_the_edition_and_queues_one_fill(
 # --- a finished read whose format the reader did not name (GH #429) ---------------------------------
 
 
+@pytest.fixture
+def read_calls(monkeypatch) -> list[dict]:
+    """Every `add_read_event` call's keyword flags, the real function still doing the work."""
+    calls: list[dict] = []
+    real = two_phase.add_read_event
+
+    def _spy(work_id, **kwargs):
+        calls.append({key: kwargs.get(key) for key in ("fmt", "no_format", "fill_format")})
+        return real(work_id, **kwargs)
+
+    monkeypatch.setattr(two_phase, "add_read_event", _spy)
+    return calls
+
+
 def test_a_read_with_no_format_named_is_logged_on_a_format_less_edition_and_takes_the_format_named_later(
-    manager, queued, no_scouts
+    manager, queued, no_scouts, read_calls
 ):
     work_id = _book(manager)
     ebook = _editions(manager, work_id)["ebook"]
@@ -503,10 +517,16 @@ def test_a_read_with_no_format_named_is_logged_on_a_format_less_edition_and_take
     assert _details(editions["audiobook"]) == EMPTY
     assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
     assert queued == [(str(work_id), "audiobook", str(ME))]
+    # The format-less read is asked for explicitly; GH #81's guard holds for a bare None.
+    assert read_calls == [
+        {"fmt": None, "no_format": True, "fill_format": True},
+        {"fmt": None, "no_format": True, "fill_format": True},
+        {"fmt": "audiobook", "no_format": False, "fill_format": True},
+    ]
 
 
 def test_a_book_started_on_the_list_and_finished_in_chat_is_logged_in_the_entrys_format(
-    client, manager, queued, no_scouts
+    client, manager, queued, no_scouts, read_calls
 ):
     """The commonest flow (ADR-142): started as an audiobook on the To Read page, "finished it" in chat with the
     model passing a format the reader did not name. The entry's format is logged; the start already made the
@@ -526,13 +546,18 @@ def test_a_book_started_on_the_list_and_finished_in_chat_is_logged_in_the_entrys
     assert [(entry["state"], entry["format"]) for entry in _entries(manager)] == [("finished", "audiobook")]
     assert started == [(str(work_id), "audiobook", str(ME))]
     assert queued == started
+    assert read_calls == [{"fmt": "audiobook", "no_format": False, "fill_format": True}]
 
 
 def _lock_waiters(manager) -> int:
-    """How many backends are waiting, right now, for an advisory lock they have not been granted."""
+    """How many backends are waiting, right now, for a read lock (`add_read_event`'s class) not yet granted. In the
+    two-key form the first key, the class, is `pg_locks.classid`."""
     with manager.get_session() as s:
         return s.execute(
-            sa_text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+            sa_text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid::bigint = :namespace"
+            ),
+            {"namespace": two_phase.READ_LOCK_NAMESPACE},
         ).scalar_one()
 
 
@@ -560,7 +585,9 @@ def test_a_read_waits_for_another_read_of_the_book_and_then_sees_it(manager, no_
     def _log() -> None:
         try:
             with as_user(ME):  # a thread starts with no user in context
-                results.append(two_phase.add_read_event(work_id, completed=done, rating=None, notes=None, fmt=None))
+                results.append(
+                    two_phase.add_read_event(work_id, completed=done, rating=None, notes=None, fmt=None, no_format=True)
+                )
         except BaseException as e:  # noqa: BLE001 - reported by the main thread
             errors.append(e)
         finally:

@@ -1196,10 +1196,9 @@ SET_ASIDE_FORMAT_REPLY = (
 # GH #429 (owner, 30 Dec 2026): a finished read whose format the reader did not name is logged at once with none.
 # A question per book would make logging past reads a chore, and a read left unlogged until it is answered is lost.
 NO_FORMAT_NOTE = (
-    " It is logged without a format: the tool writes one only when it is passed and the reader named it, or when it"
-    " is on their To Read entry. Do not ask the reader for it. If they say which format it was (ebook, audiobook,"
-    " paperback, hardcover), call again with that format and the same date to add it, or they can add it on their"
-    " History page."
+    " The tool did not write a format for this read: it is logged without one. Do not ask the reader for it. If they"
+    " say which format it was (ebook, audiobook, paperback, hardcover), call again with that format and the same date"
+    " to add it, or they can add it on their History page."
 )
 FORMAT_ADDED_REPLY = "'{title}' was logged as completed {date} without a format; it is now logged as {fmt}."
 
@@ -1209,10 +1208,10 @@ def _not_saved(*, rating: int | None, notes: str | None) -> str:
     what = " and ".join(name for name, value in (("rating", rating), ("notes", notes)) if value is not None)
     if not what:
         return ""
-    verb = "was" if what == "rating" else "were"
+    verb, pronoun = ("was", "it") if what == "rating" else ("were", "them")
     return (
         f" The {what} sent with this call {verb} NOT saved: only the existing read's format was changed; the reader"
-        " can set it on their History page."
+        f" can set {pronoun} on their History page."
     )
 
 
@@ -1460,7 +1459,13 @@ def update_reading_status(
                 edition_fill.request(work_id, created_fmt, user_id=user_id)
             return reply
         logged = two_phase.add_read_event(
-            work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt, fill_format=in_turn
+            work_id,
+            completed=completed,
+            rating=None,
+            notes=notes,
+            fmt=edition_fmt,
+            no_format=edition_fmt is None,
+            fill_format=in_turn,
         )
         if logged.get("format_added"):
             added = FORMAT_ADDED_REPLY.format(title=stored_title, date=completed.isoformat(), fmt=edition_fmt)
@@ -1553,7 +1558,13 @@ def add_book_to_history(
 
     try:
         logged = two_phase.add_read_event(
-            work_id, completed=completed, rating=rating, notes=notes, fmt=fmt, fill_format=in_turn
+            work_id,
+            completed=completed,
+            rating=rating,
+            notes=notes,
+            fmt=fmt,
+            no_format=fmt is None,
+            fill_format=in_turn,
         )
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"

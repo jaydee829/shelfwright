@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -62,6 +62,8 @@ def _logged(start: _Start, *reads: tuple[str | None, date, bool]) -> None:
     assert [(r["work_id"], r["fmt"], r["completed"], r.get("fill_format", False)) for r in start.history] == [
         (WORK_ID, fmt, done, fill) for fmt, done, fill in reads
     ]
+    # A read with no format is asked for explicitly (`no_format`), never by a bare None.
+    assert [r.get("no_format", False) for r in start.history] == [fmt is None for fmt, _done, _fill in reads]
     start.to_read.save.assert_not_called()
     start.to_read.start.assert_not_called()
     assert start.lookups == []
@@ -102,9 +104,9 @@ def test_a_finished_read_whose_message_names_no_format_is_logged_at_once_with_no
 
 def test_the_note_says_the_read_is_logged_without_a_format_and_how_to_add_one():
     note = server.NO_FORMAT_NOTE
-    assert "logged without a format" in note
-    # True whether or not the reader named one: the tool only knows that none was passed to it.
-    assert "only when it is passed and the reader named it" in note and "did not name" not in note
+    # True however the format came to be left out: it says what the tool did, not why.
+    assert note.startswith(" The tool did not write a format for this read: it is logged without one.")
+    assert "did not name" not in note and "only when" not in note
     assert "Do not ask" in note
     assert "History page" in note
     assert "same date" in note
@@ -256,7 +258,7 @@ def test_notes_sent_with_a_format_added_later_through_update_reading_status_are_
 
     assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="audiobook") + (
         " The notes sent with this call were NOT saved: only the existing read's format was changed; the reader can set"
-        " it on their History page."
+        " them on their History page."
     )
 
 
@@ -333,6 +335,7 @@ class _Add:
 
     @property
     def history(self) -> list[tuple]:
+        assert [r["no_format"] for r in self.start.history] == [r["fmt"] is None for r in self.start.history]
         return [(r["work_id"], r["fmt"], r["completed"], r["fill_format"]) for r in self.start.history]
 
 
@@ -426,7 +429,8 @@ def test_a_rating_or_notes_sent_with_a_format_added_later_are_said_not_saved(mon
 
     added = server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="paperback")
     assert reply.startswith(added)
-    assert unsaved in reply and reply.endswith("the reader can set it on their History page.")
+    pronoun = "it" if set(kwargs) == {"rating"} else "them"
+    assert unsaved in reply and reply.endswith(f"the reader can set {pronoun} on their History page.")
     assert add.history == [(WORK_ID, "paperback", DONE, True)]
 
 
@@ -492,19 +496,39 @@ class _Reads:
         self.lookups: list[dict] = []
         self.queued: list[tuple] = []
         self.edition = SimpleNamespace(id="new-edition", format=None)
+        self.order: list[str] = []  # every step that touches the database, in order
+
+        def _touch(step):
+            def _record(*args, **kwargs):
+                self.order.append(step)
+                return DEFAULT
+
+            return _record
 
         def configure(session):
             session.get_bind.return_value.dialect.name = dialect
             session.query.return_value.join.return_value.filter.return_value.all.return_value = list(prior_reads)
             session.execute.return_value.scalar.return_value = TITLE
+            session.query.side_effect = _touch("query")
+            session.execute.side_effect = _touch("execute")
+            session.add.side_effect = _touch("add")
+            session.flush.side_effect = _touch("flush")
 
         def _mark_finished(session, **kwargs):
+            self.order.append("entry")
             self.finished.append(kwargs)
             return True
 
         def _resolve_pick(session, **kwargs):
+            self.order.append("pick")
             self.picks.append(kwargs)
             return True
+
+        real_lock = two_phase.advisory_xact_lock
+
+        def _lock(session, namespace, key):
+            self.order.append("lock")
+            return real_lock(session, namespace, key)
 
         def _get_or_create(session, model, **keys):
             assert model is Edition
@@ -516,6 +540,7 @@ class _Reads:
         monkeypatch.setattr(two_phase.toread, "mark_finished", _mark_finished)
         monkeypatch.setattr(two_phase, "_resolve_active_pick", _resolve_pick)
         monkeypatch.setattr(two_phase, "get_or_create", _get_or_create)
+        monkeypatch.setattr(two_phase, "advisory_xact_lock", _lock)
         monkeypatch.setattr(
             edition_fill, "request", lambda work_id, fmt, user_id=None: self.queued.append((work_id, fmt))
         )
@@ -544,7 +569,7 @@ def _prior(fmt: str | None, on: date = DONE) -> SimpleNamespace:
 def test_a_read_with_no_format_is_logged_on_the_works_format_less_edition_and_nothing_is_queued(monkeypatch):
     reads = _Reads(monkeypatch)
 
-    event = reads.log(None)
+    event = reads.log(None, no_format=True)
 
     assert event == {
         "read_number": 1,
@@ -573,7 +598,7 @@ def test_a_read_with_no_format_is_logged_on_the_works_format_less_edition_and_no
 def test_a_read_already_logged_on_that_date_is_reported_with_and_without_a_format(monkeypatch, fmt, prior):
     reads = _Reads(monkeypatch, prior_reads=[_prior(prior)])
 
-    event = reads.log(fmt)
+    event = reads.log(fmt, no_format=fmt is None)
 
     assert event == {
         "read_number": 1,
@@ -637,7 +662,7 @@ def test_a_format_less_read_given_no_format_again_is_already_logged(monkeypatch)
     old = _prior(None)
     reads = _Reads(monkeypatch, prior_reads=[old])
 
-    event = reads.log(None, fill_format=True)
+    event = reads.log(None, no_format=True, fill_format=True)
 
     assert (event["already_logged"], "format_added" in event) == (True, False)
     assert old.edition.format is None
@@ -650,13 +675,51 @@ def test_reads_of_one_book_by_one_reader_are_serialised_on_postgres(monkeypatch)
     entry's row lock."""
     reads = _Reads(monkeypatch, dialect="postgresql")
 
-    reads.log(None)
+    reads.log(None, no_format=True)
 
     first = reads.session.execute.call_args_list[0]
     sql = str(first.args[0].compile(dialect=postgresql.dialect()))
     assert sql == "SELECT pg_advisory_xact_lock(%(namespace)s, hashtext(%(key)s))"
     assert first.args[1] == {"namespace": two_phase.READ_LOCK_NAMESPACE, "key": f"{ME}:{WORK_ID}"}
-    assert reads.finished  # the entry was resolved after the lock was taken
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "sqlite"])
+def test_the_read_lock_is_the_first_thing_that_touches_the_database(monkeypatch, dialect):
+    """The order is what keeps two parallel reads of one book from deadlocking: `mark_finished` locks the To Read row
+    and the pick's update locks the suggestion row. Were the read lock taken after them, read A could hold the
+    entry's row while waiting for the read lock that read B holds, and B, holding the read lock, wait for the entry's
+    row: a deadlock. Taken first, the second read waits before it holds anything."""
+    reads = _Reads(monkeypatch, dialect=dialect)
+
+    reads.log(None, no_format=True)
+
+    assert reads.order[0] == "lock"
+    assert reads.order.index("entry") < reads.order.index("pick") < reads.order.index("query")
+    if dialect == "postgresql":
+        assert reads.order[:2] == ["lock", "execute"]  # the lock statement itself, before anything else
+
+
+def test_a_bare_none_is_still_refused_before_any_session(monkeypatch):
+    """GH #81's guard stands for every caller (POST /books, the To Read finish, the import, the CLI) but the chat
+    tools' explicit request (`no_format=True`)."""
+    from agentic_librarian.core.formats import UnknownFormatError
+
+    reads = _Reads(monkeypatch)
+
+    with pytest.raises(UnknownFormatError):
+        reads.log(None)
+
+    assert (reads.timeline.sessions, reads.order, reads.finished, reads.picks) == ([], [], [], [])
+
+
+@pytest.mark.parametrize("fmt", ["audiobook", "ebook", "vinyl"])
+def test_no_format_with_a_format_is_refused_before_any_session(monkeypatch, fmt):
+    reads = _Reads(monkeypatch)
+
+    with pytest.raises(ValueError, match="no_format=True with a format"):
+        reads.log(fmt, no_format=True)
+
+    assert (reads.timeline.sessions, reads.order, reads.queued) == ([], [], [])
 
 
 def test_the_read_lock_class_is_its_own():
@@ -676,7 +739,7 @@ def test_the_read_lock_class_is_its_own():
 def test_no_lock_is_taken_off_postgres(monkeypatch):
     reads = _Reads(monkeypatch)
 
-    reads.log(None)
+    reads.log(None, no_format=True)
 
     assert all("advisory" not in str(c.args[0]) for c in reads.session.execute.call_args_list)
 

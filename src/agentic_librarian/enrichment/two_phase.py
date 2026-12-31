@@ -849,6 +849,7 @@ def add_read_event(
     rating: int | None,
     notes: str | None,
     fmt: str | None,
+    no_format: bool = False,
     fill_format: bool = False,
 ) -> dict:
     """Log a read-event for the current user against work_id (the existing
@@ -873,8 +874,10 @@ def add_read_event(
     (best-effort, `edition_fill.request`). Nothing is queued when the edition already
     existed or the read was already logged.
 
-    GH #429: `fmt` None is a read whose format the reader did not name (only the Librarian's
-    tools inside a chat turn pass it). It is logged on the work's format-less edition, which
+    GH #429: `no_format=True` (with `fmt` None) is a read stored without a format, asked for
+    explicitly; only the Librarian's two tools pass it, inside a chat turn, when no format may be
+    written (ADR-142). Every other caller keeps GH #81's guard: `fmt` None is refused. It is
+    logged on the work's format-less edition, which
     `uq_editions_work_format` (NULLS NOT DISTINCT) keeps to one per work; nothing is queued
     for it, since there is no format to look up. With `fill_format`, a call in a format for
     a date whose read sits on that format-less edition moves that read to the format's edition
@@ -889,10 +892,16 @@ def add_read_event(
         there only when `fill_format` moved a format-less read; `already_logged` is then True.
 
     Raises:
-        UnknownFormatError: `fmt` is neither None nor one of the four formats or a known spelling of one.
-            Raised before any session is opened: no entry or pick is resolved, nothing is
-            written."""
-    fmt = require_format(fmt) if fmt is not None else None
+        UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one
+            (None included), unless `no_format` is set.
+        ValueError: `no_format` is set and a format was passed too.
+        Both are raised before any session is opened: no entry or pick is resolved, nothing
+        is written."""
+    if no_format:
+        if fmt is not None:
+            raise ValueError(f"no_format=True with a format ({fmt!r}): a read has a format or it has none")
+    else:
+        fmt = require_format(fmt)
     user_id = get_required_user_id()
     edition_created = False
     with db_manager.get_session() as session:

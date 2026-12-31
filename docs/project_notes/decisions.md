@@ -11183,6 +11183,10 @@ turn-id column (for #192's daily cap).
   chat start from before PR #430 could hold a model's guess.
 - A read with no format is a `reading_history` row on the work's format-less edition (`editions.format` NULL; the
   schema already allowed it). No edition fill is queued for it.
+- It is asked for explicitly: `add_read_event(..., fmt=None, no_format=True)`, which only the two chat tools pass.
+  GH #81's guard stands for every other caller (POST /books, the To Read finish, the CSV import, the CLI): a bare
+  `fmt=None` is refused with `UnknownFormatError`, as before. `no_format=True` with a format is refused too
+  (`ValueError`), before any session.
 - The format can be added later on the History page, or by the same tool called again with the format for the same
   date (`add_read_event(fill_format=True)`), which moves the format-less read to that format's edition.
 - Starting a book keeps its one question (PR #430).

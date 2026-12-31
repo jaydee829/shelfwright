@@ -66,7 +66,10 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the PR's first version asked once and logged nothing until answered). The work's single stored edition (for most
   chat-added books the ebook it was catalogued as: the review's one fault in the first version) is never used. A read
   with no format sits on the work's format-less edition (`editions.format` NULL, one per work under
-  `uq_editions_work_format` NULLS NOT DISTINCT; no migration) and queues no edition fill. The reply says it is logged
+  `uq_editions_work_format` NULLS NOT DISTINCT; no migration) and queues no edition fill. It is asked for explicitly
+  (`add_read_event(no_format=True)`, the chat tools only); a bare `fmt=None` from any other caller is still refused
+  (GH #81). The first version took a bare None, and CI's `test_add_read_event_with_an_unrecognised_format_writes_nothing[None]`
+  caught it. The reply says it is logged
   without a format and how to add one: the History page's format edit (already handles a NULL row), or the same tool
   again with the format and the same date, which moves that read to the format's edition (`add_read_event`
   `fill_format`, chat tools in a turn only, only when that date's read has no format). `add_read_event` takes a

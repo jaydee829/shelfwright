@@ -192,8 +192,7 @@ class _UntouchableManager:
         raise AssertionError("a session was opened for a format the catalog does not store")
 
 
-# None is a read with no format, logged (GH #429): test_finished_read_format.py.
-@pytest.mark.parametrize("fmt", ["Unknown", "graphic novel", "", 7])
+@pytest.mark.parametrize("fmt", ["Unknown", "graphic novel", "", None, 7])
 def test_add_read_event_refuses_an_unrecognised_format_before_any_session(monkeypatch, fmt):
     from uuid import uuid4
 
