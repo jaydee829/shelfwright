@@ -11193,3 +11193,52 @@ up to $0.09 a search for books in searches alone).
   with it off the ideas Analyst and the Critic run without thinking, and the web requests and the Explorer think: the
   claude-api reference warns that with thinking off a model may skip a needed tool call under a JSON output format.
   Whether the shares (7-8 s) fit is unmeasured; zero searches on a web request is the smoke run's signal of a miss.
+
+### ADR-142: A finished read logged in chat with no format the reader named is stored at once with none (GH #429, 2026-12-30)
+
+**Context:**
+- PR #430 stopped the Librarian inventing a format when a reader starts a book. Its two neighbours, status `read` of
+  `update_reading_status` and `add_book_to_history`, still logged any format the model passed, and
+  `add_book_to_history` defaulted to "ebook". The first version of PR #439 asked once per book and logged nothing
+  until the reader answered.
+- The owner decided on 30 Dec (comment on PR #439): store the read at once with no format.
+
+**Decision:**
+- Inside a chat turn the format written for a finished read is the format the model passed, when the reader's latest
+  message mentions any format at all, for any book (`format_match.mentions_format`), or when the tool already asked
+  about this book in an earlier turn of the conversation (`format_asks.asked_before`); both through
+  `server._reader_format`, PR #430's test, reused unchanged. Otherwise it is the format on the reader's active To
+  Read entry for the book, else none. The code never takes a format out of the message, and does not try to tell
+  which book a format word belongs to. The work's single stored edition is never used inside a turn: for most books
+  the chat added it is the ebook it catalogued them as. Outside a turn (CLI, scripts) nothing changes.
+- Residual, several books in one message: "I finished Dune on audiobook and Hyperion last month." Dune is logged as
+  an audiobook, correctly. For Hyperion the message also mentions a format, so whatever the model passes for it is
+  written (the audiobook copied from Dune, or a guess); only if the model passes nothing and the entry has no format
+  is Hyperion stored with none.
+- Residual, after a start's question: once the tool asked the format of a book at its start earlier in the
+  conversation, a later "I finished it" writes the model's format, whatever the reader wrote.
+- The entry's format is trusted as the reader's: it is set at Start reading, by the reader on the To Read page or
+  in chat, where since PR #430 a format the reader did not name is set aside and asked about once. It covers the
+  commonest flow (started on the To Read page, finished in chat). Residual: no column records who chose it, and a
+  chat start from before PR #430 could hold a model's guess.
+- A read with no format is a `reading_history` row on the work's format-less edition (`editions.format` NULL; the
+  schema already allowed it). No edition fill is queued for it.
+- It is asked for explicitly: `add_read_event(..., fmt=None, no_format=True)`, which only the two chat tools pass.
+  GH #81's guard stands for every other caller (POST /books, the To Read finish, the CSV import, the CLI): a bare
+  `fmt=None` is refused with `UnknownFormatError`, as before. `no_format=True` with a format is refused too
+  (`ValueError`), before any session.
+- The format can be added later on the History page, or by the same tool called again with the format for the same
+  date (`add_read_event(fill_format=True)`), which moves the format-less read to that format's edition.
+- Starting a book keeps its one question (PR #430).
+
+**Alternatives considered:**
+- *Today (main)*: log "ebook" nobody named -> a wrong format the reader never sees, an invented edition, sometimes a
+  paid look-up for it.
+- *A. Ask once, log nothing until answered* (PR #439's first version) -> one more turn per book ("I read A, B and C"
+  is three questions), and a read lost when the reader never answers or the model says "logged" anyway: not in
+  history, still under Reading, suggested again.
+
+**Consequences:**
+- Features keyed on a read's format (an audiobook's narrator, the edition look-up, the format breakdown on Analysis)
+  get nothing for that read until the reader names one; the read still counts everywhere else.
+- `add_read_event` serialises one reader's reads of one work with a transaction-scoped advisory lock (Postgres only).
