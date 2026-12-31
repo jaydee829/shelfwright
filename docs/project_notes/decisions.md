@@ -11343,6 +11343,106 @@ the reader took back. That changes the tool's declaration and the Librarian's in
 - No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"
   is still right for a questioned refusal; for a held one, going by a take-back is possible only in the next reply.
 
+### ADR-144: A web chat turn's route comes from an allow-list that is empty by default; an allow-listed account runs on Claude with models its route carries, and every fault is Gemini (GH #190 slice 7, S1, 2026-12-31)
+
+Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbours` and `fix/409-refusal-also-wished`.
+
+**Context:**
+- Stage 4 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`, planned in
+  `docs/superpowers/plans/2026-12-31-claude-web-chat.md` (slice S1 of six). Until now only the eval could select the
+  Claude route; `plan_turn` gave every web turn Gemini's route and the registry named Gemini alone.
+- Found while planning: the Claude route took each agent's model from `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`
+  (`core.claude_models.resolve`), and production sets `LIBRARIAN_MODEL=gemini-3.5-flash-lite`, which `resolve` refuses
+  by name: opened as the eval opens it, every web turn on Claude would have failed. The helpers behind `find_books` read
+  the same rule (`model_of`).
+
+**Decision:**
+- **`chat/routing.py::web_route(user_id, settings=None) -> RouteChoice(route, fallback, unavailable)`**, called by
+  `POST /api/chat` after the daily-limit check and before `plan_turn`. Standard library and `core.claude_models` only.
+  Order: list (`CLAUDE_WEB_ALLOWED_USERS`) unset or blank → Gemini, nothing logged; any entry not exactly a canonical
+  account id (36 characters of hex and hyphens; upper case read as lower; braces, `urn:uuid:`, 32 bare digits, Unicode
+  look-alikes refused) → the whole list ignored, one warning a process per list text with a count; reader not on it →
+  Gemini, and only the list was read; on it but no `CLAUDE_CHAT_API_KEY`, a `CLAUDE_WEB_PRESET` naming no preset,
+  or a setting the route would refuse (`ANTHROPIC_LOG`, `CLAUDE_THINKING`, `CLAUDE_PROMPT_CACHE`,
+  `CLAUDE_MAX_OUTPUT_TOKENS` under its floor), or a failed start-up warm-up → Gemini with `unavailable` set
+  (`no_key`, `settings`, `warm_failed`; a value `int` refuses, such as `CLAUDE_MAX_OUTPUT_TOKENS="²"`, is `settings`
+  too); otherwise `Route("claude", "app", models=...)` with Gemini as `fallback`. Any
+  exception → Gemini. The id compared is `AuthenticatedUser.id`; a string, hex or None never matches.
+- **`Route.models`**: `(role, model id)` pairs, empty by default; the repr of a route without models is unchanged. A
+  route never carries a key. The web's models come from one of the owner's three presets (decision 4 of 2026-12-16),
+  named by `CLAUDE_WEB_PRESET` (`economy`, `balanced`, `best`; surrounding whitespace stripped, then the lower-case
+  name exactly, so `Best` or `BALANCED` refuse), from ONE table,
+  `core.claude_models.PRESETS`, which #192's Settings choice is to use too (`preset_models`):
+
+  | Preset | Librarian | Analyst | Critic | Explorer |
+  |---|---|---|---|---|
+  | economy | Haiku 5.5 | Haiku 5.5 | Haiku 5.5 | Haiku 5.5 |
+  | balanced | Sonnet 5.5 | Haiku 5.5 | Sonnet 5.5 | Haiku 5.5 |
+  | best | Opus 5.5 | Haiku 5.5 | Opus 5.5 | Haiku 5.5 |
+
+  The design names only the Librarian and the Critic for "Best" ("Claude Opus 5.5 for Librarian and Critic"); its
+  Analyst and Explorer stay as in Balanced. **Unset (or empty) is Economy**, the only preset that has run on this route
+  (both smoke runs were Haiku 5.5). The design's default is Balanced, "confirmed or changed by the comparison"; Balanced
+  and Best have not run on this route (Sonnet 5.5 and Opus 5.5 think on every call; the new cycle's Critic step has 7
+  seconds). Which preset the owner's own turns start on is his choice. A mixed turn follows the route's one thinking
+  rule: Haiku agents and tool-less helpers are told not to think, Sonnet and Opus think, and the output floor is 16,384
+  for every agent once any ADK agent may think. The helpers behind `find_books` take their role's model: the ideas
+  Analyst the analyst's, a web request the explorer's, the cycle's Critic the critic's. The agents' own settings are
+  never read for any of them.
+- **The Claude backend** accepts any route of provider `claude` and key source `app`; it runs the route's models when it
+  has them (`claude_models.check_models`), else the environment's (the eval, unchanged), and for a route with models sets
+  `claude_models.serving_models` for the turn, so `model_of` (the ideas Analyst, the web requests, the cycle's Critic)
+  answers from the turn's context first. It is set inside `asend` with the turn's helper, so it reaches the threads the
+  cycle starts (`core.background` copies the context), and reset before the clients close.
+- **`claude` in the registry** (lazy). `plan_turn(..., route=GEMINI_APP_ROUTE, fallback=None, unavailable=None)`;
+  `TurnPlan` gains `fallback` and `unavailable`. The eval calls `plan_turn(user_id)` and is unchanged.
+- **Start-up warm-up** (`routing.warm_claude`, in the lifespan): only with a list naming an account AND a key, the SDK,
+  ADK's `anthropic_llm` and `claude_chat` are imported in a worker thread; a failure sets `warm_failed` and never fails
+  start-up. With the list empty nothing of the route is loaded (fresh-process test). After a failed warm-up the route
+  is loaded once more on the first allow-listed turn (in the sync endpoint's worker thread, off the event loop), under
+  a lock, so listed turns arriving meanwhile wait for that one try and take its answer (bounded by one import of three
+  modules from the image's disk); a
+  second failure keeps allow-listed turns on Gemini (`warm_failed`) until the instance is replaced.
+- **The backend's key-source check** is pinned: a `Route("claude", "reader", ...)` is refused ("cannot serve route"),
+  since this backend pays with the app's key and a reader-key route must never be paid with it.
+- **One rule with the backend's refusals**: the setting names, the thinking list and the output floors moved to
+  `core.claude_models`; `claude_chat` and `claude_client` alias them. A grid test ties routing's refusal to the
+  backend's `open` refusing.
+- **Failures stay as today in S1**: a Claude failure ends the turn with the one fixed error sentence; fallback, typed
+  kinds and ceilings are S2.
+
+**Pinned by** (`test/unit/test_chat_routing.py`, `test/unit/test_api_chat_claude_route.py`): the empty-list turn byte
+for byte against the same turn with no setting (frames, opener route, stored messages, usage rows, log records sorted,
+the malformed list's one warning excepted); a fresh process loading nothing of the route for five settings and loading
+it for a list and a key (the control); the voiding spellings; nothing but the list read for a reader not on it; the
+production model clash with the new cycle on; the turn's models in its own context only (a concurrent and a later
+turn see none); a canary key in no log record (DEBUG everywhere), error walk (frame locals included), span, usage row,
+SSE frame or repr on the success path and the generic-error path, and no account id in any log record of the turn
+(nor in the voided-list warning); `repr`/`asdict` of the plan and request hold no canary; `Route` has no field for a
+key but `key_source`; each preset is the design's on accepted ids, and a Balanced and an Economy turn name each
+role's model on every request, `find_books`' helpers included; two allow-listed turns at once build their own clients,
+close all of them and meter their own conversations; the source pins rewritten in `test_claude_chat.py`. CI-only:
+`test_budgets_db.py::test_the_owners_claude_rows_change_no_budget` (the daily limit, both grounded counts and the tier
+read the same with `anthropic`/`app` rows present).
+
+**Rejected:** the allow-list in a repo Variable (the repo and its Actions logs are public); emails or Firebase uids in
+it; reading the agents' model settings with a prefix (one setting would then mean either vendor's id); a list that
+skips its bad entries (a typo could change who is admitted); routing inside `plan_turn` (the eval would read it).
+
+**Residuals:**
+- A list or key change reaches an instance when it starts (Secret Manager values are resolved then): a redeploy.
+- The warm-up is skipped by test clients that do not run the lifespan; such a process imports the SDK on the first
+  Claude turn, on the event loop.
+- Routing reads the route's setting rules from `core.claude_models`; a new refusal added to `claude_chat.open` without
+  the grid test would let routing pick Claude and the turn fail with the generic sentence (S2 then falls back).
+- Nothing is enabled: no secret, Variable or deploy setting exists (S3 wires the deploy; S6 is the owner's).
+- Claude's web searches are counted by neither the grounded budgets nor the global governor (they count Gemini's
+  grounded model names); production's cost alerts are priced for Gemini.
+- If a client-build check failed, an error reporter that dumps frame locals would find the key in `turn_clients`'s
+  frame (the standard logger prints no locals; operator rule, ADR-139).
+- Enabling the list loads the Anthropic SDK and ADK's Anthropic module on every instance at start-up: watch instance
+  memory (production has had out-of-memory kills).
+
 ### ADR-147: One web time limit of 15 seconds for every provider; a search may take 37 seconds and a turn's searches 49, so the shares add up again; a short search holds the web to main's 8 unless 7 stay for the look-up (GH #190, 2026-12-31)
 
 **Context:**
