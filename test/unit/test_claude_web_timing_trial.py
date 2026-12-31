@@ -549,7 +549,9 @@ def test_a_dry_run_sends_nothing_and_prints_the_plan(monkeypatch: pytest.MonkeyP
     assert "estimated worst case of $0.0698 a request" in out
     assert "assumes that no response reads more than 100,000 input tokens" in out
     assert "nothing enforces that" in out
-    assert "by one round at most" in out
+    assert "the cost can pass the cap by one round's cost" in out
+    assert "that round's cost is not bounded by this script if its responses read far more than 100,000 tokens" in out
+    assert "one round at most" not in out
     assert "hard" not in out.lower()
     assert "estimate $0.1306" in out  # 6 x (3,000 x $0.125 + 2,800 x $0.50) / 1e6 + 6 x 2 x $0.01 = $0.13065
     assert "Nothing was sent" in out

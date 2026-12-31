@@ -34,16 +34,25 @@ than the pricing breakpoint (`long_over_input_tokens`: 100,000 input tokens on H
 the limits the helper does enforce: three responses (a call and two continuations), its output limit each, and its
 searches. Nothing enforces that assumption: the input includes what the web search returns, and no setting bounds it
 short of the model's context window. So the trial checks it: when any response's metered input passes the breakpoint,
-no further round is sent, whatever is left of the cap. The cost can therefore pass the cap by one round at most, in the
-case that its responses read far more than 100,000 tokens. A request that fails is assumed not billed, as the API does
-for an error. What is measured is not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it
+no further round is sent, whatever is left of the cap; it sees only usage that arrived within the grace after a round
+(`GRACE_SECONDS`), so a response still out then is charged its estimated worst case but its input is never checked. The
+check runs only between rounds: the cost can pass the cap by one round's cost, and that round's cost is not bounded by
+this script if its responses read far more than 100,000 tokens, at the dearer rates above it; the first round can
+overshoot so too. What the estimate also does not cover: (a) an error response (a 5xx, a 429) is assumed not billed;
+(b) a connection that drops after the server finished can be billed and then tried once more (`ClaudeHelper._send`), so
+a request can have up to 6 billed responses (a call and two continuations, each tried twice) where the estimate counts
+3; (c) the estimate counts 2 searches, the request's limit, as the API counts them across a paused turn; if it did not,
+the helper could run 3 (it sends a continuation only while fewer than 2 have run), and a billed response lost to a
+dropped connection carries searches of its own. A request without a usable answer after its helper call began is
+charged the larger of what was metered and the estimated worst case. What is measured is not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it
 either.
 
 What is printed holds counts and times only, no title from an answer, so that it can be pasted into a public issue:
 the plan, then each round's lines as soon as the round has ended, then a summary of what was measured, which is printed
 also after an error or Ctrl-C. Timing figures are over the requests that answered; one our limit cut off is counted
 apart as "at least" the limit, and failures apart by kind. The first Ctrl-C sends no further round; a second stops
-waiting, and the round's requests are in the summary all the same, those still out charged their worst case. A key
+waiting, and the round's requests are in the summary all the same, those still out charged their estimated worst case
+(a further Ctrl-C while the interrupted round is being collected can still drop it from the summary). A key
 failure (an invalid key, no permission, no credit, a spend limit) sends no further round either. A request that `ask`
 gave up on before handing it to the helper (its time already up) was never sent: it shows as "not sent" and costs
 nothing.
@@ -719,8 +728,9 @@ def _plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list
         f"Cap: ${money.cap:.2f}, held before each round against the metered cost so far plus an estimated worst case of"
         f" ${money.ceiling:.4f} a request, which assumes that no response reads more than {money.assumed_input:,} input"
         " tokens (the price breakpoint); nothing enforces that, since the input includes what the web search returns."
-        " A response that reads more stops the trial before the next round, so the cost can pass the cap by one round"
-        " at most."
+        " A response that reads more stops the trial before the next round. So the cost can pass the cap by one round's"
+        f" cost, and that round's cost is not bounded by this script if its responses read far more than"
+        f" {money.assumed_input:,} tokens."
     )
     return lines
 
@@ -848,8 +858,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive,
         default=CAP_USD,
         help=f"the most the trial may cost, in dollars (default {CAP_USD:.2f}); held against an estimate before each"
-        " round and what was metered after it, so a round whose responses read more than the estimate assumes can pass"
-        " it (see the cap in the script's docstring)",
+        " round and what was metered after it; a round whose responses read more than the estimate assumes can pass it"
+        " by a cost this script does not bound (see the cap in the script's docstring)",
     )
     parser.add_argument("--config", type=Path, default=CONFIG, help="the eval's Claude configuration")
     return parser
