@@ -514,7 +514,7 @@ def test_it_is_one_call_without_the_web_on_a_model_of_its_own(monkeypatch) -> No
     first = critic.ask_the_critic(CriticRequest(message="A secret."), seconds=5, run=run)
     monkeypatch.setenv("CRITIC_IDEAS_MODEL", "gemini-other")
     critic.ask_the_critic(CriticRequest(message="Next?"), seconds=5, run=run)
-    nobody = critic.ask_the_critic(CriticRequest(message="Next?"), seconds=5, provider="claude", run=run)
+    nobody = critic.ask_the_critic(CriticRequest(message="Next?"), seconds=5, provider="nobody", run=run)
 
     assert first.data == Verdicts(books=[], best_first=[])
     assert [(one.helper, one.model, one.web_search) for one in asked] == [
@@ -522,7 +522,7 @@ def test_it_is_one_call_without_the_web_on_a_model_of_its_own(monkeypatch) -> No
         ("Critic", "gemini-other", False),
     ]
     assert asked[0].instructions == asked[1].instructions and "secret" not in asked[0].instructions
-    assert (nobody.problem, nobody.detail) == ("failed", "no model for provider 'claude'")
+    assert (nobody.problem, nobody.detail) == ("failed", "no model for provider 'nobody'")
 
 
 def test_the_record_counts_what_it_did_and_what_a_cautious_critic_loses_first() -> None:

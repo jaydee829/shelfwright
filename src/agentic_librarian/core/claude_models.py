@@ -20,6 +20,11 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 ACCEPTED_MODELS = frozenset(
     {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"}
 )
+# The most searches one web request of the search for books may run on Claude (the web search tool's `max_uses`), each
+# billed: the owner's choice of 2026-12-30, about what Gemini's grounded request makes, so that a comparison differs in
+# the provider and not in how deep it searches. The Claude Explorer tool keeps its own 3. Read by the route
+# (`agents/claude_chat.py`) and the eval's estimate (`evals/config.py`), so the two cannot drift.
+IDEAS_WEB_SEARCHES = 2
 ROLE_SETTINGS: dict[str, str] = {
     "librarian": "LIBRARIAN_MODEL",
     "analyst": "ANALYST_MODEL",
@@ -50,3 +55,20 @@ def resolve(settings: Mapping[str, str]) -> dict[str, str]:
             f"the Claude route does not run these models: {', '.join(wrong)}; it runs {', '.join(sorted(ACCEPTED_MODELS))}"
         )
     return chosen
+
+
+def model_of(role: str, settings: Mapping[str, str]) -> str | None:
+    """The Claude model of one role by `resolve`'s rule, or None when that model is not one the route runs.
+
+    The helpers of the search for books (`ideas/analyst.py`, `ideas/critic.py`, `ideas/web.py`) take the model of the
+    role whose job they do: the ideas Analyst the Analyst's, the cycle's Critic the Critic's, the web requests the
+    Explorer's. With `CHAT_CYCLE_CRITIC` on, ADK's Analyst and Critic are built but never called, so these settings
+    name exactly who answers.
+
+    Args:
+        role: librarian, analyst, critic or explorer.
+        settings: The environment the turn runs in.
+    """
+    default = settings.get(DEFAULT_MODEL_SETTING) or DEFAULT_MODEL
+    model = settings.get(ROLE_SETTINGS[role]) or default
+    return model if model in ACCEPTED_MODELS else None

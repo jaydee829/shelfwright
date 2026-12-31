@@ -703,14 +703,18 @@ def test_the_web_for_an_idea_runs_on_claude_with_a_model_given_and_keeps_three(a
     assert lines[0][1]["caller"] == "helper.explorer"
 
 
-def test_the_web_for_an_idea_still_needs_a_model_for_a_provider_without_one() -> None:
+def test_the_web_for_an_idea_on_claude_needs_a_claude_model_and_the_turns_client(monkeypatch) -> None:
+    """Turned round (GH #190): Claude has a model for the web now, the Explorer's; outside a Claude turn its provider
+    has no client and sends nothing, and a Gemini id in the Explorer's setting is no model."""
     request = web.WebRequest(idea=idea("Found Family", "Cozy Stakes", "Retired Adventurer"))
+    monkeypatch.delenv("CLAUDE_EXPLORER_MODEL", raising=False)
 
-    answer = web.ask_the_web(request, seconds=5.0, provider="claude")
-    no_name = web.ask_the_web(request, seconds=5.0, provider="claude", model="")  # an empty setting is no model
+    outside_a_turn = web.ask_the_web(request, seconds=5.0, provider="claude")
+    monkeypatch.setenv("CLAUDE_EXPLORER_MODEL", "gemini-3.5-flash-lite")
+    gemini_id = web.ask_the_web(request, seconds=5.0, provider="claude")
 
-    assert (answer.problem, answer.detail) == ("failed", "no model for provider 'claude'")
-    assert (no_name.problem, no_name.detail) == ("failed", "no model for provider 'claude'")
+    assert (outside_a_turn.problem, outside_a_turn.detail) == ("failed", "no Claude client in this turn")
+    assert (gemini_id.problem, gemini_id.detail) == ("failed", "no model for provider 'claude'")
 
 
 # --- keys and privacy -------------------------------------------------------------------------------------------
