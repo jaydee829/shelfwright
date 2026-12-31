@@ -230,7 +230,7 @@ def _scripted(clock: FakeClock):
                 watch.note_stop("end_turn", thinking_blocks=1)
                 return HelperAnswer(data=WebFinds(books=[_book(1), _book(2), _book(3)]))
             if n == 1:
-                clock.now += 12.5
+                clock.now += 12.6
                 watch.meter(MODEL, _usage(searches=1))
                 watch.note_stop("end_turn", thinking_blocks=1)
                 return HelperAnswer(data=WebFinds(books=[_book(1)]))
@@ -277,19 +277,25 @@ def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
     body = lines[2:]
     assert len(body) == 6
     assert "| 4.2 | yes | data |" in body[0] and "| 3 |" in body[0]
-    assert "| 12.5 | no | data |" in body[1]
-    assert "failed (provider_error 500)" in body[2]
+    assert "| 12.6 | no | data |" in body[1]
+    assert "| 0.8 | no | failed (provider_error 500) |" in body[2]  # a fast failure is never in time
     assert "failed (TimeoutError)" in body[3]
     assert "cut_off (max_tokens)" in body[4]
     assert "refused (refusal cyber)" in body[5]
+    assert all("| yes |" not in line for line in body[2:])
     assert "end_turn" in body[0] and "max_tokens" in body[4] and "refusal" in body[5]
     assert "Made-up Book" not in table and "Made-up Book" not in summary  # counts only: pasteable into a public issue
 
-    assert "median 3.1 s" in summary  # of 0.3, 0.8, 2.0, 4.2, 12.5, 19.0
-    assert "slowest 19.0 s" in summary
-    assert "answered within 8 s: 1 of 6" in summary
-    assert "within 12 s: 1 of 6" in summary
-    assert "within 20 s: 2 of 6" in summary
+    # Timing over the two that answered only (4.2 and 12.6 s); 0.8, 2.0 and 19.0 s are failures, not answers.
+    assert "Answered with data: 2 of 6 sent" in summary
+    assert "median 8.4 s" in summary
+    assert "slowest 12.6 s" in summary
+    assert "within 8 s: 1 of 2 answered" in summary
+    assert "within 12 s: 1 of 2 answered" in summary
+    assert "within 20 s: 2 of 2 answered" in summary
+    assert "Cut off by our limit: 1 of 6, each at least 0.3 s (cut off)" in summary
+    assert "cut_off (max_tokens): 1; failed (provider_error 500): 1; refused (refusal cyber): 1" in summary
+    assert "19.0" not in summary and "0.8" not in summary
     measured = sum(money.measured(row.watch) for row in rows)
     assert f"measured ${measured:.4f}" in summary
     assert "ledger" in summary
@@ -333,11 +339,11 @@ class WebWire:
         with self.lock:
             self.sent.append((dict(request.headers), body))
         kind = next(line for line in body["messages"][0]["content"].splitlines() if line.startswith("Kind of book: "))
-        if "cozy village" in kind:
+        if "sea adventure" in kind:  # in the last round, so that the stop on a key failure leaves the six whole
             return httpx2.Response(
                 401, json={"type": "error", "error": {"type": "authentication_error", "message": "x"}}
             )
-        if "sea adventure" in kind:
+        if "cozy village" in kind:
             return httpx2.Response(500, json={"type": "error", "error": {"type": "api_error", "message": "x"}})
         books = {"books": [_book(1).model_dump(), _book(2).model_dump()]}
         stop = "refusal" if "nature writing" in kind else "end_turn"
@@ -446,3 +452,125 @@ def test_a_dry_run_sends_nothing_and_prints_the_plan(monkeypatch: pytest.MonkeyP
     assert "worst case $0.4187" in out
     assert "estimate $0.1306" in out  # 6 x (3,000 x $0.125 + 2,800 x $0.50) / 1e6 + 6 x 2 x $0.01 = $0.13065
     assert "Nothing was sent" in out
+
+
+def test_a_run_prints_each_round_as_it_ends_and_a_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(WebWire().handle))
+
+    assert trial.main(["--seconds", "10", "--together", "3"]) == 0
+    out = capsys.readouterr().out
+
+    assert out.index("Round 1:") < out.index("Round 2:") < out.index("Summary of the 6 requests measured:")
+
+
+def test_an_error_after_round_one_keeps_its_lines_and_a_summary(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    wire = WebWire()
+    monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(wire.handle))
+    checks = iter([True])
+
+    def room_for(self: object, rows: list, requests: int) -> bool:
+        try:
+            return next(checks)
+        except StopIteration:
+            raise RuntimeError("something broke between the rounds") from None
+
+    monkeypatch.setattr(trial.Money, "room_for", room_for)
+
+    code = trial.main(["--seconds", "10", "--together", "3"])
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert len(wire.sent) == 4  # round 1 alone: three, and one more try of the 500
+    assert "Round 1:" in out and "Round 2:" not in out
+    round_one = out[out.index("Round 1:") : out.index("Summary of the")]
+    assert sum(1 for line in round_one.splitlines() if line.startswith(("| 1 |", "| 2 |", "| 3 |"))) == 3
+    assert "Summary of the 3 requests measured:" in out
+    assert out.index("Summary of the 3") < out.index("Stopped: RuntimeError")
+
+
+def test_an_interrupt_sends_no_further_round(applied: object) -> None:
+    stop = threading.Event()
+    sent: list[str] = []
+    said: list[str] = []
+
+    def make_run(watch: object):
+        def run(request: HelperRequest) -> HelperAnswer:
+            sent.append(request.text)
+            stop.set()  # Ctrl-C while round 1 is out
+            return HelperAnswer(data=WebFinds(books=[]))
+
+        return run
+
+    rows = trial.run_trial(
+        trial.plan_requests(30.0, TODAY), together=3, money=_money(), make_run=make_run, out=said.append, stop=stop
+    )
+
+    assert len(rows) == 3 and len(sent) == 3
+    assert any("Round 2 not sent: interrupted" in line for line in said)
+
+
+def test_the_first_ctrl_c_sets_the_stop_even_under_asyncio_run() -> None:
+    import asyncio
+    import signal
+
+    stop = threading.Event()
+    said: list[str] = []
+
+    async def inside() -> object:
+        return signal.getsignal(signal.SIGINT)
+
+    before = signal.getsignal(signal.SIGINT)
+    with trial.interrupts_stop(stop, said.append):
+        handler = asyncio.run(inside())  # asyncio.run must leave our handler in place, not put its cancel there
+        handler(signal.SIGINT, None)
+        assert stop.is_set()
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler  # a second Ctrl-C raises as usual
+    assert signal.getsignal(signal.SIGINT) is before
+    assert said and "no further round" in said[0]
+
+
+def test_a_key_failure_sends_no_further_round(applied: object) -> None:
+    said: list[str] = []
+    sent: list[str] = []
+
+    def make_run(watch: object):
+        def run(request: HelperRequest) -> HelperAnswer:
+            sent.append(request.text)
+            return HelperAnswer(problem="failed", detail="no_credit 400")
+
+        return run
+
+    rows = trial.run_trial(
+        trial.plan_requests(30.0, TODAY), together=3, money=_money(cap=5.0), make_run=make_run, out=said.append
+    )
+
+    assert len(rows) == 3 and len(sent) == 3
+    assert any("Round 2 not sent: failed (no_credit 400)" in line for line in said)
+
+
+def test_the_grace_wait_covers_late_metering(applied: object) -> None:
+    """A request our limit stopped waiting for is metered later: the next cap check must see that usage."""
+    released = threading.Event()
+
+    def make_run(watch: object):
+        def run(request: HelperRequest) -> HelperAnswer:
+            time.sleep(0.4)  # past the 0.2 s limit: `ask` has given up on it
+            released.wait(5)
+            time.sleep(0.2)  # the response is back; the helper meters it a moment later
+            watch.meter(MODEL, _usage(output=600))
+            return HelperAnswer(data=WebFinds(books=[]))
+
+        return run
+
+    planned = trial.plan_requests(0.2, TODAY)[:1]
+    threading.Timer(0.5, released.set).start()
+    rows = trial.run_trial(planned, together=1, money=_money(), make_run=make_run, out=lambda line: None, grace=3.0)
+
+    assert rows[0].state == "failed (TimeoutError)"
+    assert rows[0].watch.usages, "the trial went on before the late usage was metered"

@@ -33,7 +33,11 @@ continuation it may send, plus every search it may run. A round that could pass 
 usable answer is charged its worst case, since it may still be billed after nobody waits for it. What is measured is
 not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it either.
 
-What is printed holds counts and times only, no title from an answer, so that it can be pasted into a public issue.
+What is printed holds counts and times only, no title from an answer, so that it can be pasted into a public issue:
+the plan, then each round's lines as soon as the round has ended, then a summary of what was measured, which is printed
+also after an error or Ctrl-C. Timing figures are over the requests that answered; one our limit cut off is counted
+apart as "at least" the limit, and failures apart by kind. The first Ctrl-C sends no further round; a key failure
+(an invalid key, no permission, no credit, a spend limit) sends no further round either.
 """
 
 from __future__ import annotations
@@ -42,10 +46,12 @@ import argparse
 import asyncio
 import contextlib
 import os
+import signal
 import statistics
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -88,8 +94,27 @@ BANDS = (LIMITS.web, 12.0, 20.0)
 # After a round, how long to wait for a request our limit stopped waiting for: the helper's own deadline is the limit,
 # with at least a second for its last read (`ClaudeHelper._send`), so its usage arrives within about a second more.
 GRACE_SECONDS = 2.0
+# The failure kinds after which every further request would fail the same way, and could still cost (`claude_client`).
+KEY_FAILURES = frozenset({"key_invalid", "key_no_permission", "no_credit", "spend_limit"})
 # Builds the turn's two HTTP clients (`claude_chat.HttpClients`); None is the SDK's own. Only tests set it.
 HTTP_CLIENTS: claude_chat.HttpClients | None = None
+
+
+NOTES = """before a run:
+  - start it from this checkout with its src first, so that the reviewed code is what runs:
+      PYTHONPATH=src python scripts/claude_web_timing_trial.py --together 3
+    (the plan prints "Code: this checkout's src" when it is).
+  - ANTHROPIC_LOG must not be set (the trial refuses: the SDK would log the requests).
+  - the key is read from CLAUDE_CHAT_API_KEY; .env is loaded first by python-dotenv, which looks in this script's
+    folder and then in each folder above it and takes the first .env it finds (from a worktree under
+    .claude/worktrees, the main checkout's, unless the worktree has its own). A variable already set is kept.
+
+what else is printed during a run:
+  - on stdout, one JSON line per response from the app's search log (core.search_log.log_grounded_search,
+    "grounded_search"): the model asked and the model that answered, the number of searches, whether results came,
+    and the caller (helper.explorer). No key, no request text, no reader data.
+  - on stderr, a warning line per request without a usable answer (helpers.ask): the kind of problem only.
+"""
 
 
 class RefusedError(Exception):
@@ -220,22 +245,35 @@ class Watch:
         thinking = sum(1 for block in content if getattr(block, "type", None) in ("thinking", "redacted_thinking"))
         self.note_stop(getattr(response, "stop_reason", None), thinking_blocks=thinking)
 
-    @contextlib.contextmanager
-    def sending(self) -> Iterator[None]:
-        """Around one HTTP request, so that the trial can wait for a late one to be metered."""
+    def working(self, run: Run) -> Run:
+        """`run`, counted from before it is handed to `ask` until the helper's whole call has returned.
+
+        The whole call, not each HTTP request: the helper meters a response and may send a continuation after the
+        request has come back, so a count around the request alone could read idle while late usage is still coming.
+        `begin` is called by the trial before `ask`, so the count cannot be idle before the worker thread has started.
+        """
+
+        def counted(request: HelperRequest[Any]) -> HelperAnswer[Any]:
+            try:
+                return run(request)
+            finally:
+                self.end()
+
+        return counted
+
+    def begin(self) -> None:
         with self._idle:
             self._busy += 1
-        try:
-            yield
-        finally:
-            with self._idle:
-                self._busy -= 1
-                self._idle.notify_all()
+
+    def end(self) -> None:
+        with self._idle:
+            self._busy -= 1
+            self._idle.notify_all()
 
     def wait_idle(self, seconds: float) -> bool:
-        """Wait until no request of this watch is out, at most `seconds`; whether none is."""
+        """Wait until the helper's call has returned, metering included, at most `seconds`; whether it has."""
         with self._idle:
-            return self._idle.wait_for(lambda: self._busy == 0, timeout=seconds)
+            return self._idle.wait_for(lambda: self._busy <= 0, timeout=seconds)
 
     def total(self) -> ClaudeUsage:
         """Every response's usage added up."""
@@ -268,8 +306,7 @@ class _Watched:
         return self
 
     def create(self, **params: Any) -> Any:
-        with self._watch.sending():
-            response = self._client.messages.create(**params)
+        response = self._client.messages.create(**params)
         self._watch.note(response)
         return response
 
@@ -301,6 +338,23 @@ class Row:
     @property
     def books(self) -> int:
         return len(self.answer.data.books) if self.answer.data is not None else 0
+
+    @property
+    def answered(self) -> bool:
+        """Whether a usable answer came: only these enter the timing figures."""
+        return self.answer.problem is None
+
+    @property
+    def cut_off(self) -> bool:
+        """Whether the limit ended the wait (`ask`'s TimeoutError, or the helper's own deadline at the same moment)."""
+        return self.answer.problem == "failed" and (
+            self.answer.detail == "TimeoutError" or "deadline" in self.answer.detail
+        )
+
+    @property
+    def key_failure(self) -> bool:
+        """Whether it failed in a way no other request with the same key can pass (`chat.backend.ErrorKind`)."""
+        return self.answer.problem == "failed" and self.answer.detail.split(" ", 1)[0] in KEY_FAILURES
 
 
 class Money:
@@ -420,15 +474,22 @@ def run_trial(
     out: Callable[[str], None] = print,
     clock: Callable[[], float] = time.monotonic,
     grace: float = GRACE_SECONDS,
+    rows: list[Row] | None = None,
+    stop: threading.Event | None = None,
 ) -> list[Row]:
     """Send the requests in rounds of `together`, each round only when the cap has room for its worst case.
 
-    A request without a usable answer stops nothing. After each round the trial waits up to `grace` for requests our
-    limit stopped waiting for, so that their usage is counted before the next check of the cap.
+    A request without a usable answer stops nothing, but a key failure (`KEY_FAILURES`) stops further rounds, and so
+    does `stop` (set by Ctrl-C). Each round's lines are printed as soon as it has ended, into `rows` too when given, so
+    that what was paid for is kept whatever happens after. After each round the trial waits up to `grace` for the
+    helper calls our limit stopped waiting for, so that their usage is counted before the next check of the cap.
     """
-    rows: list[Row] = []
+    rows = [] if rows is None else rows
     rounds = [list(planned[start : start + together]) for start in range(0, len(planned), together)]
     for number, one_round in enumerate(rounds, start=1):
+        if stop is not None and stop.is_set():
+            out(f"Round {number} not sent: interrupted.")
+            break
         if not money.room_for(rows, len(one_round)):
             out(
                 f"Round {number} not sent: charged so far ${money.charged_total(rows):.4f}, plus its worst case"
@@ -440,15 +501,26 @@ def run_trial(
         for row in sent:
             if not row.watch.wait_idle(grace):
                 out(f"{row.label}: still out {grace:g} s after the round; charged its worst case.")
+        first = len(rows) + 1
         rows.extend(sent)
+        out(f"\nRound {number}:\n{table(sent, money, first=first)}")
+        failed = sorted({row.state for row in sent if row.key_failure})
+        if failed and number < len(rounds):
+            out(f"Round {number + 1} not sent: {', '.join(failed)}; every further request would fail the same way.")
+            break
     return rows
 
 
 def _send(one: Planned, make_run: Callable[[Watch], Run], clock: Callable[[], float]) -> Row:
     watch = Watch()
-    run = make_run(watch)
+    run = watch.working(make_run(watch))
     started = clock()
-    answer = web.ask_the_web(one.web, seconds=one.request.timeout_seconds, provider="claude", run=run)
+    watch.begin()
+    try:
+        answer = web.ask_the_web(one.web, seconds=one.request.timeout_seconds, provider="claude", run=run)
+    except BaseException:
+        watch.end()
+        raise
     return Row(one.label, one.web.idea.reach, clock() - started, answer, watch)
 
 
@@ -470,16 +542,19 @@ def plan_table(planned: Sequence[Planned]) -> str:
     return "\n".join(lines)
 
 
-def table(rows: Sequence[Row], money: Money) -> str:
-    """One markdown line per request: times, states and counts, no title."""
+def table(rows: Sequence[Row], money: Money, *, first: int = 1) -> str:
+    """One markdown line per request, numbered from `first`: times, states and counts, no title.
+
+    "In time at 8 s" is yes only for a request that answered within the cycle's limit; a failure never is.
+    """
     lines = [
         "| # | Idea | Seconds | In time at 8 s | State | Books | Searches | Input | Output | Cache read | Cache write"
         " | Stop | Thinking blocks | Cost (measured) |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for number, row in enumerate(rows, start=1):
+    for number, row in enumerate(rows, start=first):
         usage = row.watch.total()
-        in_time = "yes" if row.answer.problem is None and row.seconds <= LIMITS.web else "no"
+        in_time = "yes" if row.answered and row.seconds <= LIMITS.web else "no"
         lines.append(
             f"| {number} | {row.label} {row.reach} | {row.seconds:.1f} | {in_time} | {row.state} | {row.books}"
             f" | {usage.web_search_requests} | {usage.input_tokens} | {usage.output_tokens}"
@@ -494,18 +569,30 @@ def summary(rows: Sequence[Row], money: Money) -> str:
     sent = len(rows)
     if not sent:
         return "Nothing was sent."
-    seconds = [row.seconds for row in rows]
-    answered = [row.seconds for row in rows if row.answer.problem is None]
-    within = "; ".join(
-        f"{'answered within' if n == 0 else 'within'} {band:g} s: {sum(1 for s in answered if s <= band)} of {sent}"
-        for n, band in enumerate(BANDS)
-    )
+    answered = [row.seconds for row in rows if row.answered]
+    cut_off = [row for row in rows if row.cut_off]
+    others = Counter(row.state for row in rows if not row.answered and not row.cut_off)
+    if answered:
+        within = "; ".join(
+            f"within {band:g} s: {sum(1 for s in answered if s <= band)} of {len(answered)} answered" for band in BANDS
+        )
+        timing = (
+            f"- Answered with data: {len(answered)} of {sent} sent. Over those: median"
+            f" {statistics.median(answered):.1f} s, slowest {max(answered):.1f} s; {within}."
+        )
+    else:
+        timing = f"- Answered with data: 0 of {sent} sent; no timing figures."
+    limit = max((row.seconds for row in cut_off), default=0.0)
+    lines = [timing]
+    if cut_off:
+        lines.append(f"- Cut off by our limit: {len(cut_off)} of {sent}, each at least {limit:.3g} s (cut off).")
+    if others:
+        kinds = "; ".join(f"{state}: {count}" for state, count in sorted(others.items()))
+        lines.append(f"- Without a usable answer, by kind (not in the timing figures): {kinds}.")
     measured = sum(money.measured(row.watch) for row in rows)
     return "\n".join(
         [
-            f"- Seconds over all {sent} sent: median {statistics.median(seconds):.1f} s, slowest {max(seconds):.1f} s"
-            " (a request our limit ended counts at the limit).",
-            f"- Answered with data: {len(answered)} of {sent}; {within}.",
+            *lines,
             f"- Cost: measured ${measured:.4f} by the API's usage and the eval's pricing rule; charged against the cap"
             f" ${money.charged_total(rows):.4f} of ${money.cap:.2f} (a request without an answer at its worst case).",
             "- Ledger: not added to the eval's monthly ledger (scripts/critic_trial.py adds nothing to it either).",
@@ -530,13 +617,50 @@ def _plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list
 
 
 async def _on_claude(
-    planned: Sequence[Planned], api_key: str, *, money: Money, together: int, out: Callable[[str], None]
+    planned: Sequence[Planned],
+    api_key: str,
+    *,
+    money: Money,
+    together: int,
+    out: Callable[[str], None],
+    rows: list[Row],
+    stop: threading.Event,
 ) -> list[Row]:
     async with claude_chat.turn_clients(api_key, http_clients=HTTP_CLIENTS) as clients:
         cycle = cycle_helper(clients)
         return run_trial(
-            planned, together=together, money=money, make_run=lambda w: trial_helper(cycle, clients.helper, w), out=out
+            planned,
+            together=together,
+            money=money,
+            make_run=lambda w: trial_helper(cycle, clients.helper, w),
+            out=out,
+            rows=rows,
+            stop=stop,
         )
+
+
+def _flushed(line: str) -> None:
+    print(line, flush=True)
+
+
+@contextlib.contextmanager
+def interrupts_stop(stop: threading.Event, out: Callable[[str], None]) -> Iterator[None]:
+    """The first Ctrl-C sets `stop`, so that no further round is sent; a second raises KeyboardInterrupt as usual.
+
+    Installed before `asyncio.run`, which then leaves SIGINT alone: its own handler would only cancel the main task,
+    and a cancel waits for the next `await`, which the blocking rounds never reach, so every round would still be sent.
+    """
+
+    def first(signum: int, frame: Any) -> None:
+        stop.set()
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        out("Interrupted: no further round will be sent (Ctrl-C again to stop waiting for this one).")
+
+    previous = signal.signal(signal.SIGINT, first)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def _main(args: argparse.Namespace) -> int:
@@ -550,6 +674,7 @@ def _main(args: argparse.Namespace) -> int:
         )
         for line in _plan_lines(planned, money, args.together):
             print(line)
+        print(f"Code: {_code_origin()}.", flush=True)
         if args.dry_run:
             print("Dry run: Nothing was sent.")
             return 0
@@ -557,12 +682,27 @@ def _main(args: argparse.Namespace) -> int:
         if os.environ.get(LOG_SETTING):
             raise RefusedError(f"{LOG_SETTING} is set: the SDK would log the requests; unset it. Nothing was sent.")
         api_key = os.environ.get(KEY_SETTING) or ""
-        rows = asyncio.run(_on_claude(planned, api_key, money=money, together=args.together, out=print))
-        print()
-        print(table(rows, money))
-        print()
-        print(summary(rows, money))
+        rows: list[Row] = []
+        stop = threading.Event()
+        try:
+            with interrupts_stop(stop, _flushed):
+                asyncio.run(
+                    _on_claude(
+                        planned, api_key, money=money, together=args.together, out=_flushed, rows=rows, stop=stop
+                    )
+                )
+        finally:
+            # Also after an exception or an interrupt: the rounds already printed are paid for, and so is this.
+            _flushed(f"\nSummary of the {len(rows)} requests measured:\n{summary(rows, money)}")
     return 0
+
+
+def _code_origin() -> str:
+    """Whether the package that runs is this checkout's `src`, the reviewed code, and not another install."""
+    here = (ROOT / "src").resolve()
+    if Path(web.__file__).resolve().is_relative_to(here):
+        return "this checkout's src"
+    return "NOT this checkout's src: start it with PYTHONPATH=src from this checkout"
 
 
 def _positive(text: str) -> float:
@@ -573,7 +713,9 @@ def _positive(text: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0], epilog=NOTES, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--dry-run", action="store_true", help="build the six requests, print sizes and price, send nothing"
     )
@@ -621,6 +763,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # noqa: BLE001 - its message could quote a request or a client's settings
         print(f"Stopped: {type(error).__name__} (its message is not printed).")
         return 1
+    except KeyboardInterrupt:
+        print("Interrupted.")
+        return 130
 
 
 if __name__ == "__main__":
