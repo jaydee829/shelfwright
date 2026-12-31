@@ -14,12 +14,18 @@ from collections.abc import Mapping
 
 from agentic_librarian.core.tiers import grounding_model_from
 
-# The ideas Analyst's: the owner's choice after the trial of 2026-12-28. ANALYST_MODEL and GEMINI_MODEL name the model of
-# the Analyst in today's chat and do not apply.
 ANALYST_SETTING = "ANALYST_IDEAS_MODEL"
-# The Critic's step's: what its two trials ran on (GH #360, 2026-12-29). CRITIC_MODEL names today's Critic's.
 CRITIC_SETTING = "CRITIC_IDEAS_MODEL"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# The setting and the model without it, of the Analyst and of the Critic: change a default HERE. `ideas/analyst.MODELS`
+# and `ideas/critic.MODELS` hold these same tuples, and nothing else reads a default.
+# - The ideas Analyst's: the owner's choice after the trial of 2026-12-28. ANALYST_MODEL and GEMINI_MODEL name the model
+#   of the Analyst in today's chat and do not apply.
+# - The Critic's step's: what its two trials ran on (GH #360, 2026-12-29). CRITIC_MODEL names today's Critic's.
+GEMINI: dict[str, tuple[str, str]] = {
+    "analyst": (ANALYST_SETTING, DEFAULT_MODEL),
+    "critic": (CRITIC_SETTING, DEFAULT_MODEL),
+}
 # The web request for each idea's own (GH #193), so that a comparison can move it without moving the look-up scouts, the
 # Explorer for one named book and the page reader, which read the grounding model too. Unset, it is the grounding model,
 # as before; production sets nothing.
@@ -35,16 +41,15 @@ def gemini_model_of(helper: str, settings: Mapping[str, str]) -> str:
         settings: The environment the call runs in (the process's, or the one the eval's run will have).
 
     Returns:
-        The Analyst's and the Critic's own setting, else ``DEFAULT_MODEL``; for the web request its own setting, else the
+        The Analyst's and the Critic's own setting, else its default (both in ``GEMINI``); for the web request its own setting, else the
         grounding model, the model of the chat's Explorer and of the scouts (``core.tiers.grounding_model_from``).
 
     Raises:
         ValueError: For a helper not in ``HELPERS``.
     """
-    if helper == "analyst":
-        return settings.get(ANALYST_SETTING) or DEFAULT_MODEL
-    if helper == "critic":
-        return settings.get(CRITIC_SETTING) or DEFAULT_MODEL
+    if helper in GEMINI:
+        setting, default = GEMINI[helper]
+        return settings.get(setting) or default
     if helper == "web":
         return settings.get(WEB_SETTING) or grounding_model_from(settings)
     raise ValueError(f"no helper {helper!r}; the helpers are {', '.join(HELPERS)}")

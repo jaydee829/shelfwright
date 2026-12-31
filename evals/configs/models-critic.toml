@@ -7,8 +7,9 @@ repeats = 3
 # One case at a time, on both sides: two searches at once exceed Hardcover's limit (60 requests a minute, ADR-124).
 workers = 1
 # The estimate at --repeats 2 is $7.04 (each helper at its own model, GH #193), the base's $6.61: $13.66 together, and
-# $14.39 with the first look of this side ($0.73), under the owner's $15. At the 3 repeats below it would pass this cap
-# ($10.57), so the run is refused unless it is given --repeats 2.
+# $14.39 with the first look of this side ($0.73), under the owner's $15. At the 3 repeats below this side passes its cap
+# ($10.57) and is refused; the BASE IS NOT REFUSED at 3 repeats ($9.92, under its $10), and base at 3 with this at 2 is
+# $16.97. Give every run --repeats 2: the commands are in key_facts.md, "The comparisons of models".
 max_usd = 10.0
 # A turn still running after this long is cancelled and recorded as timed out.
 turn_timeout_seconds = 300

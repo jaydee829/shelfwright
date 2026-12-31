@@ -603,7 +603,9 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
     helpers = gemini_helper_models(config)
     # Every helper the run will ask is priced before the step's kind is looked at, so an unpriced one refuses any run.
     helper_price = {
-        name: prices.price_of(helpers[name]) for name, asked in (("analyst", ideas), ("critic", critic)) if asked
+        name: prices.price_of(helpers[name])
+        for name, asked in (("analyst", ideas), ("web", ideas), ("critic", critic))
+        if asked
     }
     if step.expect is None:
         return 0.0
@@ -626,9 +628,10 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
     )
     search_usd = SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
     if ideas:
-        web = prices.price_of(helpers["web"])
         usd += _tokens_usd(*HELPER_TOKENS[ANALYST_AGENT_NAME], helper_price["analyst"])
-        usd += WEB_REQUESTS_PER_SEARCH * (_tokens_usd(*HELPER_TOKENS[EXPLORER_AGENT_NAME], web) + search_usd)
+        usd += WEB_REQUESTS_PER_SEARCH * (
+            _tokens_usd(*HELPER_TOKENS[EXPLORER_AGENT_NAME], helper_price["web"]) + search_usd
+        )
         if critic:
             usd += _tokens_usd(*HELPER_TOKENS[CRITIC_AGENT_NAME], helper_price["critic"])
         if switched_on(config.settings, FINDING_SCOUTS_SWITCH):

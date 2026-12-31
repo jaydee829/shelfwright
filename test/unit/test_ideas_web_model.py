@@ -139,3 +139,30 @@ def test_on_claude_the_setting_is_not_read(monkeypatch: pytest.MonkeyPatch) -> N
     assert web.MODELS["claude"]() == "claude-haiku-5-5"
     monkeypatch.setenv("CLAUDE_EXPLORER_MODEL", "claude-sonnet-5-5")
     assert web.MODELS["claude"]() == "claude-sonnet-5-5"
+
+
+def test_the_grounding_model_wins_over_the_old_explorer_model_everywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GROUNDING_MODEL, then EXPLORER_MODEL (kept for older environments), then the default: for the scouts, the page
+    reader, the ADK Explorer and the web request when its own setting is unset."""
+    from agentic_librarian.agents import services
+
+    monkeypatch.setenv("GROUNDING_MODEL", "g-model")
+    monkeypatch.setenv("EXPLORER_MODEL", "legacy-model")
+    readers = (tiers.grounding_model_name(), page.MODELS["gemini"](), services._grounding_model(), _sent().model)
+    assert readers == ("g-model",) * 4
+    assert tiers.grounded_model_names() == ("g-model",)
+
+
+@pytest.mark.parametrize("helper", ["analyst", "critic"])
+def test_a_helpers_default_is_read_from_the_one_place_it_is_written(
+    monkeypatch: pytest.MonkeyPatch, helper: str
+) -> None:
+    """`core.ideas_models.GEMINI` holds each default; the helper's own `MODELS` is that same entry, so a default changed
+    there is the model the helper asks, and there is no second copy to change in vain."""
+    module = {"analyst": analyst, "critic": critic}[helper]
+    assert module.MODELS["gemini"] is ideas_models.GEMINI[helper]
+    setting, _ = ideas_models.GEMINI[helper]
+    monkeypatch.setitem(ideas_models.GEMINI, helper, (setting, "a-new-default"))
+    assert module.model_name("gemini") == "a-new-default"
+    monkeypatch.setenv(setting, "chosen-model")
+    assert module.model_name("gemini") == "chosen-model"

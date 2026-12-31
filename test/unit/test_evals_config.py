@@ -1332,6 +1332,12 @@ def test_the_web_requests_own_model_is_priced_for_the_web_requests_alone() -> No
     nameless = base.model_copy(update={"settings": {**base.settings, "EXPLORER_IDEAS_MODEL": "nameless-model"}})
     with pytest.raises(MissingPriceError, match="nameless-model"):
         estimate_usd(cases, nameless, prices)
+    # Refused before the step's kind is looked at: a case set with no recommending step is refused too.
+    chat_only = [_case("answer", "clarify")]
+    for setting in ("EXPLORER_IDEAS_MODEL", "ANALYST_IDEAS_MODEL", "CRITIC_IDEAS_MODEL"):
+        unpriced = base.model_copy(update={"settings": {**base.settings, setting: "nameless-model"}})
+        with pytest.raises(MissingPriceError, match="nameless-model"):
+            estimate_usd(chat_only, unpriced, prices)
 
 
 def test_the_two_comparisons_of_models_cost_what_the_pr_says_and_each_pair_fits_under_15() -> None:
@@ -1366,6 +1372,15 @@ def test_the_two_comparisons_of_models_cost_what_the_pr_says_and_each_pair_fits_
     assert sides[0] + sides[2] + looks[1] == pytest.approx(15.2743, abs=0.0001)
     # At 3 repeats (the configurations' own) the candidates pass their $10 cap: run them with --repeats 2.
     assert estimate_usd(cases, critic.model_copy(update={"repeats": 3}), prices) > critic.max_usd
+    assert estimate_usd(cases, web.model_copy(update={"repeats": 3}), prices) > web.max_usd
+    # But the base at its own 3 repeats is NOT refused, and with a candidate at 2 it passes $15: only --repeats 2 on the
+    # base's command keeps the comparison under the owner's cap (key_facts.md, "The comparisons of models").
+    base_at_3 = estimate_usd(cases, base.model_copy(update={"repeats": 3}), prices)
+    assert base_at_3 == pytest.approx(9.9207, abs=0.0001) and base_at_3 < base.max_usd
+    assert (base_at_3 + sides[1], base_at_3 + sides[2]) == (
+        pytest.approx(16.9655, abs=0.0001),
+        pytest.approx(17.7699, abs=0.0001),
+    )
 
 
 def test_the_comparisons_of_models_change_one_model_each() -> None:
