@@ -23,19 +23,25 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   `TurnState.begin` lets a doubted refusal go when the Librarian does not pass it again. Nothing asked whether the
   reader had asked for the thing. A refusal among the wishes took the other path: never questioned, never told, so M1
   ("I'm torn between a fantasy and a romance", "non-romance fantasy" beside "a romance or a mystery") got no romance.
-- **Solution**: rule C, the owner's decision of 31 Dec (ADR-143). One check for every collision, from either list:
-  questioned only when the reader's latest message plainly asks for the thing by a narrow, positive test
-  (`phrases.reader_asks_for`: an asking phrase right before the thing as a word of its own, and no refusing, avoiding or
-  comparing turn of phrase anywhere in the message); otherwise held for the whole reply, with a sentence under
-  `unsettled` that says so. Counts `collisions_held` / `collisions_asked` / `collisions_given_up`, each refusal once a
-  turn, in the record and the eval's report. 18 existing test functions changed on purpose (PR text lists them): most
-  set up a take-back with a message that refused the thing ("I need a break from war books"), which now holds.
+- **Solution**: rule C, the owner's decision of 31 Dec (ADR-143), as built after two reviews. A refusal the Analyst
+  wrote among its wishes always holds, as on main; only the note and the count are new (so M1 is held, and the
+  Librarian can ask). A refusal on an avoid list is questioned only when the reader's latest message plainly asks for
+  the thing (`phrases.reader_asks_for`: an asking phrase right before the thing as a word of its own, in the only clause
+  that mentions it, no question mark, and no refusing, avoiding or comparing wording anywhere); otherwise held for the
+  whole reply. Nothing held so is given up later in the turn, and nothing the Librarian passes in a call is given up
+  in that call (`TurnState.hold_firmly`). Counts `collisions_held` / `collisions_asked` / `collisions_given_up`, each
+  refusal once a turn. 21 existing test functions changed on purpose (PR text lists them).
 - **The first version was a regression (review of PR #446):** it read "questioned" as "no refusing word in a clause
   that names the thing", and read "I'd like" as asking. On refusals among the wishes, which main always held, 16
-  messages were then questioned and let go by the Librarian's silence: "I would like to stay away from war", "I'd like
-  to give romance a miss", "I'd like a thriller over a romance", "War? No thanks.", "hard pass", "I'm sick of war", "I
-  loved War and Peace" and more. A check that decides to LET GO must be a positive list of what asks, not the absence
-  of what refuses: every refusing wording the list lacks then lets a promise go.
+  messages were then questioned and let go by the Librarian's silence ("I would like to stay away from war", "I'd like
+  to give romance a miss", "War? No thanks.", "hard pass", "I'm sick of war", "I loved War and Peace", ...).
+- **The second version had a structural hole (recheck):** "Romance? No thanks. Something set in Paris." held romance
+  in search 1, and in search 2 ADR-124's give-up at once (which reads `passed_on` from the turn's limits, so also the
+  refusal search 1 held) read "Romance?" as plain when the Analyst wrote the bare wish "romance": the book was offered
+  even with the Librarian passing romance in both calls. "I dont want romance" was read as asking.
+- **Lesson:** a check that decides to LET GO must be a positive, narrow test, and a path that main always held must
+  stay held by construction, not by a longer list. Lists of the reader's wordings never finish; the sturdy fix (release
+  only on the Librarian's explicit word) needs a tool change and is not built.
 - **Prevention**: residuals in ADR-143. A doubt that a silence resolves must check that the reader asked for the thing,
   not that a word was shared; a scenario table run through the real tool on main before the build caught that the
   live avoid path, not only the reviewed wishes path, broke the promise.

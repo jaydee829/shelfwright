@@ -395,11 +395,54 @@ ASKS = [
     ("I’d like a romance", "romance"),
     ("I want a war novel this time", "war"),
     ("Actually, give me a romance", "romance"),
-    ("I'm torn between a fantasy and a romance. Surprise me!", "romance"),  # M1 of GH #409
     ("We would really like some science fiction now", "science fiction"),
-    ("How about a love story?", "romance"),
+    ("How about a love story", "romance"),
     ("I want war books set in Europe now", "war"),
+    ("I want war books or a romance now", "war"),
+    ("I want war books or a romance now", "romance"),
+    ("I'd like a romance, please", "romance"),
+    ("Give me a love story after all!", "romance"),
+    ("Looking for a romance", "romance"),
+    ("In the mood for a romance", "romance"),
+    ("Up for a romance", "romance"),
+    ("Recommend me a romance", "romance"),
+    ("Recommend a romance", "romance"),
+    ("Let's try a romance", "romance"),
+    ("Something with romance", "romance"),
+    ("More romance", "romance"),
+    ("I want war stories", "war"),
 ]
+# The review of PR #446 at 88e58f33: each of these must not ask.
+STILL_HOLDS = [
+    "I'd like romance gone.",
+    "I want romance gone from my reading.",
+    "I want barely any romance.",
+    "I want little romance.",
+    "I want war stories to stop showing up.",
+    "I want a romance. Scratch that.",
+    "More romance, really? Ugh.",
+    "I want romance... just kidding.",
+    "My wife thinks I want a romance. She's wrong.",
+    "Any more romance and I'll quit",
+    "Do I want a romance? Doubt it.",
+    "I want romance 👎",
+    "Want war? Me? Ha.",
+    "I want a war museum guide",
+    "something with war paint",
+    "I dont want romance. Something set in Paris.",
+    "Romance? No thanks. Something set in Paris.",
+    "I want post-war fiction",
+    "I want some war stories, they make me ill",
+    "I'm torn between a fantasy and a romance. Surprise me!",  # M1 of GH #409: a clause after it, and no qualifier
+    "How about a love story?",  # a question
+    "I want a romance or two. Romance is good.",  # two clauses mention it
+]
+
+
+@pytest.mark.parametrize("message", STILL_HOLDS)
+def test_what_the_recheck_found_does_not_ask(message) -> None:
+    thing = "war" if "war" in message.lower() else "romance"
+    assert reader_asks_for(message, thing) is False
 
 
 @pytest.mark.parametrize(("message", "refusal"), HOLES)
@@ -434,7 +477,8 @@ def test_an_asking_phrase_reads_only_its_own_clause() -> None:
     """Split at nothing, "something calm. War stories" would be what "give me" asks for."""
     assert reader_asks_for("Give me something calm. War stories ruin my sleep.", "war") is False
     assert reader_asks_for("Give me something calm, war stories maybe", "war") is False
-    assert reader_asks_for("Give me war stories, something calm", "war") is True
+    assert reader_asks_for("Give me war stories, set somewhere calm", "war") is True  # a qualifying clause after it
+    assert reader_asks_for("Give me war stories, something calm", "war") is False  # anything else after it holds
 
 
 def test_a_message_longer_than_the_analyst_reads_asks_for_nothing() -> None:
@@ -458,6 +502,28 @@ AVOIDING_EXAMPLES = {
     r"nope": "Horror? Nope.",
     r"nah": "Horror? Nah.",
     r"over": "A romance over horror.",
+    r"dont": "I dont like horror.",
+    r"didnt": "I didnt enjoy horror.",
+    r"doesnt": "Horror doesnt suit me.",
+    r"wont": "I wont read horror.",
+    r"wouldnt": "I wouldnt read horror.",
+    r"cant": "I cant stand horror.",
+    r"isnt": "Horror isnt for me.",
+    r"arent": "Horrors arent for me.",
+    r"wasnt": "Horror wasnt fun.",
+    r"shouldnt": "I shouldnt read horror.",
+    r"neednt": "It neednt be horror.",
+    r"aint": "Horror aint it.",
+    r"gone": "Horror is gone.",
+    r"barely": "Barely any horror.",
+    r"hardly": "Hardly horror.",
+    r"little": "Little horror.",
+    r"stop": "Horror can stop.",
+    r"scratch": "Scratch horror.",
+    r"kidding": "Horror, kidding.",
+    r"any ?more": "Any more horror.",
+    r"wrong": "Horror is wrong.",
+    r"doubt": "Horror, I doubt.",
 }
 
 

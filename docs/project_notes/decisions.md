@@ -11194,7 +11194,7 @@ up to $0.09 a search for books in searches alone).
   claude-api reference warns that with thinking off a model may skip a needed tool call under a JSON output format.
   Whether the shares (7-8 s) fit is unmeasured; zero searches on a web request is the smoke run's signal of a miss.
 
-### ADR-143: A refusal that a wish also names holds for the whole reply unless the reader's latest message plainly asks for the thing; wherever the refusal was written (GH #409, gap 2, 2026-12-31)
+### ADR-143: A refusal that a wish also names holds for the whole reply unless it is on an avoid list and the reader's latest message plainly asks for the thing; one among the Analyst's wishes always holds, as on main (GH #409, gap 2, 2026-12-31)
 
 **Context:**
 - ADR-124 asks the Librarian (`unsettled`) when a wish of the Analyst's names a thing the reader refuses, and lets the
@@ -11203,58 +11203,74 @@ up to $0.09 a search for books in searches alone).
   gave in the very message: "No war novels, but something set in post-war Britain", war under the Analyst's `avoid`,
   offered the war book in search 2 (whether the Librarian had passed war once or never).
 - A refusal the Analyst wrote AMONG ITS WISHES ("no romance", the "romance" of "non-romance fantasy") was never
-  questioned and the Librarian was not told, so "I'm torn between a fantasy and a romance" got no romance at all.
+  questioned and the Librarian was not told.
 - The owner decided between three rules on 31 Dec 2026 ("409: rule c").
 
-**Decision (rule C, decided by the owner on 31 Dec 2026):** one check for every collision, whichever list the refusal
-came from (the Librarian's `avoid`, the Analyst's avoid list, a refusal among its wishes; `cycle._settle_collision`).
-- It may be QUESTIONED only when the reader's latest message (never the Librarian's words) plainly asks for the thing,
-  by a narrow, positive test (`phrases.reader_asks_for`). All of these must hold:
-  - no turn of phrase anywhere in the message refuses, avoids or compares, whether or not it names the thing: `_NO`,
-    any "non-", the comparing words of `_NOT_A_WISH`, and `phrases.AVOIDING` (stay away, steer/stay/keep clear, clear
-    of, away from, a miss, pass, had my/our/enough, fill of, sick of, fed up, done with, rather, instead, nope, nah,
-    over), one test for each entry;
-  - in one clause (clauses end at punctuation) an asking phrase is followed by words that name the thing: want,
-    "I'd / I would / we'd like" (never "like to <verb>", which stays a refusing "like"), give me, looking for, in the
-    mood for, up for, recommend (me), how about, let's try, something with, more, torn between. The words it asks for
-    stop at "set", "in", "about", "with" and the like, or after eight words;
-  - the thing is a word of its own there: not inside a joined word ("post-war"), not a different word that `_SAME`
-    joins to it ("romantic"), not in double quotes, not capitalised after the clause's first word ("War and Peace").
-  A bare mention never asks ("War? ...", "set in post-war Britain", "I loved War and Peace"). Then, as before: held in
-  this search, the Librarian told to search again without it, let go if it does.
-- Otherwise it HOLDS for the whole reply. Nothing is put in doubt, so the Librarian's silence in a second search does
-  not let it go; the Librarian is told that it holds (one sentence under `unsettled`), so it can say so or ask.
-- ADR-124's immediate give-up is exactly as on main (`plainly_asks_for`, which reads "I'd like" as a comparison).
-- The record counts, each refusal once a turn (the first search where it collided; `TurnState.first_collision`):
-  `collisions_held`, `collisions_asked` and `collisions_given_up` (the give-up at once, which asks nobody). No words.
-  The eval report's "What the searches for books did" has one row for the three.
-- M1 ("I'm torn between a fantasy and a romance. Surprise me!") is questioned: "torn between" is on the asking list.
+**Decision (rule C, decided by the owner on 31 Dec 2026, as built after two independent reviews):**
+- **A refusal among the Analyst's wishes always holds, as on main.** It is never questioned. What is new is only that
+  the Librarian is told it holds (a sentence under `unsettled`) and that it is counted. Every regression this PR had
+  against main was on that path, so the path keeps main's behaviour by construction. Cost: the proposal's M1 ("I'm
+  torn between a fantasy and a romance. Surprise me!", the Analyst writing "non-romance fantasy") is HELD with a note,
+  where rule C as proposed would have questioned it; the Librarian is told and can ask; it costs the reader a second
+  message. (The coordinator's call inside the owner's stance; the merge question puts it to him so he can reverse it.)
+- **A refusal on an avoid list** (the Librarian's `avoid`, the Analyst's avoid list) is questioned only when the
+  reader's latest message (never the Librarian's words) plainly asks for the thing (`phrases.reader_asks_for`). All of:
+  - the message is no longer than the Analyst reads (2,000 characters) and has no question mark;
+  - no turn of phrase anywhere in it refuses, avoids or compares, whatever it names: `_NO`, any "non-", the comparing
+    words of `_NOT_A_WISH`, and `phrases.AVOIDING` (one test each), which writes out the contractions without an
+    apostrophe ("dont", "cant", ...; never a bare `\w+nt`, which is "want");
+  - exactly one clause mentions the thing in any form ("post-war", "romantic" count as mentions), and in it an asking
+    phrase (want, "I'd / I would / we'd like" but never "like to", give me, looking for, in the mood for, up for,
+    recommend (me), how about, let's try, something with, more, torn between) is followed, within eight words and
+    before a word such as "set", "in", "about", "with", by the thing as a word of its own (not joined, not quoted, not
+    capitalised), followed by nothing but a kind of book or a time ("a war novel this time"), or by "or"/"and";
+  - every clause after that one begins with a qualifying word ("set", "in", "please", ...).
+  Then, as before: held in this search, the Librarian told to search again without it, let go if it does.
+- **Otherwise it holds for the whole reply** (`TurnState.hold_firmly`). Nothing is put in doubt, so the Librarian's
+  silence does not let it go, and the Librarian is told it holds.
+- **Nothing held so is given up later in the turn, and nothing the Librarian passes in this call is given up in it.**
+  ADR-124's give-up at once (`plainly_asks_for`, unchanged) is not open to a thing the Librarian passes in this call, a
+  thing held for the whole reply by an earlier search of the turn, or a thing the Analyst also wrote among its wishes.
+  What is left of it is main's case of a limit an earlier search held without a word that the Librarian no longer
+  passes.
+- The record counts, each refusal once a turn (`TurnState.first_collision`): `collisions_held`, `collisions_asked`
+  and `collisions_given_up`. No words. One row in the eval report's "What the searches for books did".
 
-**What the review of the first version found:** it read "questioned" as "no refusing word in a clause that names the
-thing", with "I'd like" as asking. On refusals the Analyst wrote among its wishes that was a REGRESSION against main:
-"I would like to stay away from war", "I'd like to give romance a miss", "War? No thanks.", "hard pass", "sick of", "I
-loved War and Peace" (with a refusal from earlier in the chat) and others were questioned, and the Librarian's silence
-let them go. The narrow test above holds every one, on both lists and whether the Librarian passed the refusal once or
-never (`test_find_books_collisions.py`).
+**What the reviews found:**
+- First version (fbb5e201): "questioned" meant "no refusing word in a clause that names the thing", with "I'd like"
+  read as asking. On refusals among the wishes that was a regression against main: "I would like to stay away from
+  war", "I'd like to give romance a miss", "War? No thanks.", "hard pass", "I'm sick of war", "I loved War and Peace"
+  and others were questioned and let go by the Librarian's silence.
+- Second version (88e58f33): a structural hole. "Romance? No thanks. Something set in Paris." held romance in search
+  1; in search 2 the Analyst wrote the bare wish "romance", `passed_on` held the turn's limits (the refusal held
+  earlier), and the give-up at once read "Romance?" as plain: the book was offered even with the Librarian passing
+  romance in both calls. Mended by the firm holds above. It also read "I dont want romance" as asking (`_NO` knows
+  only "n't" with its apostrophe), and the open class of wordings beside an asking phrase ("I want romance gone", "I
+  want a romance. Scratch that.", "I want a war museum guide") was wide; the shape rules above close the reviewer's 15.
+
+**Why lists will not finish this:** release happens when the Librarian is silent in its second search, so a model's
+silence is read as a decision, and the reader's words are read by patterns. Every round of review found new wordings.
+A sturdier design would release a refusal only on the Librarian's explicit word: an argument of the tool naming what
+the reader took back. That changes the tool's declaration and the Librarian's instructions and is NOT built here.
 
 **Alternatives considered:**
-- **A, no change:** breaks promises today (S7 with war under `avoid`; M3, M4 when the Librarian is silent) and gives
-  M1's reader none of what they asked for.
+- **A, no change:** breaks promises today (S7 with war under `avoid`; M3, M4 when the Librarian is silent).
 - **B, the issue's first proposal (hold only what the latest message refuses, question the rest):** a refusal from
   earlier in the chat, passed by the Librarian, is let go by its silence when a wish only shares the word ("Something
-  set in Paris" beside "a romantic city", M4). `_held_back` (#416) reads M3 as no refusal, so B would also need a
-  clause reader. Why not: a wrong "taken back" breaks a promise; a wrong "held" costs a second message.
+  set in Paris" beside "a romantic city", M4). `_held_back` (#416) reads M3 as no refusal. Why not: a wrong "taken
+  back" breaks a promise; a wrong "held" costs a second message.
 
 **Consequences / residuals:**
-- What is still open: a message with an asking phrase right before the thing AND an avoiding turn of phrase that no
-  list holds ("I'd like a romance. War stories ruin my sleep" is safe, since nothing asks for war; "I want some war
-  stories, they make me ill" questions war). Then the refusal is asked about and a silent Librarian lets it go.
-- Held where the reader may have meant to ask: any message that refuses or compares anything ("I'd like a romance, no
-  gore"), a take-back without an asking phrase ("A romance would be lovely", "romance is fine now"), a genre written
-  with a capital ("I'd like some Fantasy"), words on the avoiding list used in a wish ("a romance to pass the time").
-  Each costs a second message.
+- Still questioned on an avoid path: a message with an asking phrase right before the thing, nothing after it but a
+  qualifying clause, no question mark and no listed wording, that still means a refusal. Run: "I want romance in the
+  bin" and "I want romance about as much as a toothache" are questioned ("in" and "about" end the asked-for words),
+  so a silent Librarian lets romance go. Any refusing wording missing from the lists matters only in that shape.
+- "I want romance 👎" with nobody passing romance is not a collision: GH #416's rule (on main) drops the Analyst's
+  own "romance" as the request itself, since "want" and "I" are empty words. A residual of #416.
+- Held where the reader may have meant to ask (each costs a second message): any message that refuses or compares
+  anything ("I'd like a romance, no gore"), a take-back without an asking phrase ("A romance would be lovely"), a
+  question ("How about a love story?"), a capitalised genre ("I'd like some Fantasy"), a listed word used in a wish
+  ("a romance to pass the time"), a second clause that mentions the thing, and every refusal among the wishes (M1, M5).
 - A refusal worded without naming the thing ("nothing about the fighting") is only asked about, as before.
-- A refusal the Analyst invents among its wishes is held for the reply (#433's filter covers only the avoid list), and
-  the Librarian is told; books with the thing are lost for that reply (M5).
 - No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"
   is still right for a questioned refusal; for a held one, going by a take-back is possible only in the next reply.

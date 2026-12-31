@@ -1,10 +1,10 @@
 """A refusal that a wish also names (GH #409, gap 2; ADR-143).
 
-Wherever the refusal was written (the Librarian's `avoid`, the Analyst's avoid list, or a refusal among its wishes), it
-may be questioned only when the reader's latest message plainly asks for the thing (`phrases.reader_asks_for`): then it
-is held in the first search, the Librarian is told, and a second search that leaves it out lets it go. In every other
-case it holds for the whole reply, the Librarian is told that it holds, and its silence in a second search does not let
-it go.
+A refusal on an avoid list (the Librarian's `avoid`, the Analyst's avoid list) may be questioned only when the reader's
+latest message plainly asks for the thing (`phrases.reader_asks_for`): then it is held in the first search, the Librarian
+is told, and a second search that leaves it out lets it go. A refusal the Analyst wrote among its wishes is never
+questioned, as on main. In every other case it holds for the whole reply, the Librarian is told that it holds, and
+nothing in the turn lets it go: not its silence in a second search, not the give-up at once.
 """
 
 from __future__ import annotations
@@ -204,17 +204,31 @@ ASKS = [
 
 
 @pytest.mark.parametrize("librarian", LIBRARIAN)
-@pytest.mark.parametrize("path", WAR_PATHS)
 @pytest.mark.parametrize(("thing", "message"), ASKS)
-def test_a_refusal_is_asked_about_when_the_message_plainly_asks_for_the_thing(
-    look, lines, thing, message, path, librarian
+def test_a_refusal_on_an_avoid_list_is_asked_about_when_the_message_plainly_asks_for_the_thing(
+    look, lines, thing, message, librarian
 ) -> None:
-    world, refused = _world(thing, path)
+    world, refused = _world(thing, "analyst's avoid")
     passed = [entry.format(thing=thing) for entry in LIBRARIAN[librarian]]
 
     first, second = _two_searches(look, world, message, passed)
 
     _assert_asked(refused, thing, first, second, lines())
+
+
+@pytest.mark.parametrize("librarian", LIBRARIAN)
+@pytest.mark.parametrize(("thing", "message"), ASKS)
+def test_a_refusal_among_the_wishes_holds_even_when_the_message_asks_for_the_thing(
+    look, lines, thing, message, librarian
+) -> None:
+    """As on main: a refusal the Analyst wrote among its wishes is never questioned. Now the Librarian is told, and can
+    ask the reader; it costs them a second message (the recheck of PR #446)."""
+    world, refused = _world(thing, "among the wishes")
+    passed = [entry.format(thing=thing) for entry in LIBRARIAN[librarian]]
+
+    first, second = _two_searches(look, world, message, passed)
+
+    _assert_held(world, refused, thing, first, second, lines())
 
 
 def _torn_world() -> World:
@@ -225,22 +239,22 @@ def _torn_world() -> World:
     return World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=wishes))
 
 
-def test_m1_a_refusal_the_reader_never_made_is_asked_about_when_they_ask_for_the_thing(look, lines) -> None:
-    """The issue's own case: "torn between" asks for both. On main romance was held for the whole reply and the
-    Librarian heard of it only in the second search: the reader got no romance at all."""
+def test_m1_a_refusal_among_the_wishes_holds_and_the_librarian_is_told_at_once(look, lines) -> None:
+    """The issue's own case. On main romance was held for the whole reply and the Librarian heard of it only in the
+    second search. Now it is held as on main and the Librarian hears it in the first search, so it can ask: the cost of
+    never questioning a refusal among the wishes is the reader's second message (the recheck of PR #446)."""
     world = _torn_world()
 
     with look.turn(world, "I'm torn between a fantasy and a romance. Surprise me!"):
         first = find_books("A fantasy or a romance.")
         second = find_books("A romance after all.", avoid=[])
 
-    assert _all(first) == ["Fae Clue"] and "Stolen Hearts" not in json.dumps(first) and _avoided(first) == ["romance"]
-    assert len(first["unsettled"]) == 1 and '"romance"' in first["unsettled"][0] and ASKED in first["unsettled"][0]
-    assert _all(second) == ["Stolen Hearts"] and _avoided(second) == [] and "unsettled" not in second
-    assert _wished(second) == ["fantasy", "a romance or a mystery"]
-    assert not any(_must_not(world, "romance")[3:])  # the second search's web is not told to refuse it
+    assert _all(first) == ["Fae Clue"] and "Stolen Hearts" not in json.dumps([first, second])
+    assert _avoided(first) == ["romance"] == _avoided(second)
+    assert len(first["unsettled"]) == 1 and '"romance"' in first["unsettled"][0] and HELD in first["unsettled"][0]
+    assert _wished(second) == ["non-romance fantasy", "a romance or a mystery"]
     one, two = lines()
-    assert _counts(one) == (0, 1, 0) and _counts(two) == (0, 0, 0)
+    assert _counts(one) == (1, 0, 0) and _counts(two) == (0, 0, 0)
     assert one["request"]["ideas_refused"] == 0
 
 
@@ -271,8 +285,8 @@ def test_a_refusal_asked_about_stands_when_the_librarian_passes_it_again(look) -
 # --- what is read: the reader's own message, not the Librarian's words for it ---------------------------------------------
 
 
-@pytest.mark.parametrize("path", WAR_PATHS)
-def test_the_readers_message_decides_when_the_librarians_request_says_otherwise(look, lines, path) -> None:
+def test_the_readers_message_decides_when_the_librarians_request_says_otherwise(look, lines) -> None:
+    path = "analyst's avoid"
     world, refused = _world("war", path)
     first, second = _two_searches(
         look, world, "War? No thanks. Something set in post-war Britain.", [], request="I want a war novel this time."
@@ -304,12 +318,137 @@ def test_the_give_up_at_once_does_not_read_id_like_as_asking(look, lines) -> Non
 
 
 def test_the_give_up_at_once_is_counted_apart(look, lines) -> None:
+    """What is left of it, as on main: a limit the first search held without a word, which the Librarian does not pass
+    again, given up when a wish is that thing and the reader's message plainly asks for it."""
+    world = World(
+        Library([vault("Stolen Hearts", genres=("Romance",)), vault("Clean")]), brainstorm(CLOSE, OTHER, STRETCH)
+    )
+
+    with look.turn(world, "A romance, please"):
+        first = find_books("One.", avoid=["romance"])
+        world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"])
+        second = find_books("A romance.", avoid=[])
+
+    assert "Stolen Hearts" not in json.dumps(first) and "unsettled" not in first
+    assert _all(second) == ["Stolen Hearts"] and _avoided(second) == [] and GIVEN_UP in second["unsettled"][0]
+    assert [_counts(line) for line in lines()] == [(0, 0, 0), (0, 0, 1)]
+
+
+# --- nothing held under this rule is given up later in the turn (the recheck of PR #446) ------------------------------
+
+
+@pytest.mark.parametrize(
+    "passes", [["romance", "romance"], ["romance", None], [None, None]], ids=["both", "first", "never"]
+)
+@pytest.mark.parametrize("path", WAR_PATHS)
+def test_a_refusal_held_in_the_first_search_is_not_given_up_in_the_second(look, lines, path, passes) -> None:
+    """At 88e58f33: held in search 1; in search 2 the Analyst wrote the bare wish "romance", the give-up at once read
+    "Romance?" as plain, and the book was offered even with the Librarian passing romance in both calls."""
+    world, refused = _world("romance", path)
+
+    with look.turn(world, "Romance? No thanks. Something set in Paris."):
+        first = find_books("Something in Paris.", avoid=[passes[0]] if passes[0] else [])
+        world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"])
+        second = find_books("Another.", avoid=[passes[1]] if passes[1] else [])
+
+    assert refused not in json.dumps([first, second]) and _all(first) == ["Clean"]
+    assert _avoided(first) == ["romance"] == _avoided(second)
+    assert HELD in first["unsettled"][0] and HELD in second["unsettled"][0]
+    assert all(GIVEN_UP not in note for answer in (first, second) for note in answer["unsettled"])
+    assert [_counts(line) for line in lines()] == [(1, 0, 0), (0, 0, 0)]  # held once, never given up
+
+
+@pytest.mark.parametrize("message", ["Actually, a romance would be nice now", "A romance, please", "I want Romance."])
+def test_a_refusal_the_librarian_passes_in_this_call_is_not_given_up_in_this_call(look, lines, message) -> None:
+    """Whatever the message says: passing it is the Librarian's word that it stands."""
     world = World(
         Library([vault("Stolen Hearts", genres=("Romance",)), vault("Clean")]),
         brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"]),
     )
 
-    first, second = _two_searches(look, world, "A romance, please", ["romance"])
+    answer = look(world, "Their next book.", message=message, avoid=["romance"])
 
-    assert "Stolen Hearts" in _all(first) and _avoided(first) == [] and GIVEN_UP in first["unsettled"][0]
-    assert [_counts(line) for line in lines()] == [(0, 0, 1), (0, 0, 0)]
+    assert "Stolen Hearts" not in json.dumps(answer) and _avoided(answer) == ["romance"]
+    assert HELD in answer["unsettled"][0] and _counts(lines()[0]) == (1, 0, 0)
+
+
+# --- the shape of an ask, at the level of the tool ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I dont want romance. Something set in Paris.",  # a contraction without its apostrophe
+        "A romance set in Paris.",  # no asking phrase
+        "I want Romance set in Paris.",  # capitalised: a title or a name
+        'I want "Romance in Paris" again.',  # quoted
+        "I'd like to read romance in Paris.",  # "like to" asks for nothing
+        "I want post-war romance? No.",  # a question
+        "I want a romance set in Paris. " + "Something else. " * 130,  # longer than the Analyst reads
+    ],
+    ids=["dont", "no asking phrase", "capital", "quoted", "like to", "question", "too long"],
+)
+def test_a_message_that_does_not_plainly_ask_holds_the_refusal_at_the_tool(look, lines, message) -> None:
+    world, refused = _world("romance", "analyst's avoid")
+
+    first, second = _two_searches(look, world, message, ["romance"])
+
+    _assert_held(world, refused, "romance", first, second, lines())
+
+
+@pytest.mark.parametrize(
+    ("message", "asks"),
+    [
+        ("I want post-war fiction", False),  # joined to another word, right after the asking phrase
+        ("I want war fiction", True),
+        ("I want something set in a war", False),  # past a word where the asked-for words stop
+        ("I want one two three four five six seven eight war", False),  # past the eight words read
+        ("I want one two three four five six seven war", True),
+    ],
+)
+def test_the_words_an_asking_phrase_governs_at_the_tool(look, lines, message, asks) -> None:
+    world, refused = _world("war", "analyst's avoid")
+
+    first, second = _two_searches(look, world, message, ["war"])
+
+    if asks:
+        _assert_asked(refused, "war", first, second, lines())
+    else:
+        _assert_held(world, refused, "war", first, second, lines())
+
+
+RECHECK = [
+    "I'd like romance gone.",
+    "I want romance gone from my reading.",
+    "I want barely any romance.",
+    "I want little romance.",
+    "I want war stories to stop showing up.",
+    "I want a romance. Scratch that.",
+    "More romance, really? Ugh.",
+    "I want romance... just kidding.",
+    "My wife thinks I want a romance. She's wrong.",
+    "Any more romance and I'll quit",
+    "Do I want a romance? Doubt it.",
+    "I want romance \N{THUMBS DOWN SIGN}",
+    "Want war? Me? Ha.",
+    "I want a war museum guide",
+    "something with war paint",
+]
+
+
+@pytest.mark.parametrize("librarian", LIBRARIAN)
+@pytest.mark.parametrize("message", RECHECK)
+def test_the_recheck_messages_hold_on_the_avoid_path(look, lines, message, librarian) -> None:
+    """The recheck of PR #446 at 88e58f33: wordings that mention the thing beside an asking phrase but do not ask."""
+    thing = "war" if "war" in message.lower() else "romance"
+    world, refused = _world(thing, "analyst's avoid")
+    passed = [entry.format(thing=thing) for entry in LIBRARIAN[librarian]]
+
+    first, second = _two_searches(look, world, message, passed)
+
+    if message.endswith("👎") and not passed:
+        # Not a collision: GH #416's rule, as on main, drops the Analyst's own "romance" as the request itself, since
+        # "I want romance" says nothing else in words. A residual of #416 (ADR-143), not of this rule.
+        assert lines()[0]["request"]["avoid_of_the_request"] == 1 and "unsettled" not in first
+        return
+    _assert_held(world, refused, thing, first, second, lines())

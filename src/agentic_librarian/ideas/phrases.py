@@ -663,6 +663,7 @@ def plainly_asks_for(message: str, refusal: str) -> bool:
 # Turns of phrase that refuse or avoid, besides `_NO`, `_NON_ANY` and the comparing words of `_NOT_A_WISH`, which
 # `reader_asks_for` reads as well. One entry each, so that each has its test. A word here may also stand in a wish ("a
 # romance to pass the time", "a story over three generations"): then the refusal holds, which costs a second message.
+# The contractions are written out without their apostrophe: `_NO` reads "\w+n't", and a bare "\w+nt" is "want".
 AVOIDING = (
     r"stay(?:ing)? away",
     r"(?:steer|stay|keep)(?:ing)? clear",
@@ -680,6 +681,28 @@ AVOIDING = (
     r"nope",
     r"nah",
     r"over",
+    r"dont",
+    r"didnt",
+    r"doesnt",
+    r"wont",
+    r"wouldnt",
+    r"cant",
+    r"isnt",
+    r"arent",
+    r"wasnt",
+    r"shouldnt",
+    r"neednt",
+    r"aint",
+    r"gone",
+    r"barely",
+    r"hardly",
+    r"little",
+    r"stop",
+    r"scratch",
+    r"kidding",
+    r"any ?more",
+    r"wrong",
+    r"doubt",
 )
 _AVOIDING = re.compile(
     "|".join([_NO.pattern, _NON_ANY.pattern, _NOT_A_WISH.pattern, *(rf"\b{entry}\b" for entry in AVOIDING)])
@@ -693,54 +716,79 @@ _ASKING = re.compile(
     r"|torn between)\b"
 )
 # Where the words that follow an asking phrase stop being what it asks for: "a romance set in Paris" asks for a
-# romance, "something set in post-war Britain" for something.
+# romance, "something set in post-war Britain" for something. A clause after the thing's may begin only so ("..., set
+# in Paris", "..., please").
 _NOT_THE_THING = _word_set("set in about with for from by to that which who where after before than on at of during")
+_QUALIFYING = _NOT_THE_THING | {"please"}
+# What may follow the thing among the words asked for: a kind of book ("a war novel") or a time ("this time"). Anything
+# else makes the thing a part of something else ("a war museum guide", "war paint"). "Or" and "and" begin another wish.
+_AFTER_THE_THING = _word_set("time now today tonight again next fiction series")
 _THING_WORDS = 8
-_CLAUSES = re.compile(r"[.,;:!?\n]")
+_CLAUSES = re.compile(r"[.,;:!\n]")
 _QUOTED = re.compile(r"[\"“”][^\"“”]*[\"“”]")
+# In place of a word that cannot be the thing nor follow it: a capitalised word (a title, a name), a joined word
+# ("post-war"), a sign without letters ("👎").
+_NO_WORD = "xnowordx"
 
 
 def reader_asks_for(message: str, refusal: str) -> bool:
     """Whether the reader's latest message asks for the thing a refusal names, so plainly that the refusal may be
     questioned (GH #409, rule C, ADR-143). Narrow on purpose: whenever this says no, the refusal holds for the reply.
+    Only for a refusal on an avoid list: one among the Analyst's wishes always holds, as on main.
 
-    All of these: no turn of phrase anywhere in the message refuses, avoids or compares (`_AVOIDING`, whatever it names);
-    and in one clause an asking phrase (`_ASKING`, or "I'd like" but never "like to") is followed by words that name the
-    thing as words of their own: not inside a longer word ("post-war", "romantic"), not in quotes, not capitalised
-    after the clause's first word ("War and Peace"). A bare mention never asks ("War? ...", "set in post-war Britain").
-
-    Residuals: an avoiding phrase not in the lists ("not for me" is caught by "not"; "romance makes me ill" is not)
-    lets a refusal be questioned when, in the same message, an asking phrase governs the thing; a genre the reader
-    capitalises ("I'd like some Fantasy") holds.
+    All of these:
+    - the message is no longer than the Analyst reads, and has no question mark ("Do I want a romance? Doubt it.");
+    - no turn of phrase anywhere in it refuses, avoids or compares (`_AVOIDING`), whatever it names;
+    - exactly one clause mentions the thing, in any form ("post-war" and "romantic" count as mentions), and in it an
+      asking phrase (`_ASKING`, or "I'd like" but never "like to") is followed, within `_THING_WORDS` words and before
+      a word of `_NOT_THE_THING`, by the thing as a word of its own: not joined to another, not in quotes, not
+      capitalised ("War and Peace"), and followed by nothing but a kind of book or a time (`_AFTER_THE_THING`);
+    - every clause after it begins with a word that qualifies the wish (`_QUALIFYING`) or is empty.
+    A bare mention never asks ("set in post-war Britain", "I loved War and Peace").
     """
-    if len(message) > MAX_REQUEST_CHARS:
+    if len(message) > MAX_REQUEST_CHARS or "?" in message:
         return False
-    text = _QUOTED.sub(" ", message.replace("’", "'").translate(_DASHES))
-    lowered = _ASKING_LIKE.sub("want", text.lower())
-    if _AVOIDING.search(lowered):
+    text = _ASKING_LIKE.sub("want", _QUOTED.sub(" ", message.replace("’", "'").translate(_DASHES)))
+    if _AVOIDING.search(text.lower()):
         return False
-    thing = refused_thing(refusal, same=False)
-    return any(_asked_in(clause, thing) for clause in _CLAUSES.split(_ASKING_LIKE.sub("want", text)))
+    mentioned, thing = refused_thing(refusal), refused_thing(refusal, same=False)
+    clauses = _CLAUSES.split(text)
+    naming = [n for n, clause in enumerate(clauses) if mentioned <= frozenset(words(clause))]
+    if len(naming) != 1:
+        return False
+    after = [clause.split()[:1] for clause in clauses[naming[0] + 1 :]]
+    if any(first and first[0].lower() not in _QUALIFYING for first in after):
+        return False
+    return _asked_in(clauses[naming[0]], thing)
 
 
 def _asked_in(clause: str, thing: frozenset[str]) -> bool:
-    """Whether an asking phrase in one clause is followed by words that name the thing (`reader_asks_for`)."""
+    """Whether an asking phrase in one clause is followed by the thing, as `reader_asks_for` reads it."""
     for asking in _ASKING.finditer(clause.lower()):
         named: list[str] = []
         for token in clause[asking.end() :].split()[:_THING_WORDS]:
             bare = token.strip("'()[]")
             if bare.lower() in _NOT_THE_THING:
                 break
-            if not bare[:1].isupper():  # a title, or a name
-                named.append(bare.lower())
+            plain = bare and re.search(r"[^\W_]", bare) and not bare[:1].isupper() and "-" not in bare
+            named.append(bare.lower() if plain else _NO_WORD)
         rewritten = " ".join(named)
         for pattern, one_word in _REWRITTEN:
             rewritten = pattern.sub(one_word, rewritten)
-        # "Post-war" is not war: a word joined to another is no word of its own.
-        alone = " ".join(word for word in rewritten.split() if "-" not in word)
-        if thing <= frozenset(words(alone, same=False)):
-            return True
+        said = rewritten.split()
+        for at, word in enumerate(said):
+            if frozenset(words(word, same=False)) == thing and _only_a_kind_after(said[at + 1 :]):
+                return True
     return False
+
+
+def _only_a_kind_after(rest: list[str]) -> bool:
+    for word in rest:
+        if word in ("or", "and"):
+            return True
+        if words(word, same=False) and word not in _AFTER_THE_THING:
+            return False
+    return True
 
 
 # As much of the reader's message as the Analyst reads (`ideas.analyst.MAX_MESSAGE_CHARS`): a longer text may hold a
