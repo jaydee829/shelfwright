@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from agentic_librarian.scouts import open_library
-from test.unit.test_access_deploy_wiring import _flag
+from test.unit.test_access_deploy_wiring import _env_pairs
 
 REPO = Path(__file__).resolve().parents[2]
 ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
@@ -17,7 +17,7 @@ RESERVED = re.compile(r"(^|\.)(example(\.(com|net|org))?|invalid|test|localhost)
 
 
 def _env() -> dict[str, str]:
-    return dict(pair.split("=", 1) for pair in _flag("set-env-vars").split(","))
+    return dict(pair.split("=", 1) for pair in _env_pairs())
 
 
 def test_the_contact_comes_from_a_repo_variable_and_may_be_empty():

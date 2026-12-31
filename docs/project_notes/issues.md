@@ -12,6 +12,17 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-31 - GH #190 slice 7 S3: the deploy mounts the Claude web chat's two secrets only behind a repo Variable
+- **Status**: In review (branch `feat/190-web-deploy-wiring`). Workflow and tests only; no Variable set, no secret
+  created, no deploy run.
+- **Description**: `deploy.yml` appends the two secrets and the preset behind `CLAUDE_WEB_SECRETS == 'enabled'`;
+  unset, the rendered flags equal the earlier ones (pinned). Five deploy-shape tests now split `--set-env-vars` after
+  taking the opt-in blocks out (`test_access_deploy_wiring._env_pairs`). Runbook
+  `docs/runbooks/claude-web-chat-switch-on.md`, the owner's steps, after S4 and S5.
+- **Notes**: the key is not stripped by the app (`claude_chat.py`), unlike the list and the preset: the runbook puts it
+  in without a newline. A strip in the app would remove that trap.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+
 ### 2026-12-30 - GH #433: a refusal only the Analyst wrote, which nobody gave, is not applied
 - **Status**: In review (branch `fix/433-invented-refusal`). No paid call, no eval run.
 - **Description**: `cycle._without_refusals_nobody_gave` keeps an Analyst refusal only when it shares a word with the
