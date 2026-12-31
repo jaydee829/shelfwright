@@ -405,6 +405,9 @@ def test_10_cancelling_the_turn_stops_further_model_calls(harness: BackendHarnes
 
 
 def test_11_a_provider_failure_carries_no_secret(harness: BackendHarness) -> None:
+    """What it searches: the raised error (text, repr, args, attributes, chain, printed traceback) and the usage rows.
+    Not log records: those are `test_api_chat_claude_fallback.py::
+    test_the_key_and_the_readers_words_are_in_no_log_error_span_row_or_frame_of_a_failing_turn`'s."""
     if not harness.handed_a_credential:
         pytest.skip("this backend is handed no credential in this arc (appendix H, item 11)")
     # The provider's own error quotes the key (the Claude harness's `Fail` is a 401 whose message holds it).
@@ -421,6 +424,8 @@ def test_11_a_provider_failure_carries_no_secret(harness: BackendHarness) -> Non
 
 
 def test_12_the_spans_produce_the_expected_eval_records(harness: BackendHarness, tmp_path: Path) -> None:
+    """On Claude: the eval record, the metered rows, and a key search of the record, the rows and the files under the
+    probe's scratch folder (the trace store). Not log records."""
     if harness.name == "gemini":
         pytest.skip(
             "run in its own process by test_evals_runner.py::"

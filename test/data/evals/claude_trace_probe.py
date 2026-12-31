@@ -8,7 +8,8 @@ wire (the SDK's own HTTP client factories point at a mock transport: the Librari
 the Critic answers), and the database layer, as in the Gemini probe.
 
 Usage: ``python claude_trace_probe.py <scratch dir>``. Prints one JSON object on its last line, with ``key_seen``:
-whether the canary key turned up in the record, the trace store or anything the probe printed.
+whether the canary key turned up in the record, the metered rows, or the files under the scratch folder (the trace
+store). Log records are not searched here.
 """
 
 from __future__ import annotations

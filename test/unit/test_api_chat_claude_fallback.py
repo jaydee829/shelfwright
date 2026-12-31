@@ -28,7 +28,7 @@ from agentic_librarian.chat import turn as chat_turn
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError
 from agentic_librarian.chat.transcript import TurnContext
 from test.unit import claude_wire as cw
-from test.unit.chat_conformance import CONVERSATION, REPLY, USER, Fail, Reply
+from test.unit.chat_conformance import CONVERSATION, REPLY, USER, CallTools, Fail, Reply
 from test.unit.test_api_chat_claude_route import (
     KEY,
     KEY_MARK,
@@ -190,6 +190,58 @@ def test_a_key_failure_or_a_rate_limit_before_any_tool_falls_back_to_gemini_and_
     assert kind not in json.dumps([d for e, d in frames if e == "notice"])
 
 
+def test_a_fallback_turn_with_the_new_cycle_on_asks_every_helper_of_find_books_on_gemini(
+    mesh, opened, monkeypatch
+) -> None:
+    """The turn's search state names the provider its helpers ask (`TurnState.provider`). It was made for Claude; a
+    fallback switches it to Gemini, or `find_books` would ask a Claude helper whose turn context is gone and quietly
+    find nothing. Every helper behind it (the ideas Analyst, one web request for each idea, the cycle's Critic) is
+    asked through Gemini's provider with Gemini's models; no Claude helper is asked; the rows are Gemini's."""
+    from agentic_librarian.agents import helpers
+    from test.unit.find_books_harness import SOURCE, THREE, FindBooks, World, siege, vault, web_book
+    from test.unit.ideas_harness import READER, Library
+    from test.unit.test_api_chat_claude_route import _client
+
+    monkeypatch.setenv("CHAT_IDEAS", "on")
+    monkeypatch.setenv("CHAT_CYCLE_CRITIC", "on")
+    made = World(
+        Library([vault(), siege()]), THREE, web={"garden memoir": [web_book("Roses")]}, sources={"Roses": SOURCE}
+    )
+    FindBooks(monkeypatch).install(made)
+    providers: list[str] = []
+
+    def claude_trap(request):
+        raise AssertionError(f"a Claude helper was asked on a fallback turn: {request.helper}")
+
+    def registered(provider: str):
+        providers.append(provider)
+        return made.run if provider == "gemini" else claude_trap
+
+    monkeypatch.setattr(helpers, "_registered", registered)
+    claude = Wire()
+    claude.seat(monkeypatch)
+    _allow(monkeypatch, READER)
+    claude.claude.scripts["Librarian"] = list(FAILURES["key_invalid"][0])
+    mesh.script(
+        "Librarian",
+        [
+            CallTools((("find_books", {"request": "A heist with a crew.", "avoid": ["romance"]}),), 10, 1),
+            Reply(REPLY, 12, 2),
+        ],
+    )
+
+    body = _post(_client(monkeypatch, READER), MESSAGE)
+
+    assert NOTICE_FRAME in body and frames_of(body)[-2:] == [("text", {"text": REPLY}), ("done", {})]
+    assert [route.provider for route in opened.routes] == ["claude", "gemini"]
+    asked = sorted(request.helper for request in made.asked)
+    assert asked == ["Analyst", "Critic", "Explorer", "Explorer", "Explorer"]
+    assert set(providers) == {"gemini"} and len(providers) == len(made.asked)
+    assert not [request.model for request in made.asked if request.model and request.model.startswith("claude")]
+    assert all(request.model for request in made.asked)
+    assert {(r.vendor, r.key_source) for r in mesh.rows} == {("gemini", "app")}
+
+
 @pytest.mark.parametrize("name", STOPS)
 def test_a_busy_or_failing_provider_at_the_start_stops_with_its_kind(
     client, mesh, opened, wire: Wire, name: str
@@ -234,8 +286,8 @@ def test_a_route_that_cannot_start_falls_back_as_unavailable(
     assert "ANTHROPIC_LOG" not in body and "CLAUDE_MAX_OUTPUT_TOKENS" not in body
 
 
-def test_the_eval_route_never_falls_back(mesh, monkeypatch, request: pytest.FixtureRequest, wire: Wire) -> None:
-    """A plan without a fallback (the eval's, and every turn but an allow-listed web turn) stays failed."""
+def test_the_web_backend_with_no_fallback_route_on_its_plan_stays_failed(mesh, wire: Wire) -> None:
+    """The registry's web backend, opened for a plan that names no fallback route: the failure is raised as it came."""
     from agentic_librarian.chat import backend as chat_backend
 
     wire.claude.scripts["Librarian"] = [cw.error(401, "authentication_error", "invalid")]
@@ -249,6 +301,115 @@ def test_the_eval_route_never_falls_back(mesh, monkeypatch, request: pytest.Fixt
         asyncio.run(chat_turn.run_turn(plan, MESSAGE, USER, open_conversation=chat_backend.open_backend))
 
     assert raised.value.kind == "key_invalid" and mesh.received() == [] and mesh.stored == []
+
+
+def test_the_evals_own_opener_never_falls_back(mesh, wire: Wire, monkeypatch) -> None:
+    """The eval's opener (`evals.runner.open_eval_conversation` with `CHAT_PROVIDER=claude`) on the eval's plan
+    (`eval_plan`): a key failure before any tool stays failed, Gemini is never opened, nothing is stored."""
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.evals import runner as eval_runner
+
+    monkeypatch.setenv(eval_runner.PROVIDER_SETTING, "claude")
+    monkeypatch.setenv(claude_chat.KEY_SETTING, KEY)
+    monkeypatch.setenv("LIBRARIAN_MODEL", "claude-haiku-5-5")  # an eval configuration names Claude's models
+    monkeypatch.setattr(style_tags, "load_strict", lambda: None)
+    wire.claude.scripts["Librarian"] = [cw.error(401, "authentication_error", "invalid")]
+    _gemini_answers(mesh)
+    made = chat_turn.TurnPlan(ctx=TurnContext(conversation_id=CONVERSATION, history=[]), note="", turn_id=uuid4())
+    plan = eval_runner.eval_plan(made)
+    assert plan.route.provider == "claude" and plan.fallback is None
+    opened: list[str] = []
+
+    async def opener(turn_request):
+        conversation = await eval_runner.open_eval_conversation(turn_request)
+        opened.append(type(conversation).__name__)
+        return conversation
+
+    with pytest.raises(ChatBackendError) as raised:
+        asyncio.run(chat_turn.run_turn(plan, MESSAGE, USER, open_conversation=opener))
+
+    assert raised.value.kind == "key_invalid"
+    assert opened == ["ClaudeConversation"] and mesh.received() == [] and mesh.stored == []
+
+
+def test_the_evals_backend_has_no_web_limits(monkeypatch) -> None:
+    """Pinned directly, not by accident: the eval's `ClaudeChatBackend` has no ceilings, no turn deadline, and never
+    turns a refusal into `unavailable` (its `ValueError` stays one)."""
+    from agentic_librarian.agents import runtime
+    from agentic_librarian.chat.backend import TurnRequest
+
+    assert claude_chat.ClaudeChatBackend.limits is None
+    assert claude_chat.ClaudeWebChatBackend.limits == claude_chat.WebLimits()
+    monkeypatch.setenv(claude_chat.KEY_SETTING, KEY)
+    request = TurnRequest(
+        user_id=str(USER), session_id=CONVERSATION.hex, history=[], on_event=None, route=claude_chat.CLAUDE_APP_ROUTE
+    )
+    conversation = asyncio.run(claude_chat.ClaudeChatBackend().open(request))
+    assert conversation._limits is None
+
+    # A turn: no run_config is handed to the runner, and no deadline wraps it.
+    seen: dict = {}
+
+    async def no_turn(**kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop here")
+
+    timeouts: list = []
+    real_timeout = asyncio.timeout
+    monkeypatch.setattr(runtime, "astart_conversation", no_turn)
+    monkeypatch.setattr(asyncio, "timeout", lambda *a, **k: timeouts.append(a) or real_timeout(*a, **k))
+    with pytest.raises(RuntimeError, match="stop here"):
+        asyncio.run(conversation.asend("hi"))
+    assert "run_config" not in seen and seen["session_id"] == CONVERSATION.hex
+    assert timeouts == []
+
+    # A refusal of its settings, or a client that will not build, stays a ValueError.
+    bad = TurnRequest(
+        user_id=str(USER),
+        session_id=CONVERSATION.hex,
+        history=[],
+        on_event=None,
+        route=claude_chat.Route("claude", "app", models=(("librarian", "gemini-3.5-flash-lite"),)),
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(claude_chat.ClaudeChatBackend().open(bad))
+
+    async def refused(*_args, **_kwargs):
+        raise ValueError("ANTHROPIC_LOG is set")
+
+    monkeypatch.setattr(claude_client, "make_async_client", refused)
+    with pytest.raises(ValueError, match="ANTHROPIC_LOG"):
+        asyncio.run(_asend_eval(request))
+
+
+async def _asend_eval(request) -> str:
+    conversation = await claude_chat.ClaudeChatBackend().open(request)
+    return await conversation.asend("hi")
+
+
+def test_a_typed_failure_on_a_gemini_route_turn_has_no_kind_on_its_frame() -> None:
+    """The rule is the route's, not an accident of what Gemini raises: a Gemini-route turn whose backend raised a
+    `ChatBackendError` (a fake: Gemini's raises none today) still ends with today's frame."""
+
+    class Failing:
+        async def asend(self, message: str) -> str:
+            raise ChatBackendError("key_invalid", "scripted", tools_ran=False)
+
+        def close(self) -> None:
+            return None
+
+    async def opener(_request):
+        return Failing()
+
+    plan = chat_turn.TurnPlan(ctx=TurnContext(conversation_id=CONVERSATION, history=[]), note="", turn_id=uuid4())
+    assert plan.route == GEMINI_APP_ROUTE and plan.fallback is None
+
+    async def frames() -> list[str]:
+        return [frame async for frame in stream.sse_turn(plan, MESSAGE, USER, open_conversation=opener)]
+
+    got = asyncio.run(frames())
+
+    assert got[-1] == f'event: error\ndata: {{"detail": "{FAILED}"}}\n\n'
 
 
 # --- 5. The ceilings --------------------------------------------------------------------------------------------
