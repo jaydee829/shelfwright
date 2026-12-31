@@ -119,7 +119,7 @@ Quoted where the owner decided.
 |---|---|---|---|
 | `CLAUDE_WEB_ALLOWED_USERS` | Secret Manager secret `librarian-claude-web-allow`, mounted as an env var | Comma-separated Shelfwright account ids (`users.id`, UUIDs) | nobody: every turn on Gemini |
 | `CLAUDE_CHAT_API_KEY` | Secret Manager secret `librarian-claude-chat-key`, mounted as an env var (the name the Claude route already reads, `claude_chat.py:85`) | The owner's Anthropic API key | no Claude turn for anyone |
-| `CLAUDE_WEB_PRESET` | env var, set by the deploy only when enabled, from the repo Variable `CLAUDE_WEB_PRESET` | One of the owner's three presets (decision 4, 16 Dec): `economy`, `balanced` or `best`, lower case and exact; the table is `core.claude_models.PRESETS`, which #192's Settings choice will use too | `economy` (the only preset run on this route so far; the design's default, Balanced, waits for the comparison) |
+| `CLAUDE_WEB_PRESET` | env var, set by the deploy only when enabled, from the repo Variable `CLAUDE_WEB_PRESET` | One of the owner's three presets (decision 4, 16 Dec): `economy`, `balanced` or `best`, surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; the table is `core.claude_models.PRESETS`, which #192's Settings choice will use too | `economy` (the only preset run on this route so far; the design's default, Balanced, waits for the comparison) |
 | `CLAUDE_WEB_SECRETS` | repo Variable (not a runtime setting) | `enabled` mounts the two secrets and sets `CLAUDE_WEB_PRESET` | the deploy's flags are byte-identical to today's |
 
 The presets (corrected on 31 Dec at the owner's word; the first draft had one model for all roles):
@@ -130,7 +130,7 @@ The presets (corrected on 31 Dec at the owner's word; the first draft had one mo
 | balanced | Sonnet 5.5 | Haiku 5.5 | Sonnet 5.5 | Haiku 5.5 |
 | best | Opus 5.5 | Haiku 5.5 | Opus 5.5 | Haiku 5.5 |
 
-The design names only the Librarian and the Critic for Best; its Analyst and Explorer stay as in Balanced.
+The design names only the Librarian and the Critic for Best; its Analyst and Explorer stay as in Balanced. A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
 
 Not an `ANTHROPIC_*` name anywhere (the SDK reads those itself). `CLAUDE_THINKING`, `CLAUDE_PROMPT_CACHE`,
 `CLAUDE_MAX_OUTPUT_TOKENS` stay unset in production (thinking off where the model allows, caching on, the floor).
@@ -523,7 +523,7 @@ In order, each on his word, after S1 to S5 are merged (O5 belongs to S4's merge)
   CRLF and spaces around the whole or an entry are stripped; a trailing, leading or doubled comma, `;`, a newline or a
   space as separator, quotes, a JSON list, a BOM or a zero-width character void the WHOLE list (one warning; every
   turn, his included, is Gemini with no reason shown).
-  Through the Cloud SQL proxy, a read-only query of his through the Cloud SQL proxy, a read-only query of his
+  Through the Cloud SQL proxy, a read-only query of his
   own account id piped straight in:
   `psql "$DATABASE_URL" -tA -c "select id from users where email = lower('<his sign-in email>')" | tr -d '\n' |
   gcloud secrets create librarian-claude-web-allow --replication-policy=automatic --data-file=-`

@@ -212,10 +212,12 @@ def test_no_key_is_gemini_saying_why(key: str | None, caplog) -> None:
     "more",
     [
         {"CLAUDE_WEB_PRESET": "Balanced"},
-        {"CLAUDE_WEB_PRESET": " economy"},
-        {"CLAUDE_WEB_PRESET": "economy "},
+        {"CLAUDE_WEB_PRESET": "BALANCED"},
+        {"CLAUDE_WEB_PRESET": " Best\n"},
+        {"CLAUDE_WEB_PRESET": "economy,best"},
+        {"CLAUDE_WEB_PRESET": "economy\u200b"},  # a zero-width space is no whitespace: still refused
+        {"CLAUDE_WEB_PRESET": "\ufeffeconomy"},  # nor a byte-order mark
         {"CLAUDE_WEB_PRESET": "standard"},
-        {"CLAUDE_WEB_PRESET": "   "},
         {"CLAUDE_WEB_PRESET": "claude-haiku-5-5"},
         {"CLAUDE_WEB_PRESET": "gemini-3.5-flash-lite"},
         {"ANTHROPIC_LOG": "debug"},
@@ -262,8 +264,24 @@ def test_the_presets_are_the_designs_three_on_models_the_route_runs() -> None:
     assert claude_models.WEB_PRESET == "economy"  # until the comparison decides; the design's default is Balanced
 
 
-@pytest.mark.parametrize("preset", [None, "", "economy", "balanced", "best"])
-def test_the_preset_setting_picks_each_roles_model_and_the_agents_settings_are_never_read(preset: str | None) -> None:
+@pytest.mark.parametrize(
+    ("preset", "picked"),
+    [
+        (None, "economy"),
+        ("", "economy"),
+        ("   ", "economy"),
+        ("economy", "economy"),
+        ("balanced", "balanced"),
+        ("best", "best"),
+        # Stripped, as the list is (a pasted Variable keeps its newline), and not lower-cased.
+        ("economy\n", "economy"),
+        (" best ", "best"),
+        ("balanced\r\n", "balanced"),
+    ],
+)
+def test_the_preset_setting_picks_each_roles_model_and_the_agents_settings_are_never_read(
+    preset: str | None, picked: str
+) -> None:
     more = {} if preset is None else {"CLAUDE_WEB_PRESET": preset}
     settings = Reads(
         _settings(str(OWNER), LIBRARIAN_MODEL="gemini-3.5-flash-lite", GEMINI_MODEL="gemini-3.1-flash-lite", **more)
@@ -271,7 +289,7 @@ def test_the_preset_setting_picks_each_roles_model_and_the_agents_settings_are_n
 
     choice = routing.web_route(OWNER, settings)
 
-    assert dict(choice.route.models) == DESIGN_PRESETS[preset or "economy"]
+    assert dict(choice.route.models) == DESIGN_PRESETS[picked]
     assert [role for role, _model in choice.route.models] == list(claude_models.ROLES)
     assert not {"LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL", "GEMINI_MODEL"} & set(settings.read)
 
@@ -304,6 +322,47 @@ def test_a_failed_warm_up_is_tried_once_more_on_the_first_listed_turn_then_gemin
             route=GEMINI_APP_ROUTE, unavailable="warm_failed"
         )
     assert len(tried) == 1  # one more try, not one a turn
+
+
+@pytest.mark.parametrize("loads", [True, False], ids=["loads", "fails"])
+def test_listed_turns_that_overlap_the_second_try_wait_for_it_and_take_its_answer(monkeypatch, loads: bool) -> None:
+    """Three listed turns at once after a failed start-up: one import, and all three get what it gave."""
+    import threading
+    import time
+
+    routing._Warm.failed = True
+    imports: list[str] = []
+    started = threading.Event()
+
+    def slow_import(name: str) -> None:
+        imports.append(name)
+        started.set()
+        time.sleep(0.3)
+        if not loads:
+            raise ImportError("still broken")
+
+    monkeypatch.setattr(routing.importlib, "import_module", slow_import)
+    choices: list = []
+
+    def turn() -> None:
+        choices.append(routing.web_route(OWNER, _settings(str(OWNER))))
+
+    first = threading.Thread(target=turn)
+    first.start()
+    assert started.wait(5)  # the retry is under way; the other two arrive while it runs
+    others = [threading.Thread(target=turn) for _ in range(2)]
+    for thread in others:
+        thread.start()
+    for thread in (first, *others):
+        thread.join(10)
+
+    assert imports[:1] == [routing._WARM_MODULES[0]] and len(imports) == (len(routing._WARM_MODULES) if loads else 1)
+    expected = (
+        routing.RouteChoice(route=CLAUDE_ROUTE, fallback=GEMINI_APP_ROUTE)
+        if loads
+        else routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable="warm_failed")
+    )
+    assert choices == [expected] * 3
 
 
 def test_a_second_try_that_loads_the_route_puts_the_listed_account_back_on_claude(monkeypatch) -> None:

@@ -84,7 +84,11 @@ def _warm_again() -> bool:
     """After a failed start-up warm-up, load the route once more, on the first allow-listed turn; True once loaded.
 
     Called from `web_route`, which runs in the chat endpoint's worker thread (a sync endpoint), off the event loop. Only
-    one try: a second failure leaves allow-listed accounts on Gemini until the instance is replaced.
+    one try for the instance: a second failure leaves allow-listed accounts on Gemini until the instance is replaced.
+    The try is made holding the lock, so a listed turn that arrives meanwhile waits for its result and takes the same
+    answer. What bounds that wait is the import itself: three modules read from the image's disk, no network, the same
+    work start-up does; listed turns are the allow-list's accounts alone, and the endpoint's worker threads (32) are not
+    held by anyone else's turn.
     """
     with _Warm.lock:
         if not _Warm.failed:
@@ -92,13 +96,13 @@ def _warm_again() -> bool:
         if _Warm.retried:
             return False
         _Warm.retried = True
-    try:
-        _import_route()
-    except Exception as error:  # noqa: BLE001 - the turn runs on Gemini
-        logger.warning("could not load the Claude route on a second try (%s)", type(error).__name__)
-        return False
-    _Warm.failed = False
-    return True
+        try:
+            _import_route()
+        except Exception as error:  # noqa: BLE001 - the turn runs on Gemini
+            logger.warning("could not load the Claude route on a second try (%s)", type(error).__name__)
+            return False
+        _Warm.failed = False
+        return True
 
 
 @functools.lru_cache(maxsize=8)

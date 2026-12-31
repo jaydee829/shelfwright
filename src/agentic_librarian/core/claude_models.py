@@ -43,7 +43,8 @@ ROLES: tuple[str, ...] = tuple(ROLE_SETTINGS)
 # Server configuration: the key Shelfwright's own Claude turns pay with (`agents/claude_chat.py` reads it when a turn
 # opens). Not an `ANTHROPIC_*` name, which the SDK and other tools read by themselves.
 KEY_SETTING = "CLAUDE_CHAT_API_KEY"
-# The web chat's Claude preset (GH #190 slice 7): one of `PRESETS`, exactly as written; unset or empty, `WEB_PRESET`.
+# The web chat's Claude preset (GH #190 slice 7): one of `PRESETS`, its name exact and lower case once surrounding
+# whitespace (a pasted newline) is stripped; unset, empty or blank, `WEB_PRESET`.
 PRESET_SETTING = "CLAUDE_WEB_PRESET"
 _HAIKU, _SONNET, _OPUS = "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"
 # The owner's three presets (decision 4 of 2026-12-16, the design's question 4): which model runs which agent. One
@@ -159,14 +160,16 @@ def preset_models(preset: str) -> dict[str, str]:
 
 
 def web_models(settings: Mapping[str, str]) -> dict[str, str]:
-    """The web chat's Claude models: the preset `CLAUDE_WEB_PRESET` names, `WEB_PRESET` when it is unset or empty.
+    """The web chat's Claude models: the preset `CLAUDE_WEB_PRESET` names, `WEB_PRESET` when it is unset or blank.
 
-    The agents' own settings (`LIBRARIAN_MODEL` ...) are never read: in production they name Gemini models.
+    Surrounding whitespace is stripped, as the allow-list's is (a Variable pasted with its newline); the name is then
+    compared exactly: "Best", "BALANCED" or "economy,best" name no preset. The agents' own settings (`LIBRARIAN_MODEL`
+    ...) are never read: in production they name Gemini models.
 
     Raises:
-        ValueError: When `CLAUDE_WEB_PRESET` names no preset (only the lower-case names, exactly as written).
+        ValueError: When `CLAUDE_WEB_PRESET` names no preset.
     """
-    return preset_models(settings.get(PRESET_SETTING) or WEB_PRESET)
+    return preset_models((settings.get(PRESET_SETTING) or "").strip() or WEB_PRESET)
 
 
 def route_setting_problems(settings: Mapping[str, str], models: Mapping[str, str]) -> list[str]:

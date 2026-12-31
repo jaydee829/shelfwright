@@ -1784,7 +1784,7 @@ source and the API documentation of 2026-12-29:
   list: one warning (a count, no id), and every turn, the listed account's included, is Gemini with no reason shown.
 - **Settings** (names only; none exists in production yet): `CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_CHAT_API_KEY`, to
   come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_PRESET`:
-  `economy` (the default when unset), `balanced` or `best`, lower case and exact (`core.claude_models.PRESETS`).
+  `economy` (the default when unset or blank), `balanced` or `best`: surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; a refused value puts the listed account on Gemini (`core.claude_models.PRESETS`). A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
   Never an `ANTHROPIC_*` name; never set `ANTHROPIC_LOG` (the route then refuses and the turn is Gemini's).
 - **A change to the list or the key needs a redeploy**: Secret Manager values are read when an instance starts.
 - **Memory:** with a list and a key set, every instance loads the Anthropic SDK and ADK's Anthropic module at start-up;

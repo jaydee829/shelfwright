@@ -11221,7 +11221,8 @@ Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbo
   exception → Gemini. The id compared is `AuthenticatedUser.id`; a string, hex or None never matches.
 - **`Route.models`**: `(role, model id)` pairs, empty by default; the repr of a route without models is unchanged. A
   route never carries a key. The web's models come from one of the owner's three presets (decision 4 of 2026-12-16),
-  named by `CLAUDE_WEB_PRESET` (`economy`, `balanced`, `best`, lower case and exact), from ONE table,
+  named by `CLAUDE_WEB_PRESET` (`economy`, `balanced`, `best`; surrounding whitespace stripped, then the lower-case
+  name exactly, so `Best` or `BALANCED` refuse), from ONE table,
   `core.claude_models.PRESETS`, which #192's Settings choice is to use too (`preset_models`):
 
   | Preset | Librarian | Analyst | Critic | Explorer |
@@ -11249,7 +11250,9 @@ Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbo
 - **Start-up warm-up** (`routing.warm_claude`, in the lifespan): only with a list naming an account AND a key, the SDK,
   ADK's `anthropic_llm` and `claude_chat` are imported in a worker thread; a failure sets `warm_failed` and never fails
   start-up. With the list empty nothing of the route is loaded (fresh-process test). After a failed warm-up the route
-  is loaded once more on the first allow-listed turn (in the sync endpoint's worker thread, off the event loop); a
+  is loaded once more on the first allow-listed turn (in the sync endpoint's worker thread, off the event loop), under
+  a lock, so listed turns arriving meanwhile wait for that one try and take its answer (bounded by one import of three
+  modules from the image's disk); a
   second failure keeps allow-listed turns on Gemini (`warm_failed`) until the instance is replaced.
 - **The backend's key-source check** is pinned: a `Route("claude", "reader", ...)` is refused ("cannot serve route"),
   since this backend pays with the app's key and a reader-key route must never be paid with it.
