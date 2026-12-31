@@ -1875,6 +1875,27 @@ source and the API documentation of 2026-12-29:
 - **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
   empty until the stop-and-ask change (ADR-148) is merged and deployed.
 
+## A reader's own Claude key (ADR-149, GH #192 slice 1, 2026-12-31)
+- **Plan:** `docs/superpowers/plans/2026-12-31-own-claude-key.md` (six slices; the owner's decisions of 31 Dec at
+  its top). Slice 1 ships the key store and its migration; nothing uses either yet.
+- **Key store:** `core/claude_keys.py`. `KeyStore(kms_key_name).seal(ReaderKey, user_id=, vendor=) -> Sealed` and
+  `.open(ciphertext=, kms_key_name=, user_id=, vendor=) -> ReaderKey`; `default_store()` builds one from
+  `KMS_KEY_NAME` on first use and keeps it for the process. Additional authenticated data
+  `shelfwright/user_credentials/v1/<user_id>/<vendor>` binds each ciphertext to its row. Errors: `KeyStoreError`
+  with a fixed `reason` (`not_configured`, `key_name_mismatch`, `kms_failed`, `integrity`, `bad_input`), no chain.
+- **Who may name it:** only `agents/claude_chat.py` (a reader's turn, slice 3) and `api/claude_key.py` (the
+  endpoints, slice 2); `test/unit/test_claude_keys.py::test_only_the_chat_backend_and_the_key_endpoints_may_name_the_key_store`.
+- **Dependency:** `google-cloud-kms>=3.19,<4` (3.19.0 locked; all its dependencies were in the lock already),
+  imported only in `claude_keys._kms_client`. Not in the shared local `.venv` until a `uv sync`; its one shape test
+  `importorskip`s locally and runs in CI. Tests use `test/unit/fake_kms.py`, which refuses a mismatched binding.
+- **Migration `f9a0b1c2d3e4`** (parent `e8f9a0b1c2d3`): `user_credentials.key_hint`, `enabled`, `preset`,
+  `daily_cap` (check 1 to 200), `status`, `status_reason`, `status_at`; `usage.turn_id`. All nullable, no default;
+  empty reads as off, `balanced`, 30, working. Mapped deferred + FetchedValue (rule 11). Runbook:
+  `docs/runbooks/own-claude-key-migration.md`. Back up, migrate, merge, deploy.
+- **KMS key:** `infra/14-kms.sh` (the owner's, not run yet): ring `librarian`, key `reader-keys` in us-central1,
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key alone for `librarian-api-runtime`. Never point the service
+  at another key name once rows exist.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.

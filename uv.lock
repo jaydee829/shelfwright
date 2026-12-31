@@ -50,8 +50,10 @@ dependencies = [
     { name = "fastapi" },
     { name = "firebase-admin" },
     { name = "google-adk" },
+    { name = "google-cloud-kms" },
     { name = "google-cloud-storage" },
     { name = "google-cloud-tasks" },
+    { name = "google-crc32c" },
     { name = "google-genai" },
     { name = "httpx" },
     { name = "mcp" },
@@ -94,8 +96,10 @@ requires-dist = [
     { name = "firebase-admin", specifier = ">=7" },
     { name = "google-adk", specifier = ">=2.17.1" },
     { name = "google-cloud-aiplatform", marker = "extra == 'dev'", specifier = ">=1.135.0" },
+    { name = "google-cloud-kms", specifier = ">=3.19,<4" },
     { name = "google-cloud-storage", specifier = ">=3.18" },
     { name = "google-cloud-tasks", specifier = ">=2.16" },
+    { name = "google-crc32c", specifier = ">=1.5" },
     { name = "google-genai", specifier = ">=2.34" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "langchain", marker = "extra == 'dev'", specifier = ">=1.2.7" },
@@ -2060,6 +2064,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/fd/dc/0c82610b5c7538a4c67e0db44908af363c31304aed4df5edb8baad5ce21c/google_cloud_firestore-2.34.2.tar.gz", hash = "sha256:22cea1fe9fbc772ab6d329be97f37e1873de9fe0dbde37732c172ca114c6e1b1", size = 676823, upload-time = "2026-12-03T23:24:37.701Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/be/46/05d47231c2026e2bbd0d4b56c0eb1d110e14ebe3f0aae5d3fd29c4abde3e/google_cloud_firestore-2.34.2-py3-none-any.whl", hash = "sha256:d3e0f9a17fab7265b6f3964c58a6862205b0ccfeed297495e260eff0121b4ded", size = 445325, upload-time = "2026-12-03T23:24:36.195Z" },
+]
+
+[[package]]
+name = "google-cloud-kms"
+version = "3.19.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "google-api-core", extra = ["grpc"] },
+    { name = "google-auth" },
+    { name = "grpc-google-iam-v1" },
+    { name = "grpcio" },
+    { name = "proto-plus" },
+    { name = "protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/75/af/732df1b64cd783ef626f139018c49ee10f55f74b1f2d436d9fd12ee0d9bc/google_cloud_kms-3.19.0.tar.gz", hash = "sha256:967f02479b960aa6b6059c78adf2c6fc1b39bd114615a79d872f63b3d7b105aa", size = 436199, upload-time = "2026-11-12T14:23:17.01Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/c0/7cee7bad90e4d05e0b4fedad472486be36abaf5842f6d7a7913faa20892d/google_cloud_kms-3.19.0-py3-none-any.whl", hash = "sha256:6b48ae9a7551b27f14a5f7f5a22c3f60bfa06e393d8785568f4397a9c7db021c", size = 352327, upload-time = "2026-11-12T14:22:28.479Z" },
 ]
 
 [[package]]

@@ -40,7 +40,8 @@ def test_it_sits_on_top_of_the_rating_skip_under_the_usage_cache_counts(migratio
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
     later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("b4c5d6e7f8a9", "heads")][:-1]
-    assert later == ["e8f9a0b1c2d3", "d7e8f9a0b1c2"]  # who answered (ADR-146), the usage cache counts (ADR-139)
+    # the own-key store (ADR-149), who answered (ADR-146), the usage cache counts (ADR-139)
+    assert later == ["f9a0b1c2d3e4", "e8f9a0b1c2d3", "d7e8f9a0b1c2"]
     assert (migration.revision, migration.down_revision) == ("b4c5d6e7f8a9", "a3b4c5d6e7f8")
     assert migration.revision == alternative_titles.MIGRATION
     # Migrate, then deploy (ADR-058): the code is safe before it, but the startup guard still asks for it.
