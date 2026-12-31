@@ -56,12 +56,19 @@ def build_runner() -> Runner:
     return metered_runner(mesh["librarian"], APP_NAME, InMemorySessionService())
 
 
+# The reply when the Librarian's final answer has no text.
+NO_RESPONSE = "(no response)"
+
+
 class LibrarianConversation:
     """A multi-turn conversation with the Librarian. Reusing one session across
     sends is what gives the agent conversational memory (ADR-036)."""
 
-    def __init__(self, runner: Runner, user_id: str, session_id: str, on_event=None):
+    def __init__(self, runner: Runner, user_id: str, session_id: str, on_event=None, run_config=None):
         self._runner = runner
+        # A RunConfig for every send (the Claude web route's model-call ceiling, GH #190 slice 7); None, as the Gemini
+        # path has always run, sends none and ADK takes its default.
+        self._run_config = run_config
         self.user_id = user_id
         self.session_id = session_id
         try:
@@ -83,8 +90,9 @@ class LibrarianConversation:
         # Usage is metered by the runner's UsageMeteringPlugin (agents/metering), which also
         # sees the sub-agents' calls inside their AgentTool runners; this loop must not meter.
         with metering_conversation(self.conversation_id):
+            config = {} if self._run_config is None else {"run_config": self._run_config}
             async for event in self._runner.run_async(
-                user_id=self.user_id, session_id=self.session_id, new_message=content
+                user_id=self.user_id, session_id=self.session_id, new_message=content, **config
             ):
                 if self.on_event:
                     author = getattr(event, "author", None)
@@ -102,7 +110,7 @@ class LibrarianConversation:
                     parts_text = [p.text for p in event.content.parts if p.text and not p.thought]
                     if parts_text:
                         final = "".join(parts_text)
-        return final or "(no response)"
+        return final or NO_RESPONSE
 
     def send(self, message: str) -> str:
         return asyncio.run(self.asend(message))
@@ -120,6 +128,7 @@ async def astart_conversation(
     history: list[dict] | None = None,
     *,
     previous_interaction_id: str | None = None,
+    run_config=None,
 ) -> LibrarianConversation:
     """Open a conversation. `session_id` lets the caller pin the ADK session id to a
     stored conversation id (so usage rows line up). `history` (oldest first, each
@@ -155,7 +164,7 @@ async def astart_conversation(
         content = types.Content(role=role, parts=[types.Part(text=turn["content"])])
         chain = {"interaction_id": previous_interaction_id} if index == chained_reply else {}
         await runner.session_service.append_event(session, Event(author=author, content=content, **chain))
-    return LibrarianConversation(runner, user_id, session_id, on_event=on_event)
+    return LibrarianConversation(runner, user_id, session_id, on_event=on_event, run_config=run_config)
 
 
 def start_conversation(

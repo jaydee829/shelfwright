@@ -18,11 +18,13 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from uuid import UUID
 
 from agentic_librarian.chat import turn
+from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError
 from agentic_librarian.chat.turn import TurnPlan, TurnResult
 
 logger = logging.getLogger(__name__)
 
 _DONE = object()  # sentinel marking the end of the live activity stream
+_FAILED = "The Librarian hit a problem. Please try again."
 
 
 def _sse(event: str, data: dict) -> str:
@@ -59,6 +61,12 @@ async def sse_turn(
     queue: asyncio.Queue = asyncio.Queue()  # carries live activity events only
 
     def on_event(kind: str, detail: str) -> None:
+        if kind == turn.NOTICE:
+            # GH #190 slice 7: the turn fell back; it says only that the standard model is answering. An event type of
+            # its own, which a web client that does not know it skips (frontend/src/api/client.ts reads only the
+            # types it knows).
+            queue.put_nowait(_sse("notice", {"answered_by": "standard_model"}))
+            return
         queue.put_nowait(_sse("activity", {"kind": kind, "detail": detail}))
 
     async def drive() -> TurnResult:
@@ -87,9 +95,14 @@ async def sse_turn(
         # The turn is finished: surface the reply, or a single error event — never a false done.
         try:
             result = await task
-        except Exception:  # noqa: BLE001 - one bad turn ends the stream cleanly, not crash it
+        except Exception as error:  # noqa: BLE001 - one bad turn ends the stream cleanly, not crash it
             logger.warning("chat turn failed", exc_info=True)
-            yield _sse("error", {"detail": "The Librarian hit a problem. Please try again."})
+            failed = {"detail": _FAILED}
+            # GH #190 slice 7: on a turn that did not start on Gemini's route a typed failure says its kind; a Gemini
+            # turn's event is what it has always been.
+            if plan.route != GEMINI_APP_ROUTE and isinstance(error, ChatBackendError):
+                failed["kind"] = error.kind
+            yield _sse("error", failed)
             return
         yield _sse("text", {"text": result.reply})
         if result.items:

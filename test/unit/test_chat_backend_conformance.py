@@ -1,8 +1,9 @@
 """The chat backend conformance suite (GH #189, appendix H of the design).
 
 One set of checks run on every chat backend through a harness that drives it with a scripted
-fake model: no network, no key, no database. Stage 1 runs it on the Gemini backend; stage 2
-adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
+fake model: no network, no key, no database. Stage 1 runs it on the Gemini backend; GH #190 slice 7 (S2)
+adds the Claude harness (`conformance_claude.py`: the web route's backend on a fake Claude API).
+Item numbers are appendix H's.
 
 Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258), and on together with
 `CHAT_GENRE_SEARCH` (GH #334): the switches change the agents' tools and instructions, so a
@@ -13,8 +14,10 @@ backend must follow them in each position. Item 14 runs with `CHAT_AGENT_BRIEF` 
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
+import traceback
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +32,7 @@ from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, T
 from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
 from agentic_librarian.chat.thread_note import compose_agent_message, date_line
 from agentic_librarian.core import usage as usage_mod
+from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.mcp import server
 from test.unit.chat_conformance import (
     ANALYST_ANSWER,
@@ -48,15 +52,17 @@ from test.unit.chat_conformance import (
     USER,
     BackendHarness,
     CallTools,
+    Fail,
     Reply,
     ToolSeen,
     TurnOutcome,
     drive_turn,
     full_mesh_script,
 )
+from test.unit.conformance_claude import CANARY_KEY, ClaudeHarness
 from test.unit.conformance_gemini import GeminiHarness
 
-HARNESSES = [GeminiHarness]
+HARNESSES = [GeminiHarness, ClaudeHarness]
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 USER_B = UUID("00000000-0000-4000-8000-0000000000b2")
@@ -354,7 +360,10 @@ def test_9_a_model_that_never_stops_is_cut_off_at_the_call_ceiling(harness: Back
 
     assert outcome.error is not None
     assert harness.classify(outcome.error) == "call_ceiling"
-    assert not isinstance(outcome.error, ChatBackendError)  # stage 1 wraps nothing: ADK's own error
+    if harness.name == "gemini":
+        assert not isinstance(outcome.error, ChatBackendError)  # stage 1 wraps nothing: ADK's own error
+    else:  # the web route's typed error, after the tool calls it made
+        assert isinstance(outcome.error, ChatBackendError) and outcome.error.tools_ran
     assert 1 <= len([r for r in harness.received() if r.agent == "Librarian"]) <= 3
     assert outcome.stored == []
     assert outcome.reply is None and outcome.closed == 1
@@ -398,38 +407,74 @@ def test_10_cancelling_the_turn_stops_further_model_calls(harness: BackendHarnes
 def test_11_a_provider_failure_carries_no_secret(harness: BackendHarness) -> None:
     if not harness.handed_a_credential:
         pytest.skip("this backend is handed no credential in this arc (appendix H, item 11)")
-    pytest.fail(
-        "item 11 is not written yet: with the first backend that is handed a credential, fail a "
-        "scripted provider call carrying a canary key and assert the key is in no ChatBackendError "
-        "message, repr or args, nor in a chained exception"
-    )
+    # The provider's own error quotes the key (the Claude harness's `Fail` is a 401 whose message holds it).
+    harness.script("Librarian", [Fail(RuntimeError("scripted failure"))])
+
+    outcome = _turn(harness)
+
+    error = outcome.error
+    assert isinstance(error, ChatBackendError) and error.kind == "key_invalid"
+    assert error.__cause__ is None and error.__context__ is None
+    printed = [str(error), repr(error), repr(error.args), repr(vars(error)), *traceback.format_exception(error)]
+    assert not [text for text in printed if CANARY_KEY in text]
+    assert outcome.stored == [] and CANARY_KEY not in repr(outcome.rows)
 
 
-def test_12_the_spans_produce_the_expected_eval_records(harness: BackendHarness) -> None:
+def test_12_the_spans_produce_the_expected_eval_records(harness: BackendHarness, tmp_path: Path) -> None:
     if harness.name == "gemini":
         pytest.skip(
             "run in its own process by test_evals_runner.py::"
             "test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps"
         )
-    pytest.fail(
-        "item 12 is not written yet: with the first non-Gemini backend, run a scripted turn with "
-        "tracing configured and assert the spans it emits produce the expected eval records "
-        "(appendix A), in a process of their own as the Gemini equivalent does"
+    if harness.name != "claude":
+        pytest.fail(
+            "item 12 is not written yet for this backend: run a scripted turn with tracing configured and assert the "
+            "spans it emits produce the expected eval records (appendix A), in a process of its own"
+        )
+    # The eval's Claude route (`CHAT_PROVIDER=claude`), in a process of its own: tracing is process-wide.
+    from test.unit.test_evals_runner import _own_source
+
+    probe = _REPO_ROOT / "test" / "data" / "evals" / "claude_trace_probe.py"
+    done = subprocess.run(
+        [sys.executable, str(probe), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=360,
+        env=_own_source(MLFLOW_DISABLE_AGENT_HINT="1"),
+        check=False,
     )
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+
+    (step,) = CaseRecord.from_dict(result["record"]).steps
+    assert step.error is None and step.reply == "the Librarian answers"
+    model = "claude-haiku-5-5"
+    assert [(c.agent, c.model, c.model_version, c.input_tokens, c.output_tokens) for c in step.model_calls] == [
+        ("Librarian", model, model, 1000, 10),
+        ("Critic", model, model, 300, 30),
+        ("Librarian", model, model, 1200, 12),
+    ]
+    assert [(c.agent, c.name, c.tool_type) for c in step.tool_calls] == [("Librarian", "Critic", "AgentTool")]
+    assert result["metered"] == [
+        ["anthropic", "app", model, 1000, 10],
+        ["anthropic", "app", model, 300, 30],
+        ["anthropic", "app", model, 1200, 12],
+    ]
+    assert result["sent"] == ["Librarian", "Critic", "Librarian"]
+    assert result["key_on_wire"] is True and result["key_seen"] is False
 
 
 def test_items_11_and_12_fail_for_a_backend_that_does_not_meet_their_skip_condition() -> None:
-    # Without this, the first harness that is handed a credential or is not named "gemini"
-    # would pass both items with an empty body.
-    credentialed = SimpleNamespace(name="claude", handed_a_credential=True)
-    with pytest.raises(pytest.fail.Exception, match="item 11 is not written yet"):
-        test_11_a_provider_failure_carries_no_secret(credentialed)  # type: ignore[arg-type]
+    # Without this, a harness that is handed a credential or is not named "gemini" could pass both items with an
+    # empty body. Item 11 is written (it runs on Claude); item 12 is written for Claude and fails for any other.
+    unknown = SimpleNamespace(name="another", handed_a_credential=True)
     with pytest.raises(pytest.fail.Exception, match="item 12 is not written yet"):
-        test_12_the_spans_produce_the_expected_eval_records(credentialed)  # type: ignore[arg-type]
+        test_12_the_spans_produce_the_expected_eval_records(unknown, Path("."))  # type: ignore[arg-type]
     with pytest.raises(pytest.skip.Exception):
         test_11_a_provider_failure_carries_no_secret(SimpleNamespace(name="gemini", handed_a_credential=False))  # type: ignore[arg-type]
     with pytest.raises(pytest.skip.Exception):
-        test_12_the_spans_produce_the_expected_eval_records(SimpleNamespace(name="gemini"))  # type: ignore[arg-type]
+        test_12_the_spans_produce_the_expected_eval_records(SimpleNamespace(name="gemini"), Path("."))  # type: ignore[arg-type]
+    assert ClaudeHarness.handed_a_credential is True and ClaudeHarness.name == "claude"
 
 
 def test_13_close_twice_is_harmless(harness: BackendHarness) -> None:

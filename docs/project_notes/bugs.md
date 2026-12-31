@@ -1309,3 +1309,14 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   production's settings set: `test_api_chat_claude_route.py`.
 - **Prevention**: before a path built for the eval is reached from production, read every setting it reads against
   `deploy.yml`'s values.
+
+### 2026-12-31 - The Claude Librarian was told a different Explorer than Gemini's (#190, found by the conformance suite)
+- **Issue**: the conformance suite's item 1, run on Claude for the first time (slice 7, S2), found the Claude Explorer
+  function tool declaring its own docstring ("Discovers new and recent books on the web for what the reader is looking
+  for...") where the registry, and ADK's Explorer agent tool on Gemini, say "Discovers new/recent books from the web
+  using grounded search."
+- **Root Cause**: the function tool took its description from its docstring; nothing compared it with the registry
+  (the residual ADR-139 named: "rule 2's single source does not cover it yet").
+- **Solution**: `claude_explorer.make_explorer_tool` sets the function's docstring to the registry's description
+  (ADR-145). The suite now runs on both backends.
+- **Prevention**: a second provider is not done until the conformance suite runs on it.

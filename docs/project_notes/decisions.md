@@ -11342,3 +11342,75 @@ skips its bad entries (a typo could change who is admitted); routing inside `pla
   frame (the standard logger prints no locals; operator rule, ADR-139).
 - Enabling the list loads the Anthropic SDK and ADK's Anthropic module on every instance at start-up: watch instance
   memory (production has had out-of-memory kills).
+
+### ADR-145: On the web's Claude route a failure before any tool falls back to Gemini and says so; any other failure stops with its kind; 30 model calls and 240 seconds a turn (GH #190 slice 7, S2, 2026-12-31)
+
+Numbering: ADR-143 is held by `fix/409-refusal-also-wished`, ADR-144 by slice 1 (PR #448), on which this branch is stacked.
+
+**Context:**
+- Slice 2 of `docs/superpowers/plans/2026-12-31-claude-web-chat.md`. Slice 1 routes an allow-listed account's web turn to
+  Claude and ends any Claude failure with today's one error sentence.
+- The owner's decision 1 of 2026-12-16 (the design): *"A key rejected on this very turn: (a). Answer on the standard
+  model with a notice, only within the reader's free turns for the day."* Section 5: *"b when the key itself fails as
+  the turn starts; stop and say so when a turn fails part-way. The line is 'has any tool run'."* Appendix J: *"When the
+  kind is a key failure, `tools_ran` is false and the plan allows a fallback, `run_turn` [...] sends a notice event,
+  opens the Gemini backend with the same request and carries on. [...] In every other case the turn ends with an error
+  event that carries the kind. The eval's route allows no fallback."* Appendix C adds a rate limit at turn start to what
+  falls back, and has a busy or failing provider stop with a message.
+
+**Decision:**
+- **Fallback in `chat.turn.run_turn`.** When `open` or `asend` raises `ChatBackendError` with `tools_ran` false, a kind in
+  `FALLBACK_KINDS` (`key_invalid`, `key_no_permission`, `no_credit`, `spend_limit`, `rate_limited` after the client's one
+  retry, `unavailable`) and the plan carries a fallback route (only `chat.routing.web_route`'s Claude choice does), the
+  turn sends `("notice", "standard_model")`, switches the turn's search state to the fallback's provider, opens the
+  fallback with the same request and carries on; `TurnResult.fallback_reason` keeps the kind (slice 4 stores it). A
+  repeated agent event is dropped (`_OnceLibrarian`, only on a turn that may fall back). Any other failure is raised as
+  before. The daily limit is met: the endpoint applied it to this turn before the stream, and the turn stores one reader
+  message.
+- **`unavailable`**, a new kind: the route could not start and sent nothing. `ClaudeWebChatBackend.open` turns a refusal
+  of its settings, key or models into it; `asend` turns a `ValueError` before the turn's first request (a client that
+  refuses to build, the runner's own guards) into it.
+- **`ClaudeWebChatBackend`**, the class the registry names `claude`: the eval's `ClaudeChatBackend` with `WebLimits`
+  (240 s for the whole turn, `asyncio.timeout`, checked with `expired()` so no other `TimeoutError` is taken for it; and
+  `RunConfig(max_llm_calls=30)` per ADK invocation, through an optional `run_config` on `LibrarianConversation` that the
+  Gemini path never passes). Each ends as `call_ceiling`, never a fallback. A refusal by the Librarian's model
+  (Claude's `refusal` stop, `FinishReason.SAFETY` in ADK 2.17.1, seen by a per-turn plugin through `metered_runner`'s new
+  `extra_plugins`) that leaves `(no response)` ends as `refused`. The eval's backend keeps none of these.
+- **The stream.** A `notice` event, `{"answered_by": "standard_model"}`, before the fallback's reply; nothing else in it.
+  The `error` event carries `kind` only on a turn whose route was not Gemini's and only for a `ChatBackendError`; its
+  sentence is unchanged; a Gemini turn's event is byte for byte today's. The web client today reads only the event types
+  it knows (`frontend/src/api/client.ts`, the `event ===` chain) and the `detail` of an error, so an allow-listed turn
+  before slice 5 shows today's page: the notice is skipped, the kind unread.
+- **The conformance suite on Claude** (`conformance_claude.py`): the web route's backend on a fake API, every item run.
+  Item 11 (no secret in a provider failure) and item 12 (spans to eval records, `test/data/evals/claude_trace_probe.py`
+  in a process of its own, with a key search of the record and the trace store) are written and pass; Gemini keeps its
+  skips. Item 9 reads the typed `call_ceiling` on Claude and ADK's own error on Gemini.
+- **Found by item 1 and mended:** the Claude Explorer function tool declared its own docstring to the Librarian where
+  Gemini's Librarian is given the registry's description (rule 2: one source). It now takes the registry's
+  (`claude_explorer.registry_description`). What the Claude Librarian is told about the Explorer changes for the eval's
+  Claude route too; no Claude comparison has run yet.
+
+**Pinned by** `test/unit/test_api_chat_claude_fallback.py`: every kind after a tool stops with its kind, Gemini never
+opened, the tool not run again, nothing stored; each fallback kind before any tool falls back with one notice before
+the reply, Gemini's reply and rows, one stored reader message; `provider_busy` and `provider_error` at the start stop;
+`unavailable` from a client that refuses to build and from `open`; the eval's plan never falls back; the 31st model
+call and the turn's deadline (after a tool and before any) end as `call_ceiling` with every client closed and no
+fallback; a refusal ends as `refused`; the reader leaving opens no fallback, stores nothing, closes the clients; the key
+(frame locals included) and a phrase of the reader's (printed errors, logs, spans, rows, frames) in nothing on every
+failing path; a Gemini turn's error event byte for byte, with or without a list; and the conformance suite on both
+backends.
+
+**Rejected:** falling back on `provider_busy` or `provider_error` at the start (appendix C says stop); a notice that
+names the kind (the reader is told only that the standard model answered; the kind is the plan's and slice 4's);
+the ceilings on Gemini (the design: a separate decision); wrapping the eval's backend.
+
+**Residuals:**
+- "Tools ran" is "the Librarian called a tool" (slice 3's residual): a tool that failed before writing still counts, so
+  such a turn stops rather than falls back. With `CHAT_IDEAS` on, `find_books` is the Librarian's tool and counts the
+  same way.
+- The call ceiling counts per ADK invocation: a specialist's own run is not bounded by the Librarian's 30.
+- A turn cut by the deadline while a helper request is out leaves that request running on Linux until its own timeout
+  (ADR-139), billed with no usage row.
+- A frame's locals hold the message being sent (`asend`'s argument), on Gemini too; no reporter in production renders
+  them.
+- Until slice 5 the reader is not shown the notice: the list stays empty until then.
