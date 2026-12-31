@@ -59,7 +59,10 @@ CLAUDE_ROWS_UNREPORTED = (
     " the dearest an input token can be"
 )
 CLAUDE_ROWS_UNPRICED = "the Claude usage rows of this repeat could not be priced (%s): its estimate %s is charged"
-DATABASE_KEPT = "repeat %d: run database %s kept; check its usage rows with `librarian-eval usage-rows %s`"
+DATABASE_KEPT = (
+    "repeat %d: run database %s kept for MLflow run %s; check its usage rows with `librarian-eval usage-rows %s`"
+)
+DATABASE_KEPT_NO_RUN = "repeat %d: run database %s kept; no MLflow run was started, so it has no traces to check"
 PENDING_ENTRIES = (
     "the ledger holds %d pending entries from today (%s at their estimates): another run is under way, or"
     " one was killed before it was charged; they count as spent"
@@ -83,6 +86,7 @@ MESSAGES = (
     CLAUDE_ROWS_UNREPORTED,
     PENDING_ENTRIES,
     DATABASE_KEPT,
+    DATABASE_KEPT_NO_RUN,
 )
 
 
@@ -185,6 +189,10 @@ def pending_entries(count: int, usd: float) -> None:
     _terminal.warning(PENDING_ENTRIES, count, _usd(usd))
 
 
-def database_kept(repeat: int, database: str) -> None:
-    """A repeat's run database was kept (``--keep-database``): its name, never its URL (GH #190)."""
-    _terminal.info(DATABASE_KEPT, repeat, database, database)
+def database_kept(repeat: int, database: str, run_id: str) -> None:
+    """A repeat's run database was kept (``--keep-database``): its name, never its URL, and the MLflow run id that
+    ``librarian-eval usage-rows`` takes (GH #190); ``run_id`` empty when no run was started."""
+    if run_id:
+        _terminal.info(DATABASE_KEPT, repeat, database, run_id, run_id)
+    else:
+        _terminal.info(DATABASE_KEPT_NO_RUN, repeat, database)

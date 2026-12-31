@@ -83,6 +83,15 @@ def test_dollars_under_one_show_four_decimals_and_a_dollar_or_more_two(caplog: p
     assert "($0.0800 at their estimates)" in _records(caplog)[2].getMessage()
 
 
+def test_a_kept_database_without_a_run_says_there_is_nothing_to_check(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    terminal.database_kept(1, "eval_run_a_1", "")
+
+    assert [r.getMessage() for r in _records(caplog)] == [
+        "repeat 1: run database eval_run_a_1 kept; no MLflow run was started, so it has no traces to check"
+    ]
+
+
 def test_the_terminal_logger_is_an_ordinary_child_of_the_eval_loggers() -> None:
     # Outside `run` nothing redirects it: it propagates like any other logger.
     logger = logging.getLogger(terminal.TERMINAL_LOGGER)

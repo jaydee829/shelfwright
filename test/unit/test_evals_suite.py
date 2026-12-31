@@ -2361,8 +2361,11 @@ def test_a_kept_database_is_named_in_its_runs_params_on_the_terminal_and_to_the_
     assert kept == names
     assert [mlflow.get_run(r).data.params[suite.KEPT_DATABASE_PARAM] for r in run_ids] == names
     said = [r.getMessage() for r in caplog.records if r.name == terminal.TERMINAL_LOGGER]
-    for repeat, name in enumerate(names, start=1):
-        assert any(line.startswith(f"repeat {repeat}: run database {name} kept") for line in said)
+    for repeat, (name, run_id) in enumerate(zip(names, run_ids, strict=True), start=1):
+        assert (
+            f"repeat {repeat}: run database {name} kept for MLflow run {run_id}; check its usage rows with"
+            f" `librarian-eval usage-rows {run_id}`"
+        ) in said
     everything = " ".join(said) + repr([mlflow.get_run(r).data.params for r in run_ids])
     assert "u:p@" not in everything and "postgresql://" not in everything
 

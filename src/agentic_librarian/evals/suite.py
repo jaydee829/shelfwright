@@ -1017,6 +1017,8 @@ def run_suite(
             hold.control = control
             pending: str | None = None
             charged = False
+            # Set once MLflow has started the repeat's run: a kept database is announced with it.
+            started_run = ""
             run_url = create_run_database(admin_url, template, run_key)
             try:
                 # Before the guard's connection and before any case: the cases run on the models' schema.
@@ -1041,6 +1043,7 @@ def run_suite(
                     run_database(run_url, config.workers, hold) as manager,
                     mlflow.start_run(run_name=f"{config.name}-{repeat}") as run,
                 ):
+                    started_run = run.info.run_id
                     kept = {KEPT_DATABASE_PARAM: database} if keep_database else {}
                     mlflow.log_params({**params, "alembic_head": alembic_head, **kept})
                     mlflow.set_tags(
@@ -1095,7 +1098,7 @@ def run_suite(
                 if not keep_database and not hold():
                     drop_run_database(admin_url, database)
                 elif keep_database:
-                    terminal.database_kept(repeat, database)
+                    terminal.database_kept(repeat, database, started_run)
                     if kept_databases is not None:
                         kept_databases.append(database)
             spent_in_run += cost.usd
