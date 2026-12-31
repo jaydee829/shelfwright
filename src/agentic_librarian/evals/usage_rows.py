@@ -5,9 +5,18 @@ run started with ``--keep-database`` (its run parameter ``kept_database`` names 
 reads, cache writes and searches, so that a call missing from one side, or a count the two sides disagree on, shows
 by itself and not only as a gap in a total.
 
-A traced call and a usage row are paired by their model (as the metering writes it: the answering model when the trace
-knows it) with their input and output tokens; failing that, by the tokens alone, the model's name then being a
-difference. What is left over on either side is a difference too, except rows that nothing traces by design: embedding
+A traced call and a usage row are paired in three passes. First, only where they agree on everything: model (as the
+metering writes it: the answering model when the trace knows it), input and output tokens, and no difference in cache
+reads, cache writes or searches (a count the trace does not state matches anything). Calls run side by side, so rows
+(in time order) and calls (in case order) need not come in the same order, and on the Claude route many calls share
+their token counts; this pass keeps such calls from being paired crosswise into differences that are not there. Then
+what is left is paired by model with input and output tokens, and failing that by the tokens alone, the model's name
+then being a difference; so a real disagreement is still paired and named. In every pass the calls whose trace states
+their searches choose before those whose trace does not: the latter match a superset of the rows the former match
+(the only count a trace can leave unstated is searches, and a row's unreported count matches what a zero matches), so
+with that order the first pass pairs as many calls exactly as any pairing could. Residual: among what is left after
+it, the first free row in time order is taken, so where several leftover calls share model and tokens, which of them
+a difference is named against can be a matter of order. What is left over on either side is a difference too, except rows that nothing traces by design: embedding
 rows, and rows of another vendor than Anthropic (on a Claude run, the look-up scouts' Gemini calls). Those are counted
 apart.
 
@@ -191,7 +200,10 @@ def _differences(call: TracedCall, row: UsageRow) -> tuple[str, ...]:
 
 
 def compare(calls: Sequence[TracedCall], rows: Sequence[UsageRow]) -> RowCheck:
-    """Pair each traced call with a usage row and name every difference (see the module's docstring).
+    """Pair each traced call with a usage row and name every difference.
+
+    Exact matches are paired first, then the rest by model and tokens, then by tokens alone; the calls whose trace
+    states their searches choose first. The module's docstring says why, and what residual is left.
 
     Args:
         calls: The traced calls, in order.
@@ -202,11 +214,19 @@ def compare(calls: Sequence[TracedCall], rows: Sequence[UsageRow]) -> RowCheck:
     """
     free = list(range(len(rows)))
     matched: dict[int, int] = {}
+    # A call whose trace does not state its searches matches a superset of the rows another call with the same
+    # model, tokens and cache counts matches, so it chooses last (see the module's docstring).
+    stating_first = sorted(range(len(calls)), key=lambda n: calls[n].searches is None)
     for keyed in (
+        lambda c, r: (
+            (c.model, c.input_tokens, c.output_tokens) == (r.model, r.input_tokens, r.output_tokens)
+            and not _differences(c, r)
+        ),
         lambda c, r: (c.model, c.input_tokens, c.output_tokens) == (r.model, r.input_tokens, r.output_tokens),
         lambda c, r: (c.input_tokens, c.output_tokens) == (r.input_tokens, r.output_tokens),
     ):
-        for n, call in enumerate(calls):
+        for n in stating_first:
+            call = calls[n]
             if n in matched:
                 continue
             found = next((i for i in free if keyed(call, rows[i])), None)

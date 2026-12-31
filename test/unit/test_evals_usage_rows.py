@@ -194,6 +194,50 @@ def test_each_kind_of_difference_is_named() -> None:
     assert (check.differences, check.calls_without_row, check.rows_without_call) == (4, 1, 1)
 
 
+def test_calls_with_equal_tokens_pair_with_the_row_matching_every_count_whatever_the_rows_order() -> None:
+    """Cases run side by side: rows come in time order, calls in case order, so the two orders need not agree."""
+    calls = [
+        TracedCall("a", 1, "Librarian", "claude-haiku-5-5", 1000, 50, 900, 0, None),
+        TracedCall("b", 1, "Librarian", "claude-haiku-5-5", 1000, 50, 0, 900, None),
+    ]
+    rows = [_row(0, cache_read=0, cache_write=900), _row(1, cache_read=900, cache_write=0)]
+
+    check = usage_rows.compare(calls, rows)
+
+    assert [(p.call, p.row) for p in check.pairs] == [(calls[0], rows[1]), (calls[1], rows[0])]
+    assert check.differences == 0 and check.calls_without_row == 0 and check.rows_without_call == 0
+
+
+def test_a_real_difference_among_rows_with_equal_tokens_is_named_once_against_the_right_call() -> None:
+    calls = [
+        TracedCall("a", 1, "Librarian", "claude-haiku-5-5", 1000, 50, 900, 0, None),  # its row says 800
+        TracedCall("b", 1, "Critic", "claude-haiku-5-5", 1000, 50, 0, 900, None),
+    ]
+    rows = [_row(0, cache_read=0, cache_write=900), _row(1, cache_read=800, cache_write=0)]
+
+    check = usage_rows.compare(calls, rows)
+
+    by_agent = {p.call.agent: p for p in check.pairs if p.call}
+    assert by_agent["Critic"].row is rows[0] and by_agent["Critic"].differences == ()
+    assert by_agent["Librarian"].row is rows[1]
+    assert by_agent["Librarian"].differences == ("cache read: trace 900, row 800",)
+    assert (check.differences, check.calls_without_row, check.rows_without_call) == (1, 0, 0)
+
+
+def test_a_call_whose_trace_states_no_searches_does_not_take_the_row_another_call_matches_exactly() -> None:
+    """A call that states fewer counts matches more rows: the calls stating more choose first."""
+    calls = [
+        TracedCall("a", 1, "Librarian", "claude-haiku-5-5", 1000, 50, 0, 0, None),  # any searches will do
+        TracedCall("b", 1, "Explorer", "claude-haiku-5-5", 1000, 50, 0, 0, 2),
+    ]
+    rows = [_row(0, searches=2), _row(1, searches=0)]
+
+    check = usage_rows.compare(calls, rows)
+
+    assert [(p.call, p.row) for p in check.pairs] == [(calls[0], rows[1]), (calls[1], rows[0])]
+    assert check.differences == 0
+
+
 def test_a_model_named_differently_is_still_paired_by_its_counts_and_the_name_is_a_difference() -> None:
     calls = [TracedCall("c", 1, "Librarian", "claude-haiku-5-5", 900, 30, 0, 0, None)]
     rows = [_row(0, model="claude-haiku-5-5-20261001", input_tokens=900, output_tokens=30)]
