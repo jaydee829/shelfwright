@@ -59,6 +59,37 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   must only ever add a question, bounded, never pick a value: a word list cannot read negations, comparisons or other
   languages, and a guard with no way past it loops. Not done here: status `read` and `add_book_to_history` still log
   the format passed (and `add_book_to_history` defaults to "ebook"), with the same harm possible.
+- **Neighbours (second PR for GH #429, PR #439; ADR-142)**: a finished read (status `read`, `add_book_to_history`)
+  inside a chat turn is logged at once, in the format the reader's latest message names (`_reader_format`, as for a
+  start), else the format on the reader's To Read entry for the book (trusted: set at Start reading, which since
+  PR #430 asks once when the reader named none), else with NO format; no question is asked (the owner's decision;
+  the PR's first version asked once and logged nothing until answered). The work's single stored edition (for most
+  chat-added books the ebook it was catalogued as: the review's one fault in the first version) is never used. A read
+  with no format sits on the work's format-less edition (`editions.format` NULL, one per work under
+  `uq_editions_work_format` NULLS NOT DISTINCT; no migration) and queues no edition fill. It is asked for explicitly
+  (`add_read_event(no_format=True)`, the chat tools only); a bare `fmt=None` from any other caller is still refused
+  (GH #81). The first version took a bare None, and CI's `test_add_read_event_with_an_unrecognised_format_writes_nothing[None]`
+  caught it. The reply says it is logged
+  without a format and how to add one: the History page's format edit (already handles a NULL row), or the same tool
+  again with the format and the same date, which moves that read to the format's edition (`add_read_event`
+  `fill_format`, chat tools in a turn only, only when that date's read has no format). `add_read_event` takes a
+  per-(reader, work) advisory lock on Postgres so two parallel calls cannot write two rows for one read. Found on the
+  way: the deep pass took `work.editions[0].format` (no fixed order), which on the format-less edition reached
+  `format.lower()` in the scouts and failed for ever; it now takes the first edition with a format.
+  Residuals: a book new to the catalog is still stored with an ebook first edition (the catalog's default, as when a
+  book is saved to To Read by title); the read is not on it. No column records who chose an entry's format, and a
+  chat start from before PR #430 could hold a model's guess, which a finished read then takes. The format named later fills
+  only the format: a rating or notes sent with it are not written to the existing read, and the reply says so and
+  points to the History page, which edits both. The four Librarian prompts (`librarian.md` v5 and its three
+  siblings) say what `add_book_to_history` does with no format, in a commit of its own the owner may drop.
+  `librarian.md`'s "If the tool says it needs a format ... nothing was logged" is now stale for a finished read in
+  a turn (the tool no longer asks), and was left as it is. `add_read_event`'s lock is in a class of its own
+  (`READ_LOCK_NAMESPACE` 429, through `db/get_or_create.advisory_xact_lock`).
+  Residual (PR #430's test, reused): "I finished Dune on audiobook and Hyperion last month" writes the model's format
+  for Hyperion too (the audiobook copied from Dune, or a guess), since the message mentions a format; which book a
+  format word belongs to is not told apart.
+  Residual (PR #430's test, reused): after a start's question earlier in the conversation, a later "I finished it"
+  writes the model's format, whatever the reader wrote.
 
 ### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
 - **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd

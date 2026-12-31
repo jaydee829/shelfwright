@@ -9,7 +9,6 @@ and started, the edition looked up or created, the fill queued, and no history.
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
@@ -50,7 +49,7 @@ def _no_asks_remembered():
 class _Start:
     """What the starts wrote: the To Read calls, the edition lookups, the queued fills, the history."""
 
-    def __init__(self, monkeypatch, *, entry=None, stored_title: str = TITLE) -> None:
+    def __init__(self, monkeypatch, *, entry=None, stored_title: str = TITLE, editions: tuple[str, ...] = ()) -> None:
         self.timeline = _Timeline()
         self.to_read = MagicMock()
         self.to_read.active_entry.return_value = entry
@@ -67,6 +66,10 @@ class _Start:
 
         def configure(session):
             session.get.side_effect = lambda model, work_id: Work(id=work_id, title=titles[work_id])
+            # The work's editions, as a finished read looks them up for its format.
+            session.query.return_value.filter.return_value.all.return_value = [
+                Edition(work_id=WORK_ID, format=fmt) for fmt in editions
+            ]
 
         monkeypatch.setattr(server, "db_manager", _CountingManager(self.timeline, configure))
         self.history: list[dict] = []
@@ -408,21 +411,6 @@ def test_a_book_already_being_read_is_said_so(monkeypatch):
 
     assert reply == f"'{TITLE}' is already marked as reading."
     start.assert_nothing_written()
-
-
-def test_a_finished_read_takes_the_format_passed_as_before(monkeypatch):
-    """Status 'read' is out of GH #429's scope: the format passed is logged, named or not."""
-    start = _Start(monkeypatch)
-
-    with as_turn(uuid4(), uuid4(), reader_message="I finished it last week", today=date(2026, 12, 30)):
-        reply = server.update_reading_status(TITLE, AUTHOR, "read", date_completed="2026-12-23", format="audiobook")
-
-    assert reply == f"Successfully updated status for '{TITLE}' to read."
-    (read,) = start.history
-    assert (read["work_id"], read["fmt"], read["completed"]) == (WORK_ID, "audiobook", date(2026, 12, 23))
-    start.to_read.start.assert_not_called()
-    assert start.lookups == []
-    assert start.queued == []
 
 
 def test_through_the_adk_tool_wrapper_the_tool_runs_inside_the_turn(monkeypatch):
