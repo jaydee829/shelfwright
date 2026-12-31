@@ -135,7 +135,28 @@ def test_librarian_version_4_differs_from_version_3_only_in_the_recent_read_titl
         " Naming a series,",
     )
     assert new != old
-    assert prompts.chat_prompt_versions()["librarian"].version == 4
+
+
+# GH #429 (ADR-142): inside a chat turn, add_book_to_history with no format no longer logs an ebook. Each Librarian's next
+# version changes that one clause and nothing else.
+FORMAT_CLAUSE_BEFORE = "hardcover; defaults to ebook, and any other value is refused)"
+FORMAT_CLAUSE_AFTER = (
+    "hardcover; with none, the read takes the format on their To Read entry or is logged without one, and any other"
+    " value is refused)"
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("librarian", 5), ("librarian_genres", 2), ("librarian_ideas", 3), ("librarian_ideas_critic", 4)],
+)
+def test_each_librarians_new_version_differs_only_in_the_format_clause(name, version):
+    store = PromptStore(CHAT_PACKAGE)
+    old, new = (_words(store.load(name, v).body) for v in (version - 1, version))
+    assert old.count(FORMAT_CLAUSE_BEFORE) == 1
+    assert new == old.replace(FORMAT_CLAUSE_BEFORE, FORMAT_CLAUSE_AFTER) != old
+    assert store.load(name).version == version
+    assert prompts.chat_prompt_versions(trope_names=[])[name].version == version
 
 
 # --- the Analyst's second file (GH #258) ---------------------------------------------------------------
@@ -315,7 +336,7 @@ CRITIC_GENRES_CHANGES = [
             ANALYST_GENRES_CHANGES,
             ANALYST_GENRES_ADDED + "{genre_tags}",
         ),
-        ("librarian_genres", 1, "librarian", LIBRARIAN_GENRES_CHANGES, ""),
+        ("librarian_genres", 2, "librarian", LIBRARIAN_GENRES_CHANGES, ""),
         ("critic_genres", 1, "critic", CRITIC_GENRES_CHANGES, ""),
     ],
 )
@@ -542,8 +563,7 @@ def test_the_checked_librarians_version_3_differs_from_version_2_only_in_the_men
     for before, after in CRITIC_LIBRARIAN_VERSION_3_CHANGES:
         assert old.count(before) == 1 and new.count(after) == 1, before
         old = old.replace(before, after)
-    assert new == old and store.load("librarian_ideas_critic").version == 3
-    assert prompts.chat_prompt_versions(trope_names=[])["librarian_ideas_critic"].version == 3
+    assert new == old
 
 
 # Each fault of critic-1 by a phrase of version 3 that says the rule (GH #415).
@@ -576,12 +596,13 @@ def test_the_checked_librarian_writes_no_placeholder_year():
 
 
 def test_the_texts_production_reads_do_not_move_with_the_checked_librarians():
-    """Both switches are off in production: today's Librarian and the one without the Critic's step stay as they were."""
+    """Both switches are off in production: today's Librarian and the one without the Critic's step stay as they were
+    (each moved one version for GH #429's format clause only, `test_each_librarians_new_version_differs_only_in_the_format_clause`)."""
     store = PromptStore(CHAT_PACKAGE)
     assert {name: store.load(name).version for name in ("librarian", "librarian_genres", "librarian_ideas")} == {
-        "librarian": 4,
-        "librarian_genres": 1,
-        "librarian_ideas": 2,
+        "librarian": 5,
+        "librarian_genres": 2,
+        "librarian_ideas": 3,
     }
     assert prompts.render_librarian("adk") == prompts.ADK_LIBRARIAN_INSTRUCTION
     assert prompts.render_librarian("adk", cycle_critic=True) == prompts.ADK_LIBRARIAN_INSTRUCTION
