@@ -1774,6 +1774,18 @@ source and the API documentation of 2026-12-29:
   measured; prints the token counts) / `--show-metadata` (Google's record, our trial pages only); exit 0/2/3/4.
   Runbook `docs/runbooks/read-link.md`.
 
+## Claude in the web chat (ADR-144, GH #190 slice 7, 2026-12-31)
+- **Off by default.** Every web turn is Gemini's unless the account is on `CLAUDE_WEB_ALLOWED_USERS` (account ids,
+  `users.id`, comma-separated; any malformed entry voids the whole list). Routing: `chat/routing.py::web_route`.
+- **Settings** (names only; none exists in production yet): `CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_CHAT_API_KEY`, to
+  come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_MODEL`
+  (unset: `claude-haiku-5-5`, the same model for all four roles). Never an `ANTHROPIC_*` name; `ANTHROPIC_LOG` must
+  never be set (the route then refuses and the turn is Gemini's).
+- **Usage rows** of such a turn: `vendor="anthropic"`, `key_source="app"`; the daily chat limit counts the turn as
+  any other; grounded budgets do not count Claude rows.
+- **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
+  empty until the frontend slice (S5) shows a fallback.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.

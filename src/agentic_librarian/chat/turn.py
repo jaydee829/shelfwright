@@ -40,6 +40,10 @@ class TurnPlan:
     route: Route = GEMINI_APP_ROUTE
     offered: tuple[dict, ...] = ()
     today: date = field(default_factory=get_today)
+    # GH #190 slice 7: what a web turn may fall back to, and why an allow-listed account got the default route
+    # (`chat.routing.RouteChoice`). Both None for every other turn, and for every eval turn.
+    fallback: Route | None = None
+    unavailable: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,7 +75,15 @@ def _thread_note(conversation_id: UUID, today: date) -> tuple[str, tuple[dict, .
         return build_note(None, today), ()
 
 
-def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None, today: date | None = None) -> TurnPlan:
+def plan_turn(
+    user_id: UUID,
+    *,
+    continue_conversation: UUID | None = None,
+    today: date | None = None,
+    route: Route = GEMINI_APP_ROUTE,
+    fallback: Route | None = None,
+    unavailable: str | None = None,
+) -> TurnPlan:
     """Pick the conversation this turn goes into and build this turn's app note.
 
     Args:
@@ -85,6 +97,10 @@ def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None, today
             `ctx.started_new` is True.
         today: The reader's own date, when the client told enough to know it; the server's when
             None. The agents are told it, and the history tools take it for today.
+        route: The route the turn runs on. The web endpoint passes what its routing chose
+            (`chat.routing.web_route`); everyone else, the eval included, gets the default.
+        fallback: The route a turn that fails as it starts may be answered on, or None.
+        unavailable: Why an allow-listed account got the default route, or None.
 
     Returns:
         The plan for one turn, with a fresh turn id.
@@ -98,8 +114,16 @@ def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None, today
         note, offered = _thread_note(ctx.conversation_id, today)
     # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
     # assistant message both carry it, which is what ties book rows to a reply.
-    # Every turn runs on Gemini on the app's key until routing exists (GH #190).
-    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE, offered=offered, today=today)
+    return TurnPlan(
+        ctx=ctx,
+        note=note,
+        turn_id=uuid4(),
+        route=route,
+        offered=offered,
+        today=today,
+        fallback=fallback,
+        unavailable=unavailable,
+    )
 
 
 def _search_state(plan: TurnPlan, on_event: Callable[[str, str], None] | None) -> TurnState | None:

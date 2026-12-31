@@ -551,13 +551,14 @@ def test_the_ideas_search_opens_on_this_route_now_that_its_helpers_ask_claude(bu
     assert isinstance(conversation, claude_chat.ClaudeConversation) and built.adk == []  # nothing built before asend
 
 
-def test_the_web_app_cannot_reach_the_claude_backend() -> None:
-    """The API opens a turn through `chat.backend.open_backend` with the route `plan_turn` gives, always Gemini's. The
-    Claude backend is in no registry the API reads, and the one switch to it is read in `evals/runner.py` alone, a
-    module no file of the API imports."""
-    assert chat_backend.chat_backend_names() == ("gemini",)
-    with pytest.raises(ValueError, match="unknown chat provider"):
-        chat_backend.get_chat_backend("claude")
+def test_the_web_app_reaches_the_claude_backend_only_through_its_allow_list_routing() -> None:
+    """GH #190 slice 7. The registry names `claude`, but the API opens a turn on the route its routing chose
+    (`chat.routing.web_route`, which makes Claude's only for an allow-listed account) and nothing else: a Claude route
+    is built in the routing and the backend alone, `plan_turn`'s default is Gemini's, and the eval's switch is still
+    read in the eval package alone, which no file of the API imports."""
+    import re
+
+    assert chat_backend.chat_backend_names() == ("gemini", "claude")
     readers = sorted(
         str(path.relative_to(SRC)).replace("\\", "/")
         for path in SRC.rglob("*.py")
@@ -568,8 +569,23 @@ def test_the_web_app_cannot_reach_the_claude_backend() -> None:
     assert readers == ["evals/config.py", "evals/constants.py", "evals/runner.py"]
     api_sources = "\n".join(path.read_text(encoding="utf-8") for path in (SRC / "api").rglob("*.py"))
     assert "agentic_librarian.evals" not in api_sources and "claude_chat" not in api_sources
+    assert "CLAUDE_APP_ROUTE" not in api_sources
+    builders = sorted(
+        str(path.relative_to(SRC)).replace("\\", "/")
+        for path in SRC.rglob("*.py")
+        if re.search(r"(?<![A-Za-z_])Route\(", path.read_text(encoding="utf-8"))
+    )
+    assert builders == ["agents/claude_chat.py", "chat/backend.py", "chat/routing.py"]
+    claude_route_users = sorted(
+        str(path.relative_to(SRC)).replace("\\", "/")
+        for path in SRC.rglob("*.py")
+        if "CLAUDE_APP_ROUTE" in path.read_text(encoding="utf-8")
+    )
+    assert claude_route_users == ["agents/claude_chat.py", "evals/runner.py"]
     turn_source = (SRC / "chat" / "turn.py").read_text(encoding="utf-8")
-    assert "route=GEMINI_APP_ROUTE" in turn_source and "claude" not in turn_source.lower()
+    assert "route: Route = GEMINI_APP_ROUTE" in turn_source and "claude" not in turn_source.lower()
+    main_source = (SRC / "api" / "main.py").read_text(encoding="utf-8")
+    assert main_source.count("routing.web_route(user.id)") == 1 and "route=choice.route" in main_source
 
 
 @pytest.mark.parametrize(("value", "claude"), [("", False), ("gemini", False), ("claude", True), (" Claude ", True)])
@@ -647,21 +663,28 @@ def _pinned_on(wire: cw.ClaudeWire):
 
 
 def test_the_web_app_loads_nothing_of_the_claude_route_in_a_fresh_process() -> None:
-    """The measurement, not the source text: the API imported in a fresh process, with the eval's switch set, holds
-    no eval module, no Claude module of ours and no Anthropic SDK."""
+    """The measurement, not the source text: the API imported in a fresh process, with the eval's switch set and no
+    allow-list, holds no eval module, no Claude module of ours and no Anthropic SDK. (With a list and a key the
+    start-up warm-up loads the route: `test_api_chat_claude_route.py` measures both.)"""
+    import os
     import subprocess
     import sys
 
     code = "; ".join(
         [
             "import os, sys",
+            "[os.environ.pop(n) for n in list(os.environ) if n.upper().startswith(('CLAUDE_', 'ANTHROPIC'))]",
             "os.environ['CHAT_PROVIDER'] = 'claude'",
             "import agentic_librarian.api.main",
             "print(sorted(m for m in sys.modules if m.startswith(('agentic_librarian.evals', 'anthropic',"
             " 'agentic_librarian.agents.claude'))))",
         ]
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, check=False)
+    # This checkout's code, whichever one the interpreter's own path points at.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC.parent), os.environ.get("PYTHONPATH", "")])}
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=300, check=False, env=env
+    )
 
     assert done.returncode == 0, done.stderr[-3000:]
     assert done.stdout.strip().splitlines()[-1] == "[]"

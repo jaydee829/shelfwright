@@ -1265,3 +1265,16 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   it was made.
 - **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
   query on the table and its links and say what each does with the new status.
+
+### 2026-12-31 - The Claude route read the Gemini agents' model settings (#190, caught before it shipped)
+- **Issue**: found while planning Claude in the web chat. The Claude backend took each agent's model from
+  `LIBRARIAN_MODEL`, `ANALYST_MODEL` and `CRITIC_MODEL` (`core.claude_models.resolve`). Production sets
+  `LIBRARIAN_MODEL=gemini-3.5-flash-lite`, which the route refuses by name, so every web turn opened on Claude the way
+  the eval opens it would have failed.
+- **Root Cause**: the route was built for the eval, whose configuration sets those settings to Claude ids; in the web
+  process the same names hold Gemini ids.
+- **Solution**: the web's route carries its own models (`Route.models`, from `CLAUDE_WEB_MODEL`), the backend runs them,
+  and `claude_models.serving_models` gives them to the helpers behind `find_books` for the turn (ADR-144). Pinned with
+  production's settings set: `test_api_chat_claude_route.py`.
+- **Prevention**: before a path built for the eval is reached from production, read every setting it reads against
+  `deploy.yml`'s values.

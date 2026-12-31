@@ -241,8 +241,11 @@ its ADR (or an addendum to ADR-139) and its entries in `docs/project_notes/`. Af
 the merge question, an independent adversarial reviewer gets the code with the charter "assume something was missed;
 hunt runtime failure modes tests cannot see" (CLAUDE.md rule 8), with the attack list below.
 
-Every slice runs the full unit suite before each commit, `uvx ruff check` and `uvx ruff format` on the touched
-files, and treats the PR's first CI run (the `db_integration` tests run first) as a merge gate.
+Testing on the build host (corrected 31 Dec at the coordinator's word: the host is short of memory): focused single
+test files, one pytest at a time, with `SKIP_DB_TESTS=1` and `PYTHONPATH=src` from the worktree (the shared venv's
+path points at the main checkout's `src`); never the full suite locally and never the `db_integration` tests. CI is
+the full-suite gate and runs the `db_integration` tests first; the PR's first CI run is a merge gate. `uvx ruff check`
+and `uvx ruff format` on the touched files before every commit.
 
 ### S1. Routing behind the allow-list, dark (backend)
 
@@ -381,7 +384,7 @@ the eval stray-setting test.
 value that reaches a public log; the expression's behaviour when the Variable is set but a secret is missing (the
 deploy fails and rolls back: say so in the runbook).
 
-**Owner action in production:** none to merge (S3 could fold into S1 if the owner prefers fewer PRs).
+**Owner action in production:** none to merge. S3 stays its own PR: a workflow file is reviewed by itself.
 
 ### S4. Who answered: message columns, storage, and the data for the label (backend + migration)
 

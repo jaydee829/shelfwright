@@ -11193,3 +11193,66 @@ up to $0.09 a search for books in searches alone).
   with it off the ideas Analyst and the Critic run without thinking, and the web requests and the Explorer think: the
   claude-api reference warns that with thinking off a model may skip a needed tool call under a JSON output format.
   Whether the shares (7-8 s) fit is unmeasured; zero searches on a web request is the smoke run's signal of a miss.
+
+### ADR-144: A web chat turn's route comes from an allow-list that is empty by default; an allow-listed account runs on Claude with models its route carries, and every fault is Gemini (GH #190 slice 7, S1, 2026-12-31)
+
+Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbours` and `fix/409-refusal-also-wished`.
+
+**Context:**
+- Stage 4 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`, planned in
+  `docs/superpowers/plans/2026-12-31-claude-web-chat.md` (slice S1 of six). Until now only the eval could select the
+  Claude route; `plan_turn` gave every web turn Gemini's route and the registry named Gemini alone.
+- Found while planning: the Claude route took each agent's model from `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`
+  (`core.claude_models.resolve`), and production sets `LIBRARIAN_MODEL=gemini-3.5-flash-lite`, which `resolve` refuses
+  by name: opened as the eval opens it, every web turn on Claude would have failed. The helpers behind `find_books` read
+  the same rule (`model_of`).
+
+**Decision:**
+- **`chat/routing.py::web_route(user_id, settings=None) -> RouteChoice(route, fallback, unavailable)`**, called by
+  `POST /api/chat` after the daily-limit check and before `plan_turn`. Standard library and `core.claude_models` only.
+  Order: list (`CLAUDE_WEB_ALLOWED_USERS`) unset or blank → Gemini, nothing logged; any entry not exactly a canonical
+  account id (36 characters of hex and hyphens; upper case read as lower; braces, `urn:uuid:`, 32 bare digits, Unicode
+  look-alikes refused) → the whole list ignored, one warning a process per list text with a count; reader not on it →
+  Gemini, and only the list was read; on it but no `CLAUDE_CHAT_API_KEY`, a `CLAUDE_WEB_MODEL` the route does not run,
+  or a setting the route would refuse (`ANTHROPIC_LOG`, `CLAUDE_THINKING`, `CLAUDE_PROMPT_CACHE`,
+  `CLAUDE_MAX_OUTPUT_TOKENS` under its floor), or a failed start-up warm-up → Gemini with `unavailable` set
+  (`no_key`, `settings`, `warm_failed`); otherwise `Route("claude", "app", models=...)` with Gemini as `fallback`. Any
+  exception → Gemini. The id compared is `AuthenticatedUser.id`; a string, hex or None never matches.
+- **`Route.models`**: `(role, model id)` pairs, empty by default; the repr of a route without models is unchanged. A
+  route never carries a key. The web's models come from `CLAUDE_WEB_MODEL` (else Haiku 5.5) for all four roles
+  (`claude_models.web_models`); the agents' own settings are never read for them.
+- **The Claude backend** accepts any route of provider `claude` and key source `app`; it runs the route's models when it
+  has them (`claude_models.check_models`), else the environment's (the eval, unchanged), and for a route with models sets
+  `claude_models.serving_models` for the turn, so `model_of` (the ideas Analyst, the web requests, the cycle's Critic)
+  answers from the turn's context first. It is set inside `asend` with the turn's helper, so it reaches the threads the
+  cycle starts (`core.background` copies the context), and reset before the clients close.
+- **`claude` in the registry** (lazy). `plan_turn(..., route=GEMINI_APP_ROUTE, fallback=None, unavailable=None)`;
+  `TurnPlan` gains `fallback` and `unavailable`. The eval calls `plan_turn(user_id)` and is unchanged.
+- **Start-up warm-up** (`routing.warm_claude`, in the lifespan): only with a list naming an account AND a key, the SDK,
+  ADK's `anthropic_llm` and `claude_chat` are imported in a worker thread; a failure sets `warm_failed` and never fails
+  start-up. With the list empty nothing of the route is loaded (fresh-process test).
+- **One rule with the backend's refusals**: the setting names, the thinking list and the output floors moved to
+  `core.claude_models`; `claude_chat` and `claude_client` alias them. A grid test ties routing's refusal to the
+  backend's `open` refusing.
+- **Failures stay as today in S1**: a Claude failure ends the turn with the one fixed error sentence; fallback, typed
+  kinds and ceilings are S2.
+
+**Pinned by** (`test/unit/test_chat_routing.py`, `test/unit/test_api_chat_claude_route.py`): the empty-list turn byte
+for byte against the same turn with no setting (frames, opener route, stored messages, usage rows, log records sorted,
+the malformed list's one warning excepted); a fresh process loading nothing of the route for five settings and loading
+it for a list and a key (the control); the voiding spellings; nothing but the list read for a reader not on it; the
+production model clash with the new cycle on; the turn's models in its own context only (a concurrent and a later
+turn see none); a canary key in no log record (DEBUG everywhere), error walk (frame locals included), span, usage row,
+SSE frame or repr on the success path and the generic-error path; the source pins rewritten in `test_claude_chat.py`.
+
+**Rejected:** the allow-list in a repo Variable (the repo and its Actions logs are public); emails or Firebase uids in
+it; reading the agents' model settings with a prefix (one setting would then mean either vendor's id); a list that
+skips its bad entries (a typo could change who is admitted); routing inside `plan_turn` (the eval would read it).
+
+**Residuals:**
+- A list or key change reaches an instance when it starts (Secret Manager values are resolved then): a redeploy.
+- The warm-up is skipped by test clients that do not run the lifespan; such a process imports the SDK on the first
+  Claude turn, on the event loop.
+- Routing reads the route's setting rules from `core.claude_models`; a new refusal added to `claude_chat.open` without
+  the grid test would let routing pick Claude and the turn fail with the generic sentence (S2 then falls back).
+- Nothing is enabled: no secret, Variable or deploy setting exists (S3 wires the deploy; S6 is the owner's).
