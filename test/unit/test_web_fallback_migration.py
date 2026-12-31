@@ -16,7 +16,7 @@ from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.db import models
 from agentic_librarian.enrichment import web_fallback
-from test.unit.test_access_deploy_wiring import _flag
+from test.unit.test_access_deploy_wiring import _env_pairs
 
 REPO = Path(__file__).resolve().parents[2]
 REVISION = "6878bf489d84"
@@ -99,7 +99,7 @@ def test_the_upgrade_adds_and_never_rewrites(migration):
 
 
 def _env() -> dict[str, str]:
-    return dict(pair.split("=", 1) for pair in _flag("set-env-vars").split(","))
+    return dict(pair.split("=", 1) for pair in _env_pairs())
 
 
 def test_the_switch_and_cap_come_from_repo_variables_and_default_to_off_and_25():

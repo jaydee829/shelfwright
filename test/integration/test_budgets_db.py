@@ -178,3 +178,64 @@ def test_effective_tier_db_wrapper(budgets_db, days_from_now, has_cred, expected
     with budgets_db.get_session() as session:
         tier = tiers.effective_tier(session, DEFAULT_USER_ID)
     assert tier == expected
+
+
+def test_the_owners_claude_rows_change_no_budget(budgets_db):
+    """GH #190 slice 7 (ADR-144): an allow-listed account's Claude turns are metered as Anthropic's on the app's key.
+    With such rows present the daily chat limit, both grounded counts and the tier read exactly as without them: the
+    chat limit counts reader messages, the grounded budgets count grounded model names alone, and no credential row
+    is written."""
+    with budgets_db.get_session() as session:
+        convo = Conversation(user_id=DEFAULT_USER_ID)
+        session.add(convo)
+        session.flush()
+        convo_id = convo.id  # read while the session is open (memory: db_integration ids)
+        session.add(Message(conversation_id=convo_id, role="user", content="x", created_at=TODAY))
+        session.add(
+            Usage(
+                user_id=DEFAULT_USER_ID,
+                key_source="app",
+                vendor="gemini",
+                model=GROUNDING_MODEL,
+                input_tokens=1,
+                output_tokens=1,
+                created_at=TODAY,
+            )
+        )
+
+    def read() -> tuple:
+        with budgets_db.get_session() as session:
+            return (
+                budgets.chat_turns_today(session, DEFAULT_USER_ID),
+                budgets.grounded_calls_today(session, DEFAULT_USER_ID),
+                budgets.grounded_calls_today(session, None),
+                tiers.effective_tier(session, DEFAULT_USER_ID),
+            )
+
+    before, allowed_before = read(), budgets.chat_turn_allowed(DEFAULT_USER_ID)
+    assert before == (1, 1, 1, "free")
+
+    with budgets_db.get_session() as session:
+        session.add_all(
+            [
+                Usage(
+                    user_id=DEFAULT_USER_ID,
+                    key_source="app",
+                    vendor="anthropic",
+                    model=model,
+                    input_tokens=1000,
+                    output_tokens=10,
+                    conversation_id=convo_id,
+                    cache_read_input_tokens=800,
+                    cache_creation_input_tokens=100,
+                    web_search_requests=searches,
+                    created_at=TODAY + timedelta(minutes=minute),
+                )
+                for minute, (model, searches) in enumerate(
+                    [("claude-sonnet-5-5", 0), ("claude-haiku-5-5", 0), ("claude-haiku-5-5", 2)], start=1
+                )
+            ]
+        )
+
+    assert read() == before
+    assert budgets.chat_turn_allowed(DEFAULT_USER_ID) == allowed_before

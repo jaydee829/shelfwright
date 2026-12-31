@@ -24,11 +24,11 @@ from agentic_librarian.agents.switches import (
     reader_profile_on,
     series_order_on,
 )
-from test.unit.test_access_deploy_wiring import _flag
+from test.unit.test_access_deploy_wiring import _env_pairs
 
 
 def _env() -> dict[str, str]:
-    return dict(pair.split("=", 1) for pair in _flag("set-env-vars").split(","))
+    return dict(pair.split("=", 1) for pair in _env_pairs())
 
 
 @pytest.mark.parametrize("setting", [READER_PROFILE_SETTING, SERIES_ORDER_SETTING, IDEAS_SETTING, CYCLE_CRITIC_SETTING])

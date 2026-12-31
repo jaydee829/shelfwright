@@ -35,7 +35,7 @@ export REPO=jaydee829/shelfwright SERVICE=librarian-api REGION=us-central1
     of readers searching in the same minute can reach it. The eval ran one case at a time for that reason.
   - **The database pool**: 5 connections plus 2 overflow per instance (`db/session.py`), and a search opens up to
     five sessions. Two searches at once on one instance can use the pool up; `--max-instances=2`.
-  - **Time**: a search 30 s at most, 37 with the Critic, a turn's two searches 56 (`ideas/cycle.py`, `Limits`); far
+  - **Time**: a search 37 s at most, 44 with the Critic, a turn's two searches 63 (`ideas/cycle.py`, `Limits`); far
     under Cloud Run's 300 s.
 
 ## 1. Switch on

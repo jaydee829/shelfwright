@@ -12,6 +12,17 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-31 - GH #190 slice 7 S3: the deploy mounts the Claude web chat's two secrets only behind a repo Variable
+- **Status**: In review (branch `feat/190-web-deploy-wiring`). Workflow and tests only; no Variable set, no secret
+  created, no deploy run.
+- **Description**: `deploy.yml` appends the two secrets behind `CLAUDE_WEB_SECRETS == 'enabled'`, and the preset only
+  when it is one of the three names (review: an unchecked preset such as `economy,FOO=bar` would have injected a
+  setting or a flag); unset, the rendered flags equal the earlier ones (pinned, checked against `origin/main`). Five
+  deploy-shape tests now split `--set-env-vars` after taking the opt-in blocks out
+  (`test_access_deploy_wiring._env_pairs`). Runbook `docs/runbooks/claude-web-chat-switch-on.md`, the owner's steps,
+  after S4 and S5.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+
 ### 2026-12-30 - GH #433: a refusal only the Analyst wrote, which nobody gave, is not applied
 - **Status**: In review (branch `fix/433-invented-refusal`). No paid call, no eval run.
 - **Description**: `cycle._without_refusals_nobody_gave` keeps an Analyst refusal only when it shares a word with the
@@ -1591,3 +1602,24 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
 - **Notes**: the Claude route still refuses the new cycle (`CHAT_IDEAS`): the eval's turn plan keeps Gemini's route,
   so `find_books`' helpers would ask Gemini; lifting it is its own slice.
+### 2026-12-31 - GH #190 slice 7, S1: the web chat's route from an allow-list, dark
+- **Status**: In review (branch `feat/190-claude-web-chat`). Nothing enabled; no secret, Variable or setting created.
+- **Description**: `chat/routing.py::web_route`; `Route.models`; `claude` in the registry; the Claude backend on a
+  route's own models with `claude_models.serving_models`; `plan_turn(route=, fallback=, unavailable=)`; the start-up
+  warm-up when a list and a key are set (ADR-144). Plan: `docs/superpowers/plans/2026-12-31-claude-web-chat.md`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: S2 (fallback, typed errors, ceilings), S3 (deploy wiring), S4 (message columns, a migration), S5
+  (frontend, screenshots), S6 (the owner's enablement) follow.
+### 2026-12-31 - GH #190 slice 7, S2: fallback, typed errors and ceilings on the web's Claude route
+- **Status**: In review (branch `feat/190-web-fallback`, stacked on `feat/190-claude-web-chat`, PR #448). Nothing
+  enabled.
+- **Description**: fallback to Gemini with a `notice` event before any tool; `unavailable`; 30 model calls and 240 s on
+  the web route as `call_ceiling`; `refused`; the error event's `kind` off Gemini; the conformance suite on Claude with
+  items 11 and 12 (ADR-145).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+### 2026-12-31 - GH #190 slice 7, S4: who answered a stored reply (migration e8f9a0b1c2d3)
+- **Status**: In review (branch `feat/190-web-answered-by`, stacked on `feat/190-web-fallback`). The migration waits for
+  the owner's word and runs before the merge.
+- **Description**: four nullable `messages` columns, written only for a non-plain turn; `answered_by` stored, streamed
+  and returned (ADR-146).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190

@@ -142,16 +142,18 @@ def metered_runner(
     vendor: str = "gemini",
     key_source: str = "app",
     context_cache: ContextCacheConfig | None = None,
+    extra_plugins: tuple[BasePlugin, ...] = (),
 ) -> Runner:
     """A Runner for ``agent`` with usage metering installed (the only way runners should be
     built for app traffic). Plugins go through an App: Runner's ``plugins`` argument is
     deprecated in ADK 2.x. ``vendor`` and ``key_source`` go on every row (GH #190).
     ``context_cache`` is the app's cache config: None, as the Gemini path has always run; the Claude route's
-    marks its requests' reusable prefix (GH #190)."""
+    marks its requests' reusable prefix (GH #190). ``extra_plugins`` follow the metering plugin: none on the Gemini
+    path; the Claude web route's refusal watch (GH #190 slice 7)."""
     app = App(
         name=app_name,
         root_agent=agent,
-        plugins=[UsageMeteringPlugin(vendor=vendor, key_source=key_source)],
+        plugins=[UsageMeteringPlugin(vendor=vendor, key_source=key_source), *extra_plugins],
         context_cache_config=context_cache,
     )
     return Runner(app=app, session_service=session_service)

@@ -59,7 +59,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from agentic_librarian.chat.backend import ErrorKind
-from agentic_librarian.core import turn_context
+from agentic_librarian.core import claude_models, turn_context
 from agentic_librarian.core.provider_errors import status_code_of
 
 if TYPE_CHECKING:  # the SDK is imported when a client is made, never at start-up
@@ -69,7 +69,7 @@ if TYPE_CHECKING:  # the SDK is imported when a client is made, never at start-u
 logger = logging.getLogger(__name__)
 
 ANTHROPIC_API_URL = "https://api.anthropic.com"
-LOG_SETTING = "ANTHROPIC_LOG"
+LOG_SETTING = claude_models.LOG_SETTING
 
 # One more try, soon, and only with time for an answer to come (as `claude_helper` and `gemini_helper`).
 _PAUSE_SECONDS = 0.5

@@ -36,7 +36,7 @@ from agentic_librarian.api.libraries import router as libraries_router
 from agentic_librarian.api.pitches import router as pitches_router
 from agentic_librarian.api.to_read import router as to_read_router
 from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
-from agentic_librarian.chat import backend, stream, transcript, turn
+from agentic_librarian.chat import backend, routing, stream, transcript, turn
 from agentic_librarian.chat.backend import ChatConversation, TurnRequest
 from agentic_librarian.core import budgets, reader_date, tiers, usage
 from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
@@ -142,6 +142,9 @@ async def lifespan(app: FastAPI):
         logger.warning(
             "could not start loading the approved style tags or another list of the catalog at start-up", exc_info=True
         )
+    # GH #190 slice 7: only with an allow-listed account and a key, load the Claude route now, off the event loop.
+    # With the list empty this does nothing, and nothing of the route is loaded.
+    await routing.warm_claude()
     yield
 
 
@@ -656,7 +659,16 @@ def chat(
     if not allowed:
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    plan = turn.plan_turn(user.id, continue_conversation=conversation_id, today=reader_date.today_in(time_zone))
+    # GH #190 slice 7: Gemini for every reader unless the account is on the allow-list (empty by default).
+    choice = routing.web_route(user.id)
+    plan = turn.plan_turn(
+        user.id,
+        continue_conversation=conversation_id,
+        today=reader_date.today_in(time_zone),
+        route=choice.route,
+        fallback=choice.fallback,
+        unavailable=choice.unavailable,
+    )
     prior = None
     if plan.ctx.moved:
         # The thread the turn was moved into, with its book rows, for the opening event. A failure

@@ -9117,11 +9117,12 @@ the number lifts it too, ADR-128.)
 | The names of the catalog and the profile | 3 | A cold start waits 2 s for the names |
 | The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try when the first fails within 3.5 s |
 | The catalog, beside the web | 8 | Under half a second as a rule |
-| The web, for each idea side by side | 8 | 1.9 s for today's Explorer; the design's ten would leave the look-up too little |
+| The web, for each idea side by side | 15 (was 8) | 1.9 s for today's Explorer; up to 12.0 s on Claude (ADR-147); in a search that starts short, more than 8 only while 7 stay for the look-up |
 | The look-ups, for each idea side by side | 12 | 5.0 s for a new book in the first look, 7.2 at most: room for a second after a first that fell |
-| **One search** | **30** | the sum of those that follow each other |
-| **All searches of a turn** | **42** | a second search after a slow first is a short one: 12 s after a first that used its 30 |
+| **One search** | **37** (was 30) | the sum of those that follow each other |
+| **All searches of a turn** | **49** (was 42) | a second search after a slow first is a short one: 12 s after a first that used its 37 |
 
+- **2026-12-31, the web 8 → 15 s for every provider, one search 30 → 37 and a turn 42 → 49 (with the Critic 44 and 63), and in a search that starts short the web held to 8 s unless 7 stay for the look-up (ADR-147).**
 - **2026-12-29, the look-ups 7 → 12 s (one search 25 → 30, a turn 37 → 42):** in the first look (#347) the look-ups were
   late in 6 of 6 searches. A new book took 5.0 s to look up and 7.2 at most, so an idea whose first find fell had no time
   for its second: 17 of 18 ideas had a find and 13 kept one. The search as a whole took 11.8 s, 12.7 at most.
@@ -11242,3 +11243,447 @@ up to $0.09 a search for books in searches alone).
 - Features keyed on a read's format (an audiobook's narrator, the edition look-up, the format breakdown on Analysis)
   get nothing for that read until the reader names one; the read still counts everywhere else.
 - `add_read_event` serialises one reader's reads of one work with a transaction-scoped advisory lock (Postgres only).
+
+### ADR-143: A refusal that a wish also names holds for the whole reply unless it is on an avoid list and the reader's latest message plainly asks for the thing; one among the Analyst's wishes always holds, as on main (GH #409, gap 2, 2026-12-31)
+
+**Context:**
+- ADR-124 asks the Librarian (`unsettled`) when a wish of the Analyst's names a thing the reader refuses, and lets the
+  refusal go when the Librarian leaves it out of a second search. `phrases.wishes_naming` fires on ordinary words
+  ("post-war" names war, "a romantic city" names romance), so on main the Librarian's silence let go refusals the reader
+  gave in the very message: "No war novels, but something set in post-war Britain", war under the Analyst's `avoid`,
+  offered the war book in search 2 (whether the Librarian had passed war once or never).
+- A refusal the Analyst wrote AMONG ITS WISHES ("no romance", the "romance" of "non-romance fantasy") was never
+  questioned and the Librarian was not told.
+- The owner decided between three rules on 31 Dec 2026 ("409: rule c").
+
+**Decision (rule C, decided by the owner on 31 Dec 2026, as built after two independent reviews):**
+- **A refusal among the Analyst's wishes always holds, as on main.** It is never questioned. What is new is only that
+  the Librarian is told it holds (a sentence under `unsettled`) and that it is counted. Every regression this PR had
+  against main was on that path, so the path keeps main's behaviour by construction. Cost: the proposal's M1 ("I'm
+  torn between a fantasy and a romance. Surprise me!", the Analyst writing "non-romance fantasy") is HELD with a note,
+  where rule C as proposed would have questioned it; the Librarian is told and can ask; it costs the reader a second
+  message. (The coordinator's call inside the owner's stance; the merge question puts it to him so he can reverse it.)
+- **A refusal on an avoid list** (the Librarian's `avoid`, the Analyst's avoid list) is questioned only when the
+  reader's latest message (never the Librarian's words) plainly asks for the thing (`phrases.reader_asks_for`). All of:
+  - the message is no longer than the Analyst reads (2,000 characters) and has no question mark;
+  - no turn of phrase anywhere in it refuses, avoids or compares, whatever it names: `_NO`, any "non-", the comparing
+    words of `_NOT_A_WISH`, and `phrases.AVOIDING` (one test each), which writes out the contractions without an
+    apostrophe ("dont", "cant", ...; never a bare `\w+nt`, which is "want");
+  - exactly one clause mentions the thing in any form ("post-war", "romantic" count as mentions), and in it an asking
+    phrase (want, "I'd / I would / we'd like" but never "like to", give me, looking for, in the mood for, up for,
+    recommend (me), how about, let's try, something with, more, torn between) is followed, within eight words and
+    before a word such as "set", "in", "about", "with", by the thing as a word of its own (not joined, not quoted, not
+    capitalised), followed by nothing but a kind of book or a time ("a war novel this time"), or by "or"/"and";
+  - every clause after that one begins with a qualifying word ("set", "in", "please", ...).
+  Then, as before: held in this search, the Librarian told to search again without it, let go if it does.
+- **Otherwise it holds for the whole reply** (`TurnState.hold_firmly`). Nothing is put in doubt, so the Librarian's
+  silence does not let it go, and the Librarian is told it holds, in words true of where it was written: on an avoid
+  list "... is both asked for and refused, and the reader's latest message does not plainly ask for it: ...", among the
+  wishes "... is both asked for and written among what the reader refuses: ..." (it holds there even when the message
+  does ask).
+- **Nothing held so is given up later in the turn, and nothing the Librarian passes in this call is given up in it.**
+  ADR-124's give-up at once (`plainly_asks_for`, unchanged) is not open to a thing the Librarian passes in this call, a
+  thing held for the whole reply by an earlier search of the turn, or a thing the Analyst also wrote among its wishes.
+  What is left of it is main's case of a limit an earlier search held without a word that the Librarian no longer
+  passes.
+- The record counts, each refusal once a turn (`TurnState.first_collision`): `collisions_held`, `collisions_asked`
+  and `collisions_given_up`. No words. One row in the eval report's "What the searches for books did".
+
+**What the reviews found:**
+- First version (fbb5e201): "questioned" meant "no refusing word in a clause that names the thing", with "I'd like"
+  read as asking. On refusals among the wishes that was a regression against main: "I would like to stay away from
+  war", "I'd like to give romance a miss", "War? No thanks.", "hard pass", "I'm sick of war", "I loved War and Peace"
+  and others were questioned and let go by the Librarian's silence.
+- Second version (88e58f33): a structural hole. "Romance? No thanks. Something set in Paris." held romance in search
+  1; in search 2 the Analyst wrote the bare wish "romance", `passed_on` held the turn's limits (the refusal held
+  earlier), and the give-up at once read "Romance?" as plain: the book was offered even with the Librarian passing
+  romance in both calls. Mended by the firm holds above. It also read "I dont want romance" as asking (`_NO` knows
+  only "n't" with its apostrophe), and the open class of wordings beside an asking phrase ("I want romance gone", "I
+  want a romance. Scratch that.", "I want a war museum guide") was wide; the shape rules above close the reviewer's 15.
+
+**The cost of taking a refusal back.** On main, when the Librarian keeps passing a refusal from habit and the Analyst
+writes the bare thing, the refusal is given up at once: the reader needs one message. On this branch a refusal passed in
+the current call is never given up in it. A plain ask ("Give me a romance", "I want a romance this time") still gets the
+thing in the same reply, because the Librarian is told to search again without it. Any other take-back ("Actually, a
+romance would be nice now", "A romance, please", "A romance would be lovely", "I'm torn between a fantasy and a
+romance. Surprise me!") holds for that reply: the Librarian is told and can say so or ask, and the reader needs another
+message. A refusal stays for good only if the Librarian keeps passing it every turn and the reader never asks plainly;
+code no longer rescues that.
+
+**The differential (third recheck, at f64d441a):** 117 messages × three paths × the Librarian passing never / once /
+both × the search-1 and search-2 wishes, 5,616 cells. In none does main hold a refusal that the branch lets go: in
+2,514 main offers the refused book and the branch holds; in 636 both offer; in 2,466 both hold. Openings both main and
+the branch let go on the avoid path: "I want romance to burn", "Give me romance and I'll scream", "I want a romance,
+about which I am furious", "I want a romance, with which I will light a fire".
+
+**Why lists will not finish this:** release happens when the Librarian is silent in its second search, so a model's
+silence is read as a decision, and the reader's words are read by patterns. Every round of review found new wordings.
+A sturdier design would release a refusal only on the Librarian's explicit word: an argument of the tool naming what
+the reader took back. That changes the tool's declaration and the Librarian's instructions and is NOT built here.
+
+**Alternatives considered:**
+- **A, no change:** breaks promises today (S7 with war under `avoid`; M3, M4 when the Librarian is silent).
+- **B, the issue's first proposal (hold only what the latest message refuses, question the rest):** a refusal from
+  earlier in the chat, passed by the Librarian, is let go by its silence when a wish only shares the word ("Something
+  set in Paris" beside "a romantic city", M4). `_held_back` (#416) reads M3 as no refusal. Why not: a wrong "taken
+  back" breaks a promise; a wrong "held" costs a second message.
+
+**Consequences / residuals:**
+- Still questioned on an avoid path: a message with an asking phrase right before the thing, nothing after it but a
+  qualifying clause, no question mark and no listed wording, that still means a refusal. Run: "I want romance in the
+  bin" and "I want romance about as much as a toothache" are questioned ("in" and "about" end the asked-for words),
+  so a silent Librarian lets romance go. Any refusing wording missing from the lists matters only in that shape.
+- "I want romance 👎" with nobody passing romance is not a collision: GH #416's rule (on main) drops the Analyst's
+  own "romance" as the request itself, since "want" and "I" are empty words. A residual of #416.
+- Held where the reader may have meant to ask (each costs a second message): any message that refuses or compares
+  anything ("I'd like a romance, no gore"), a take-back without an asking phrase ("A romance would be lovely"), a
+  question ("How about a love story?"), a capitalised genre ("I'd like some Fantasy"), a listed word used in a wish
+  ("a romance to pass the time"), a second clause that mentions the thing, and every refusal among the wishes (M1, M5).
+- A refusal worded without naming the thing ("nothing about the fighting") is only asked about, as before.
+- No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"
+  is still right for a questioned refusal; for a held one, going by a take-back is possible only in the next reply.
+
+### ADR-144: A web chat turn's route comes from an allow-list that is empty by default; an allow-listed account runs on Claude with models its route carries, and every fault is Gemini (GH #190 slice 7, S1, 2026-12-31)
+
+Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbours` and `fix/409-refusal-also-wished`.
+
+**Context:**
+- Stage 4 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`, planned in
+  `docs/superpowers/plans/2026-12-31-claude-web-chat.md` (slice S1 of six). Until now only the eval could select the
+  Claude route; `plan_turn` gave every web turn Gemini's route and the registry named Gemini alone.
+- Found while planning: the Claude route took each agent's model from `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`
+  (`core.claude_models.resolve`), and production sets `LIBRARIAN_MODEL=gemini-3.5-flash-lite`, which `resolve` refuses
+  by name: opened as the eval opens it, every web turn on Claude would have failed. The helpers behind `find_books` read
+  the same rule (`model_of`).
+
+**Decision:**
+- **`chat/routing.py::web_route(user_id, settings=None) -> RouteChoice(route, fallback, unavailable)`**, called by
+  `POST /api/chat` after the daily-limit check and before `plan_turn`. Standard library and `core.claude_models` only.
+  Order: list (`CLAUDE_WEB_ALLOWED_USERS`) unset or blank → Gemini, nothing logged; any entry not exactly a canonical
+  account id (36 characters of hex and hyphens; upper case read as lower; braces, `urn:uuid:`, 32 bare digits, Unicode
+  look-alikes refused) → the whole list ignored, one warning a process per list text with a count; reader not on it →
+  Gemini, and only the list was read; on it but no `CLAUDE_CHAT_API_KEY`, a `CLAUDE_WEB_PRESET` naming no preset,
+  or a setting the route would refuse (`ANTHROPIC_LOG`, `CLAUDE_THINKING`, `CLAUDE_PROMPT_CACHE`,
+  `CLAUDE_MAX_OUTPUT_TOKENS` under its floor), or a failed start-up warm-up → Gemini with `unavailable` set
+  (`no_key`, `settings`, `warm_failed`; a value `int` refuses, such as `CLAUDE_MAX_OUTPUT_TOKENS="²"`, is `settings`
+  too); otherwise `Route("claude", "app", models=...)` with Gemini as `fallback`. Any
+  exception → Gemini. The id compared is `AuthenticatedUser.id`; a string, hex or None never matches.
+- **`Route.models`**: `(role, model id)` pairs, empty by default; the repr of a route without models is unchanged. A
+  route never carries a key. The web's models come from one of the owner's three presets (decision 4 of 2026-12-16),
+  named by `CLAUDE_WEB_PRESET` (`economy`, `balanced`, `best`; surrounding whitespace stripped, then the lower-case
+  name exactly, so `Best` or `BALANCED` refuse), from ONE table,
+  `core.claude_models.PRESETS`, which #192's Settings choice is to use too (`preset_models`):
+
+  | Preset | Librarian | Analyst | Critic | Explorer |
+  |---|---|---|---|---|
+  | economy | Haiku 5.5 | Haiku 5.5 | Haiku 5.5 | Haiku 5.5 |
+  | balanced | Sonnet 5.5 | Haiku 5.5 | Sonnet 5.5 | Haiku 5.5 |
+  | best | Opus 5.5 | Haiku 5.5 | Opus 5.5 | Haiku 5.5 |
+
+  The design names only the Librarian and the Critic for "Best" ("Claude Opus 5.5 for Librarian and Critic"); its
+  Analyst and Explorer stay as in Balanced. **Unset (or empty) is Economy**, the only preset that has run on this route
+  (both smoke runs were Haiku 5.5). The design's default is Balanced, "confirmed or changed by the comparison"; Balanced
+  and Best have not run on this route (Sonnet 5.5 and Opus 5.5 think on every call; the new cycle's Critic step has 7
+  seconds). Which preset the owner's own turns start on is his choice. A mixed turn follows the route's one thinking
+  rule: Haiku agents and tool-less helpers are told not to think, Sonnet and Opus think, and the output floor is 16,384
+  for every agent once any ADK agent may think. The helpers behind `find_books` take their role's model: the ideas
+  Analyst the analyst's, a web request the explorer's, the cycle's Critic the critic's. The agents' own settings are
+  never read for any of them.
+- **The Claude backend** accepts any route of provider `claude` and key source `app`; it runs the route's models when it
+  has them (`claude_models.check_models`), else the environment's (the eval, unchanged), and for a route with models sets
+  `claude_models.serving_models` for the turn, so `model_of` (the ideas Analyst, the web requests, the cycle's Critic)
+  answers from the turn's context first. It is set inside `asend` with the turn's helper, so it reaches the threads the
+  cycle starts (`core.background` copies the context), and reset before the clients close.
+- **`claude` in the registry** (lazy). `plan_turn(..., route=GEMINI_APP_ROUTE, fallback=None, unavailable=None)`;
+  `TurnPlan` gains `fallback` and `unavailable`. The eval calls `plan_turn(user_id)` and is unchanged.
+- **Start-up warm-up** (`routing.warm_claude`, in the lifespan): only with a list naming an account AND a key, the SDK,
+  ADK's `anthropic_llm` and `claude_chat` are imported in a worker thread; a failure sets `warm_failed` and never fails
+  start-up. With the list empty nothing of the route is loaded (fresh-process test). After a failed warm-up the route
+  is loaded once more on the first allow-listed turn (in the sync endpoint's worker thread, off the event loop), under
+  a lock, so listed turns arriving meanwhile wait for that one try and take its answer (bounded by one import of three
+  modules from the image's disk); a
+  second failure keeps allow-listed turns on Gemini (`warm_failed`) until the instance is replaced.
+- **The backend's key-source check** is pinned: a `Route("claude", "reader", ...)` is refused ("cannot serve route"),
+  since this backend pays with the app's key and a reader-key route must never be paid with it.
+- **One rule with the backend's refusals**: the setting names, the thinking list and the output floors moved to
+  `core.claude_models`; `claude_chat` and `claude_client` alias them. A grid test ties routing's refusal to the
+  backend's `open` refusing.
+- **Failures stay as today in S1**: a Claude failure ends the turn with the one fixed error sentence; fallback, typed
+  kinds and ceilings are S2.
+
+**Pinned by** (`test/unit/test_chat_routing.py`, `test/unit/test_api_chat_claude_route.py`): the empty-list turn byte
+for byte against the same turn with no setting (frames, opener route, stored messages, usage rows, log records sorted,
+the malformed list's one warning excepted); a fresh process loading nothing of the route for five settings and loading
+it for a list and a key (the control); the voiding spellings; nothing but the list read for a reader not on it; the
+production model clash with the new cycle on; the turn's models in its own context only (a concurrent and a later
+turn see none); a canary key in no log record (DEBUG everywhere), error walk (frame locals included), span, usage row,
+SSE frame or repr on the success path and the generic-error path, and no account id in any log record of the turn
+(nor in the voided-list warning); `repr`/`asdict` of the plan and request hold no canary; `Route` has no field for a
+key but `key_source`; each preset is the design's on accepted ids, and a Balanced and an Economy turn name each
+role's model on every request, `find_books`' helpers included; two allow-listed turns at once build their own clients,
+close all of them and meter their own conversations; the source pins rewritten in `test_claude_chat.py`. CI-only:
+`test_budgets_db.py::test_the_owners_claude_rows_change_no_budget` (the daily limit, both grounded counts and the tier
+read the same with `anthropic`/`app` rows present).
+
+**Rejected:** the allow-list in a repo Variable (the repo and its Actions logs are public); emails or Firebase uids in
+it; reading the agents' model settings with a prefix (one setting would then mean either vendor's id); a list that
+skips its bad entries (a typo could change who is admitted); routing inside `plan_turn` (the eval would read it).
+
+**Residuals:**
+- A list or key change reaches an instance when it starts (Secret Manager values are resolved then): a redeploy.
+- The warm-up is skipped by test clients that do not run the lifespan; such a process imports the SDK on the first
+  Claude turn, on the event loop.
+- Routing reads the route's setting rules from `core.claude_models`; a new refusal added to `claude_chat.open` without
+  the grid test would let routing pick Claude and the turn fail with the generic sentence (S2 then falls back).
+- Nothing is enabled: no secret, Variable or deploy setting exists (S3 wires the deploy; S6 is the owner's).
+- Claude's web searches are counted by neither the grounded budgets nor the global governor (they count Gemini's
+  grounded model names); production's cost alerts are priced for Gemini.
+- If a client-build check failed, an error reporter that dumps frame locals would find the key in `turn_clients`'s
+  frame (the standard logger prints no locals; operator rule, ADR-139).
+- Enabling the list loads the Anthropic SDK and ADK's Anthropic module on every instance at start-up: watch instance
+  memory (production has had out-of-memory kills).
+
+### ADR-145: On the web's Claude route a failure before any tool falls back to Gemini and says so; any other failure stops with its kind; 30 model calls and 240 seconds a turn (GH #190 slice 7, S2, 2026-12-31)
+
+Numbering: ADR-143 is held by `fix/409-refusal-also-wished`, ADR-144 by slice 1 (PR #448), on which this branch is stacked.
+
+**Context:**
+- Slice 2 of `docs/superpowers/plans/2026-12-31-claude-web-chat.md`. Slice 1 routes an allow-listed account's web turn to
+  Claude and ends any Claude failure with today's one error sentence.
+- The owner's decision 1 of 2026-12-16 (the design): *"A key rejected on this very turn: (a). Answer on the standard
+  model with a notice, only within the reader's free turns for the day."* Section 5: *"b when the key itself fails as
+  the turn starts; stop and say so when a turn fails part-way. The line is 'has any tool run'."* Appendix J: *"When the
+  kind is a key failure, `tools_ran` is false and the plan allows a fallback, `run_turn` [...] sends a notice event,
+  opens the Gemini backend with the same request and carries on. [...] In every other case the turn ends with an error
+  event that carries the kind. The eval's route allows no fallback."* Appendix C adds a rate limit at turn start to what
+  falls back, and has a busy or failing provider stop with a message.
+
+**Decision:**
+- **Fallback in `chat.turn.run_turn`.** When `open` or `asend` raises `ChatBackendError` with `tools_ran` false, a kind in
+  `FALLBACK_KINDS` (`key_invalid`, `key_no_permission`, `no_credit`, `spend_limit`, `rate_limited` after the client's one
+  retry, `unavailable`) and the plan carries a fallback route (only `chat.routing.web_route`'s Claude choice does), the
+  turn sends `("notice", "standard_model")`, switches the turn's search state to the fallback's provider, opens the
+  fallback with the same request and carries on; `TurnResult.fallback_reason` keeps the kind (slice 4 stores it). A
+  repeated agent event is dropped (`_OnceLibrarian`, only on a turn that may fall back). Any other failure is raised as
+  before. The daily limit is met: the endpoint applied it to this turn before the stream, and the turn stores one reader
+  message.
+- **`unavailable`**, a new kind: the route could not start and sent nothing. `ClaudeWebChatBackend.open` turns a refusal
+  of its settings, key or models into it; `asend` turns a `ValueError` before the turn's first request (a client that
+  refuses to build, the runner's own guards) into it.
+- **`ClaudeWebChatBackend`**, the class the registry names `claude`: the eval's `ClaudeChatBackend` with `WebLimits`
+  (240 s for the whole turn, `asyncio.timeout`, checked with `expired()` so no other `TimeoutError` is taken for it; and
+  `RunConfig(max_llm_calls=30)` per ADK invocation, through an optional `run_config` on `LibrarianConversation` that the
+  Gemini path never passes). Each ends as `call_ceiling`, never a fallback. A refusal by the Librarian's model
+  (Claude's `refusal` stop, `FinishReason.SAFETY` in ADK 2.17.1, seen by a per-turn plugin through `metered_runner`'s new
+  `extra_plugins`) that leaves `(no response)` ends as `refused`. The eval's backend keeps none of these.
+- **The stream.** A `notice` event, `{"answered_by": "standard_model"}`, before the fallback's reply; nothing else in it.
+  The `error` event carries `kind` only on a turn whose route was not Gemini's and only for a `ChatBackendError`; its
+  sentence is unchanged; a Gemini turn's event is byte for byte today's. The web client today reads only the event types
+  it knows (`frontend/src/api/client.ts`, the `event ===` chain) and the `detail` of an error, so an allow-listed turn
+  before slice 5 shows today's page: the notice is skipped, the kind unread.
+- **The conformance suite on Claude** (`conformance_claude.py`): the web route's backend on a fake API, every item run.
+  Item 11 (no secret in a provider failure: it searches the raised error and the usage rows) and item 12 (spans to
+  eval records, `test/data/evals/claude_trace_probe.py` in a process of its own: it searches the eval record, the
+  metered rows and the files under its scratch folder) are written and pass; neither searches log records, which
+  `test_the_key_and_the_readers_words_are_in_no_log_error_span_row_or_frame_of_a_failing_turn` does. Gemini keeps its
+  skips. Item 9 reads the typed `call_ceiling` on Claude and ADK's own error on Gemini.
+- **Found by item 1 and mended:** the Claude Explorer function tool declared its own docstring to the Librarian where
+  Gemini's Librarian is given the registry's description (rule 2: one source). It now takes the registry's
+  (`claude_explorer.registry_description`), pinned where a reader looks too
+  (`test_claude_chat.py::test_the_claude_librarian_is_told_the_explorer_in_the_registrys_words`). What the Claude
+  Librarian is told about the Explorer changes for the eval's Claude route too: the two smoke runs of 31 Dec and the
+  timing trial ran on the old wording of that one tool description; no comparison has run; results from before this
+  change are not directly comparable for the Explorer's use.
+
+**Pinned by** `test/unit/test_api_chat_claude_fallback.py`: every kind after a tool stops with its kind, Gemini never
+opened, the tool not run again, nothing stored; each fallback kind before any tool falls back with one notice before
+the reply, Gemini's reply and rows, one stored reader message; `provider_busy` and `provider_error` at the start stop;
+`unavailable` from a client that refuses to build and from `open`; the eval's plan never falls back; the 31st model
+call and the turn's deadline (after a tool and before any) end as `call_ceiling` with every client closed and no
+fallback; a refusal ends as `refused`; the reader leaving opens no fallback, stores nothing, closes the clients; the key
+(frame locals included) and a phrase of the reader's (printed errors, logs, spans, rows, frames) in nothing on every
+failing path; a Gemini turn's error event byte for byte, with or without a list; and the conformance suite on both
+backends.
+
+**Rejected:** falling back on `provider_busy` or `provider_error` at the start (appendix C says stop); a notice that
+names the kind (the reader is told only that the standard model answered; the kind is the plan's and slice 4's);
+the ceilings on Gemini (the design: a separate decision); wrapping the eval's backend.
+
+**After the security review of #455 (31 Dec):** pinned besides: a fallback turn with `CHAT_IDEAS` and
+`CHAT_CYCLE_CRITIC` on asks every helper of `find_books` through Gemini's provider with Gemini's models (the search
+state's switch); the eval's `ClaudeChatBackend` has no limits, sends no `run_config`, has no deadline and keeps its
+`ValueError`; the eval's own opener never falls back; a Gemini-route turn whose backend raised a `ChatBackendError` (a
+fake) keeps today's frame, so the rule is the route's and not an accident of what Gemini raises.
+
+**Residuals:**
+- On the 240 s deadline or a cancellation the turn's tool threads (`find_books`, the Explorer) run on to their own
+  deadlines and may write pitch rows with this turn's id after the reader got the error, with no reply stored
+  (cancellation does the same on Gemini today).
+- The 30-call ceiling caps the Librarian's own run only; a specialist's run is bounded by the 240 s alone.
+- A key kind inside an ExceptionGroup (parallel tool work) reaches the stream untyped; a tool has run by then, so there
+  is no fallback either way.
+- When the Gemini fallback itself fails the frame has no kind, and the only trace of the Claude failure is the warning
+  line naming its kind.
+- The 240 s limit against Cloud Run's 300 s is not verified on Cloud Run.
+- "Tools ran" is "the Librarian called a tool" (slice 3's residual): a tool that failed before writing still counts, so
+  such a turn stops rather than falls back. With `CHAT_IDEAS` on, `find_books` is the Librarian's tool and counts the
+  same way.
+- A turn cut by the deadline while a helper request is out leaves that request running on Linux until its own timeout
+  (ADR-139), billed with no usage row.
+- A frame's locals hold the message being sent (`asend`'s argument), on Gemini too; no reporter in production renders
+  them.
+- Until slice 5 the reader is not shown the notice: the list stays empty until then.
+
+### ADR-146: A stored reply says who answered it, in four nullable columns, only when it was not a plain Gemini turn; one shape, `answered_by`, stored, streamed and returned (GH #190 slice 7, S4, 2026-12-31)
+
+Numbering: ADR-143 is held by `fix/409-refusal-also-wished`; ADR-144 and ADR-145 by slices 1 and 2 (PRs #448, #455), on
+which this branch is stacked.
+
+**Context:**
+- Slice 4 of `docs/superpowers/plans/2026-12-31-claude-web-chat.md`; appendix J of the design lists the message columns
+  (`provider`, `model`, `key_source`, `fallback_reason`). The label under a reply (slice 5) needs to survive a reload.
+
+**Decision:**
+- **Migration `e8f9a0b1c2d3`** (parent `d7e8f9a0b1c2`): four nullable `VARCHAR` columns on `messages`, no default, no
+  index, no backfill, no constraint; `lock_timeout` 5 s. On Postgres 16 (production, key_facts) ADD COLUMN of a nullable
+  column without a default is a catalog change: no rewrite, no scan. While it waits for its lock (at most 5 s), chat
+  statements on `messages` queue behind it; a lock timeout rolls all four ADD COLUMNs back together, and the upgrade
+  can simply be run again. Rollout: back up, migrate, read back, health of the previous image, merge, deploy
+  (`docs/runbooks/messages-answered-by-migration.md`, with a pre-check script that refuses on any other state).
+- **The model** maps them as `Usage`'s counts (d7e8f9a0b1c2): `deferred`, `server_default=FetchedValue()`, the mapper's
+  `eager_defaults` off. An entity load names none of them; an INSERT that does not set them names none of them.
+- **Written only for a turn that was not a plain Gemini turn** (`chat.turn.answered_by`), on the assistant message:
+  a turn on the web's Claude route (`anthropic`, the route's Librarian model, the route's key source, no reason); an
+  eval turn on the Claude route (`anthropic`, the Librarian model the eval's backend chose by the same rule,
+  `core.claude_models.resolve` over the environment: never an empty name; `routing.librarian_model_of`); a
+  fallback (the fallback route's provider, Gemini's Librarian model from `services.model_for`, its key source, the
+  kind); an allow-listed account answered on Gemini because Claude was not set up (`gemini`, Gemini's Librarian model,
+  `app`, the routing reason `no_key`, `settings` or `warm_failed`). A plain Gemini turn calls `append_message` exactly
+  as before (no new argument), so its row and INSERT are today's. A turn that stops stores no reply, so no values.
+- **The one shape, `answered_by`** (`transcript.AnsweredBy.as_dict`):
+  `{"provider": "anthropic" | "gemini", "model": "<the Librarian's model id>", "key_source": "app" | "reader",
+  "fallback_reason": null | "<kind or routing reason>"}`. It is the stored columns, the `answered_by` SSE event (sent
+  after `text`, only for such a turn), and the key on an assistant message a conversation returns (only when stored).
+  The preset is not stored: the Librarian's model names it for slice 5's label (Haiku 5.5 for Economy, Sonnet 5.5 for
+  Balanced, Opus 5.5 for Best). It holds no key, no account id and no reader text.
+- **Absent, not null**, on a plain turn's message and stream: the web client's `ChatMessage` type
+  (`frontend/src/api/client.ts`) and its SSE handler ignore keys and event types they do not know, but an absent key
+  leaves every other reader's responses byte for byte today's, which a null would not.
+- **The read** (`transcript._answered_by`) is column-explicit, scoped to the reader, in a session of its own, quiet on any
+  failure (the warning names the error's class), and runs only while `routing.claude_in_use()`: with the allow-list
+  empty a conversation loads with exactly the statements it always did (`test_chat_rows_series.py` counts them).
+
+**If the code ever meets the schema before the migration** (the start-up guard skipped: an unreachable database at a
+cold start, or `MIGRATION_GUARD=off`) while the list is in use: the labelled INSERT runs in a savepoint and, when it
+fails with SQLSTATE 42703 (UndefinedColumn, read from `pgcode`, nothing else), the reply is stored by exactly the plain
+INSERT a Gemini turn makes, with one warning naming no reader text and no id; any other error is raised as before. The
+paid reply is not lost and the daily count stays one per turn; labels written in that window are simply absent.
+
+**Rule 11 invariant (stated in the migration and the model):** code on the schema before `e8f9a0b1c2d3` never names the
+four columns unless it is storing who answered, which only a non-plain turn does, and that turn runs only on the new
+image, which the startup guard holds back until the migration has run. Pinned on a real database (CI only):
+`test/integration/test_messages_answered_by_db.py` drops the columns and runs a plain turn's writes, the transcript's
+active conversation and history, the messages a conversation returns, the thread note and its items, the server's
+history select and the daily-limit count; and after the migration, the previous image's INSERT, a plain reply's NULLs
+and a Claude and a fallback reply read back. The eval: its run database is migrated to head before a turn; `preflight`
+and the hold-out copy read no `messages` (`evals/holdout.py` skips the table); the eval's turns write through
+`append_message` like the web's.
+
+**Rejected:** a null `answered_by` on every message (changes every reader's responses); reading the columns in the
+history query (names them before the migration); storing the preset name (the model says it, and a second word could
+disagree); a read of who answered on every load with the list empty (one more statement for every reader).
+
+**Residuals:**
+- Once the allow-list is emptied again, stored labels are not shown (the read is gated); they come back with the list.
+- `model` for a Gemini answer is the Librarian's configured model (`services.model_for`), not the response's own
+  model version; for Claude it is the route's.
+- The `db_integration` test has never run on the build host; CI is its first run.
+
+### ADR-147: One web time limit of 15 seconds for every provider; a search may take 37 seconds and a turn's searches 49, so the shares add up again; a short search holds the web to its old 8 unless 7 stay for the look-up (GH #190, 2026-12-31)
+
+**Context:**
+- `cycle.Limits.web` was 8 s, set on Gemini (the chat's Explorer takes 1.9 s). In the new-cycle smoke run on the Claude
+  route 5 of 6 web requests were late at 8 s.
+- A timing trial on 31 Dec 2026 (#190) sent six requests exactly as the cycle sends them, with a 30 s limit: all six
+  answered with three books each, in 5.3, 7.4, 7.9, 8.7, 9.6 and 12.0 s.
+- The first version of this decision raised the web to 15 s and left the whole at 30. Its review showed what that costs:
+  names-and-profile 3 s, Analyst 7 s and a web answer at 14 s left the look-up 6 s against a new book's 5.0 to 7.2, so
+  the reply could run to 30 s where it had ended at about 18 s, without a web book either way; in a second search with
+  14.5 s left, a web answer at 12 s left 2.5 s to look up.
+
+**Decision** (three parts; the first is the owner's direction of 31 Dec 2026, the second answers his question of the
+same day, "what about lifting the total time limit to accommodate the lifted search budget?", and the third is an
+addition made after the review, beyond his questions, which he can reverse):
+1. **One web share for every provider: `Limits.web` = 15.** No table by provider. An answer that is ready sooner is used
+   at once, so the higher cap costs a quicker provider nothing in the ordinary case.
+2. **The whole 30 → 37 and the turn 42 → 49,** so that the shares of the parts that follow each other add up to the
+   whole again: prepare 3 + analyst 7 + web 15 + look_up 12 = 37. In a first search a web answer that uses its whole
+   share takes nothing from the look-up. `turn - whole` stays 12: a second search after a first that used all of its
+   37 has 12 s, as before. Worst cases: a search 37 s, 44 with the Critic's 7 on top; a reply's two searches 49, 63
+   with two Critic steps (were 30, 37, 42, 56). Every part is used as soon as it is ready, so an ordinary reply is as
+   quick as before.
+3. **A search that starts with less than the whole holds the web to its old 8 s unless the look-up keeps 7 s:**
+   `cycle.web_seconds(left, LIMITS)` = `min(left, 15, max(8, min(15, left - 7)))`, with `left` what is left of the
+   whole when the web is asked (`Limits.web_at_least` 8, `Limits.look_up_kept` 7). The web never has less than before
+   (8 s, or what is left), and more than 8 only while 7 s stay after it; never a negative time. In a first search `left` is at least
+   37 - 3 - 7 = 27, so the rule never acts there; it acts in the second search of a reply. With 20 left the web gets
+   13; with 15 or less, 8 or what is left, as before. **`look_up_kept` is 7 s:** a new book took 5.0 s to look up in
+   the first look of #347, 7.2 at most; in the second look 4.6 (median) and 6.9 at most, with the sources still asked
+   one after another (ADR-124's note of 2026-12-29 above). The tail after the sources answered, the write and the check,
+   is 1 to 1.5 s (`finds.SECOND_FIND_GRACE`); whether those figures include it is not recorded. 7 s hold one look-up at
+   its usual time and nearly the slowest seen; not a second after a first that fell.
+- `catalog` (8, beside the web, needed only at the end and by a second find's question, which reads an answer that
+  came in time whatever the clock says) and `scouts` (4, counted from the same moment as the web) do not move.
+- The backstop wait for a stuck web thread stays `web + look_up` (27) within the whole: it bounds a thread that keeps
+  both of its own limits (a web answer at 14 s and a look-up of 7 end at 21, past a 20 s wait; a test holds this). The
+  search without ideas, which asks no web, waits for its plain catalog search as before, `web_at_least + look_up` (20).
+
+**Rejected:**
+- A share by provider (8 on Gemini, 15 on Claude): two numbers to keep in step with two providers' speeds, for no gain
+  in the ordinary case, where an answer is used as soon as it comes.
+- 15 s with the whole left at 30 (this PR's first version): see the review's timelines above.
+- A whole of 40: three seconds that no part of a first search can use. Each part already waits for its own result only,
+  and the work between the parts (choosing, the answer) had no share before either; nothing found needs slack.
+
+**Consequences:**
+- **Gemini, ordinary case:** nothing changes. **A web request that does not answer at all** in a first search holds its
+  idea up to 15 s, 7 more than before, with nothing gained. **The worst case** of a search is 7 s longer (37 against
+  30), **but for the same inputs a reply can end up to 19 s later than before:** names and profile 3 s, Analyst 7 s, a
+  web answer at 14.9 s and a look-up that runs its full 12 s end at 37 s, where the web was cut at 8 and the search ended
+  at about 18 s. The reader usually gets a web book for those 19 s, and nothing if the sources hang. That is the price
+  of the higher limits. In a short second search the rule brings the web back to 8.
+- **Where it runs:** on Gemini for every reader; on Claude in the web chat for accounts on its allow-list (empty by
+  default, ADR-144) and in the eval. The 15 s share, the wider retry window and Claude's continuation chain below are on
+  the live path as soon as anyone is allow-listed.
+- **A second paid try in a wider window.** Both helpers send one more request after an error that may pass (a 429, a
+  5xx, a broken connection or a timeout) only with at least 3.5 s of the request's time left (`gemini_helper._send`,
+  `claude_helper._send`; `_WORTH_TRYING_SECONDS` 3 plus a pause of 0.5): within 11.5 s of a first try given 15, within
+  4.5 of one given 8. A hung request still gets no second try: Gemini's read limit (15 s for a 15 s request, was 10)
+  and Claude's limit (the time left) end the first one after the window. A second try that starts late in the window
+  has 3.5 to 4 s, less than the quickest Claude answer of the trial (5.3 s): it would most likely be billed and thrown
+  away.
+- **How many requests one web call can send.** On Gemini at most two, as before. On Claude a paused
+  search (`pause_turn`) is sent back at most twice (`ClaudeHelper.max_continuations`), only with 3 s left, and each of
+  those sends may itself be tried once more: up to 3 billed responses and, in theory, 6 HTTP requests in one call, as
+  before; the window for a continuation is now a pause within 12 s of a 15 s request (was within 5 of 8), which makes
+  the longer chains more reachable.
+- **A web answer that comes after its time is thrown away and billed,** as before at 8; such answers are now rarer.
+- The eval's per-turn timeout (300 s) and Cloud Run's request limit (300 s, the default; `deploy.yml` sets none) are far
+  above a reply's 63 s of searches. `evals/helper_calls.WAIT_SECONDS` (20 s from the end of a case) covers a Gemini
+  second try left behind, which ends at most 12 s after the case.
+- No session is held across a wait that grew: the catalog's search has its own short session, the look-ups take theirs
+  only while writing (`finds.LANE_SESSIONS`), and nothing waits for a source with a session open.
+
+**Residuals:**
+- 15 s leaves 3 over the slowest of the six Claude answers; six requests are a small sample. A slower day would show as
+  `web_N` in the record's `late` again.
+- In a short second search 7 s for the look-up is below the slowest look-up seen (7.2 s).
+- **"Never less than before" holds for the web's time, not for the look-up's.** In a short second search with W s left
+  when the web is asked, 15 < W, the look-up keeps `look_up_kept` (7) after a web answer that used its full allowance
+  (W - 7; W - 15, which is more, once W is 22 or more), where before it kept min(12, W - 8) after one that used its 8. It only bites when the web answers
+  later than 8 s, which is exactly when the old limit had no web answer to look up at all: with the finding scouts off
+  the reader is never worse off in books (an answer within 8 s has the same look-up as before, a later one has at least
+  7 s where before it had none), only slower when the web hangs. With the finding scouts on, their finds are looked up
+  after the web is settled, so a web that answers late or hangs leaves their look-up 7 s or so where before it had
+  min(12, W - 8): there the reader can be worse off.
+- Not measured: how often a Gemini request answers between 8 and 15 s, and how often a search now runs past 30 s.

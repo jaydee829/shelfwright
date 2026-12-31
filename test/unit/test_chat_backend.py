@@ -109,8 +109,10 @@ def test_importing_the_web_app_loads_adk_and_the_gemini_backend_at_startup() -> 
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def test_gemini_is_the_only_registered_backend() -> None:
-    assert chat_backend_names() == ("gemini",)
+def test_gemini_and_claude_are_the_registered_backends() -> None:
+    """`claude` since GH #190 slice 7: the API opens it only for a route its allow-list routing made
+    (`test_claude_chat.py::test_the_web_app_reaches_the_claude_backend_only_through_its_allow_list_routing`)."""
+    assert chat_backend_names() == ("gemini", "claude")
 
 
 def test_the_gemini_backend_is_the_adk_adapter() -> None:
@@ -121,7 +123,7 @@ def test_the_gemini_backend_is_the_adk_adapter() -> None:
 
 
 def test_an_unknown_provider_is_refused_by_name() -> None:
-    with pytest.raises(ValueError, match=r"unknown chat provider 'claud' \(registered: gemini\)"):
+    with pytest.raises(ValueError, match=r"unknown chat provider 'claud' \(registered: gemini, claude\)"):
         get_chat_backend("claud")
 
 

@@ -199,6 +199,18 @@ export interface ChatMessage {
   steps?: ActivityStep[]
   /** Present only on an assistant message that presented books. */
   recommendations?: ChatRec[]
+  /** Who answered (#190): present only on a reply that was not a plain Gemini turn, which only an
+   *  account on the Claude allow-list gets. The same shape is streamed and stored. */
+  answered_by?: AnsweredBy
+}
+
+/** Who answered a reply (ADR-146). `fallback_reason` is a failure kind when Claude failed on the
+ *  turn, or a routing reason (`no_key`, `settings`, `warm_failed`) when Claude was not set up. */
+export interface AnsweredBy {
+  provider: string
+  model: string
+  key_source: string
+  fallback_reason: string | null
 }
 
 /** A dormant conversation the blank chat offers to continue (#264). */
@@ -516,10 +528,36 @@ export interface ChatHandlers {
   onError: (detail: string) => void
   /** The books the reply presented, sent after its text (GH #163). Absent for a turn with none. */
   onRecommendations?: (items: ChatRec[]) => void
+  /** Claude failed before any tool ran and the standard model is answering this reply (#190). */
+  onNotice?: () => void
+  /** Who answered, sent after the text, only for a reply that was not a plain Gemini turn (#190). */
+  onAnsweredBy?: (answeredBy: AnsweredBy) => void
   signal?: AbortSignal
 }
 
 const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
+
+// A key failure reaches the error event only after a tool has run (before that the turn falls
+// back to the standard model), hence "partway through".
+const STOPPED = 'so the Librarian had to stop partway through this reply.'
+const CHAT_ERROR_SENTENCES: Record<string, string> = {
+  key_invalid: `Anthropic did not accept the Claude key, ${STOPPED}`,
+  key_no_permission: `The Claude key is not allowed to do this, ${STOPPED}`,
+  no_credit: `Anthropic says the Claude key has no credit left, ${STOPPED}`,
+  spend_limit: `The Claude key has reached its spend limit, ${STOPPED}`,
+  rate_limited: 'Claude is getting too many requests right now. Please wait a little and try again.',
+  provider_busy: 'Anthropic is busy right now. Please try again in a few minutes.',
+  provider_error: "Claude hit a problem on Anthropic's side. Please try again.",
+  unavailable: 'Claude could not be started for this reply. Please try again.',
+  refused: 'Claude declined this request. Try asking in a different way.',
+  call_ceiling: 'The Librarian stopped because this reply was taking too much work. Try asking for less at once.',
+}
+
+/** The sentence a reader sees for a typed chat failure (#190), or undefined for a kind this client
+ *  does not know, which then shows the server's own sentence as before. */
+export function chatErrorSentence(kind: unknown): string | undefined {
+  return typeof kind === 'string' && Object.hasOwn(CHAT_ERROR_SENTENCES, kind) ? CHAT_ERROR_SENTENCES[kind] : undefined
+}
 
 /** The browser's time zone by name, sent with each message so that "today" and "last night" are
  *  the reader's days and not the server's. Undefined when the browser does not say: the message
@@ -534,8 +572,8 @@ function timeZone(): string | undefined {
 
 /** POST a chat turn and consume the SSE stream (EventSource cannot POST or set headers,
  *  so we use fetch + a streaming reader). Parses event frames split on a blank line and
- *  buffers across network chunk boundaries. Events: conversation (first), activity, text,
- *  recommendations, error, done. */
+ *  buffers across network chunk boundaries. Events: conversation (first), activity, notice, text,
+ *  answered_by, recommendations, error, done. */
 export async function streamChat(message: string, handlers: ChatHandlers): Promise<void> {
   let res: Response
   try {
@@ -767,7 +805,18 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
     }
   } else if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
   else if (event === 'text') handlers.onText(text('text'))
-  else if (event === 'error') handlers.onError(text('detail', GENERIC_CHAT_ERROR))
+  else if (event === 'error') handlers.onError(chatErrorSentence(payload.kind) ?? text('detail', GENERIC_CHAT_ERROR))
+  else if (event === 'notice') handlers.onNotice?.()
+  else if (event === 'answered_by') {
+    if (typeof payload.provider === 'string' && typeof payload.model === 'string') {
+      handlers.onAnsweredBy?.({
+        provider: payload.provider,
+        model: payload.model,
+        key_source: text('key_source'),
+        fallback_reason: typeof payload.fallback_reason === 'string' ? payload.fallback_reason : null,
+      })
+    }
+  }
   else if (event === 'recommendations') {
     // The reply has already arrived; a frame this client cannot read costs only the rows.
     const items = Array.isArray(payload.items) ? payload.items.filter(isChatRec) : []
