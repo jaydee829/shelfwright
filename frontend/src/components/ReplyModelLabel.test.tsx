@@ -58,6 +58,47 @@ describe('ReplyModelLabel', () => {
     expect(modelDisplayName('')).toBe('Claude')
   })
 
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+    'a stored model of %s is a plain name, never a member of a prototype',
+    (model) => {
+      for (const key_source of ['app', 'reader']) {
+        const text = replyModelText(by({ model, key_source }))
+        expect(typeof text).toBe('string')
+        expect(text).not.toMatch(/function|native code|\[object/)
+        render(<ReplyModelLabel answeredBy={by({ model, key_source })} />)
+      }
+    },
+  )
+
+  it.each(['__proto__', 'constructor', 'toString'])('a fallback reason of %s reads as Claude not being available', (reason) => {
+    expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', fallback_reason: reason }))).toBe(
+      'Standard model: Claude was not available for this reply',
+    )
+  })
+
+  it.each([
+    ['a model that is not text', { provider: 'anthropic', model: 7, key_source: 'app', fallback_reason: null }],
+    ['a reason that is not text', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: { a: 1 } }],
+    ['null', null],
+    ['a string', 'anthropic'],
+  ])('is total: %s gives a string or nothing', (_label, shape) => {
+    const text = replyModelText(shape)
+    expect(text === null || typeof text === 'string').toBe(true)
+    render(<ReplyModelLabel answeredBy={shape as unknown as AnsweredBy} />)
+  })
+
+  it('shows no model id for a provider it does not know, and only "Standard model" for Gemini without a reason', () => {
+    expect(replyModelText(by({ provider: 'google', model: 'gemini-3.5-flash' }))).toBeNull()
+    expect(replyModelText(by({ provider: 'openai', model: 'some-model-2' }))).toBeNull()
+    expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', fallback_reason: null }))).toBe('Standard model')
+  })
+
+  it('cuts a long unknown id so the label stays one short line', () => {
+    const text = modelDisplayName(`claude-${'x'.repeat(80)}`)
+    expect(text.length).toBeLessThanOrEqual(40)
+    expect(text.endsWith('…')).toBe(true)
+  })
+
   it('renders nothing for a shape it cannot read', () => {
     const { container } = render(<ReplyModelLabel answeredBy={{ model: 'claude-haiku-5-5' } as unknown as AnsweredBy} />)
     expect(container).toBeEmptyDOMElement()

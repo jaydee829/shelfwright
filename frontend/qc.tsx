@@ -281,8 +281,9 @@ const rereadMessages = [
 ]
 // #190: `?chat=labels` is a conversation whose replies show every kind of label: a plain Gemini
 // reply (no label, as every reader off the Claude allow-list sees), a Claude reply, a fallback and
-// "not set up". `&key=reader` makes the Claude reply one paid by the reader's own key (#192).
-const claudeBy = { provider: 'anthropic', model: 'claude-haiku-5-5', key_source: params.get('key') === 'reader' ? 'reader' : 'app', fallback_reason: null }
+// "not set up". `&key=reader` makes the Claude reply one paid by the reader's own key (#192);
+// `&model=<id>` gives it another model id (a long unknown one checks the label wraps).
+const claudeBy = { provider: 'anthropic', model: params.get('model') ?? 'claude-haiku-5-5', key_source: params.get('key') === 'reader' ? 'reader' : 'app', fallback_reason: null }
 const fallbackBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }
 const notSetUpBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_key' }
 const labelMessages = [

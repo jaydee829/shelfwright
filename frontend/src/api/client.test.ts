@@ -217,6 +217,19 @@ describe('api client', () => {
       expect(seen).toEqual([claude])
     })
 
+    it.each([
+      ['a fallback', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }],
+      ['not set up', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'warm_failed' }],
+      ["the reader's key", { provider: 'anthropic', model: 'claude-sonnet-5-5', key_source: 'reader', fallback_reason: null }],
+    ])('passes on who answered for %s whole, reason and key source included', async (_label, who) => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream(['event: text\ndata: {"text":"ok"}\n\n', `event: answered_by\ndata: ${JSON.stringify(who)}\n\n`]),
+      )
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onAnsweredBy: (a) => seen.push(a) })
+      expect(seen).toEqual([who])
+    })
+
     it('drops an answered_by frame it cannot read rather than pass on half a label', async () => {
       vi.mocked(fetch).mockResolvedValue(
         sseStream([
@@ -245,12 +258,12 @@ describe('api client', () => {
       ['key_no_permission', 'The Claude key is not allowed to do this, so the Librarian had to stop partway through this reply.'],
       ['no_credit', 'Anthropic says the Claude key has no credit left, so the Librarian had to stop partway through this reply.'],
       ['spend_limit', 'The Claude key has reached its spend limit, so the Librarian had to stop partway through this reply.'],
-      ['rate_limited', 'Claude is getting too many requests right now. Please wait a minute and try again.'],
+      ['rate_limited', 'Claude is getting too many requests right now. Please wait a little and try again.'],
       ['provider_busy', 'Anthropic is busy right now. Please try again in a few minutes.'],
       ['provider_error', "Claude hit a problem on Anthropic's side. Please try again."],
       ['unavailable', 'Claude could not be started for this reply. Please try again.'],
       ['refused', 'Claude declined this request. Try asking in a different way.'],
-      ['call_ceiling', 'This reply was taking too long, so the Librarian stopped. Try asking for less at once.'],
+      ['call_ceiling', 'The Librarian stopped because this reply was taking too much work. Try asking for less at once.'],
     ])('the %s failure reads: %s', async (kind, sentence) => {
       vi.mocked(fetch).mockResolvedValue(
         sseStream([`event: error\ndata: {"detail":"The Librarian hit a problem. Please try again.","kind":"${kind}"}\n\n`]),

@@ -120,7 +120,7 @@ export default function ChatView() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
-  }, [messages, liveSteps])
+  }, [messages, liveSteps, notice])
 
   async function send() {
     const text = input.trim()

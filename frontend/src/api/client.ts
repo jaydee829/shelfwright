@@ -545,12 +545,12 @@ const CHAT_ERROR_SENTENCES: Record<string, string> = {
   key_no_permission: `The Claude key is not allowed to do this, ${STOPPED}`,
   no_credit: `Anthropic says the Claude key has no credit left, ${STOPPED}`,
   spend_limit: `The Claude key has reached its spend limit, ${STOPPED}`,
-  rate_limited: 'Claude is getting too many requests right now. Please wait a minute and try again.',
+  rate_limited: 'Claude is getting too many requests right now. Please wait a little and try again.',
   provider_busy: 'Anthropic is busy right now. Please try again in a few minutes.',
   provider_error: "Claude hit a problem on Anthropic's side. Please try again.",
   unavailable: 'Claude could not be started for this reply. Please try again.',
   refused: 'Claude declined this request. Try asking in a different way.',
-  call_ceiling: 'This reply was taking too long, so the Librarian stopped. Try asking for less at once.',
+  call_ceiling: 'The Librarian stopped because this reply was taking too much work. Try asking for less at once.',
 }
 
 /** The sentence a reader sees for a typed chat failure (#190), or undefined for a kind this client

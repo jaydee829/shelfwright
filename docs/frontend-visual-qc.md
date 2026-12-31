@@ -97,7 +97,7 @@ page, not the thread, is the scroll container: scroll with `scrollTo({ top, beha
 
 **Who answered a reply** (GH #190): `qc.html?chat=labels#/` is a conversation with a plain reply (no label, as every
 reader off the Claude allow-list sees), a Claude reply, a fallback and a "not set up" reply; `&key=reader` makes the
-Claude label one for the reader's own key (#192). `&turn=` decides what a sent message streams back: `notice` holds the
+Claude label one for the reader's own key (#192), and `&model=<id>` gives it another model id (a long unknown id checks that the label wraps on a narrow phone). `&turn=` decides what a sent message streams back: `notice` holds the
 turn open after the fallback notice and one step (the mid-turn state), `fallback` and `claude` finish with the reply and
 its label, and `errors` ends each send with the next typed failure (every kind, then an unknown one), so eleven sends
 show every failure sentence. Without `turn` a send gets the stub's old benign answer.

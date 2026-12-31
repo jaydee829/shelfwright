@@ -860,6 +860,23 @@ describe('ChatView', () => {
       expect(screen.getByText('Standard model: Claude was not available for this reply')).toBeInTheDocument()
     })
 
+    it('scrolls the notice into view when it arrives before any step', async () => {
+      const scroll = vi.fn()
+      Element.prototype.scrollIntoView = scroll
+      try {
+        render(<ChatView />)
+        await waitFor(() => expect(sendButton()).toBeEnabled())
+        const turn = openStream()
+        await userEvent.type(composer(), 'hi{enter}')
+        const before = scroll.mock.calls.length
+        await turn.notice()
+        expect(scroll.mock.calls.length).toBeGreaterThan(before)
+        await turn.finish()
+      } finally {
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      }
+    })
+
     it('a notice does not carry over into the next turn', async () => {
       render(<ChatView />)
       await waitFor(() => expect(sendButton()).toBeEnabled())
