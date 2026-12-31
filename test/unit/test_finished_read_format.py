@@ -103,7 +103,9 @@ def test_a_finished_read_whose_message_names_no_format_is_logged_at_once_with_no
 def test_the_note_says_the_read_is_logged_without_a_format_and_how_to_add_one():
     note = server.NO_FORMAT_NOTE
     assert "logged without a format" in note
-    assert "do not ask" in note
+    # True whether or not the reader named one: the tool only knows that none was passed to it.
+    assert "only when it is passed and the reader named it" in note and "did not name" not in note
+    assert "Do not ask" in note
     assert "History page" in note
     assert "same date" in note
     for fmt in ("ebook", "audiobook", "paperback", "hardcover"):
@@ -241,6 +243,21 @@ def test_the_format_named_later_is_added_to_the_read_logged_without_one(monkeypa
 
     assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="audiobook")
     _logged(start, (None, DONE, True), ("audiobook", DONE, True))
+
+
+def test_notes_sent_with_a_format_added_later_through_update_reading_status_are_said_not_saved(monkeypatch):
+    start = _Start(monkeypatch)
+    _answers(start, monkeypatch, already_logged=True, format_added=True)
+
+    with _said("it was the audiobook"):
+        reply = server.update_reading_status(
+            TITLE, AUTHOR, "read", date_completed=DONE_ON, format="audiobook", notes="great narrator"
+        )
+
+    assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="audiobook") + (
+        " The notes sent with this call were NOT saved: only the existing read's format was changed; the reader can set"
+        " it on their History page."
+    )
 
 
 def test_outside_a_chat_turn_a_finished_read_takes_the_format_passed_as_on_main(monkeypatch):
@@ -387,6 +404,29 @@ def test_the_format_named_later_is_added_through_add_book_to_history_too(monkeyp
         reply = _add(format="paperback")
 
     assert reply == server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="paperback")
+    assert "NOT saved" not in reply
+    assert add.history == [(WORK_ID, "paperback", DONE, True)]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "unsaved"),
+    [
+        ({"rating": 4}, "The rating sent with this call was NOT saved"),
+        ({"notes": "loved it"}, "The notes sent with this call were NOT saved"),
+        ({"rating": 4, "notes": "loved it"}, "The rating and notes sent with this call were NOT saved"),
+    ],
+)
+def test_a_rating_or_notes_sent_with_a_format_added_later_are_said_not_saved(monkeypatch, kwargs, unsaved):
+    """Only the format of the existing read changes; the model must not tell the reader the rest was saved."""
+    add = _Add(monkeypatch)
+    _answers(add.start, monkeypatch, already_logged=True, format_added=True)
+
+    with _said("it was the paperback"):
+        reply = _add(format="paperback", **kwargs)
+
+    added = server.FORMAT_ADDED_REPLY.format(title=TITLE, date=DONE_ON, fmt="paperback")
+    assert reply.startswith(added)
+    assert unsaved in reply and reply.endswith("the reader can set it on their History page.")
     assert add.history == [(WORK_ID, "paperback", DONE, True)]
 
 
@@ -606,15 +646,31 @@ def test_a_format_less_read_given_no_format_again_is_already_logged(monkeypatch)
 
 def test_reads_of_one_book_by_one_reader_are_serialised_on_postgres(monkeypatch):
     """Two calls in one turn (a model may send them in parallel) must not write two rows for one read: the check
-    and the insert run under a transaction lock on (reader, work), taken before the entry's row lock."""
+    and the insert run under a transaction lock on (reader, work), in a lock class of its own, taken before the
+    entry's row lock."""
     reads = _Reads(monkeypatch, dialect="postgresql")
 
     reads.log(None)
 
     first = reads.session.execute.call_args_list[0]
     sql = str(first.args[0].compile(dialect=postgresql.dialect()))
-    assert sql == "SELECT pg_advisory_xact_lock(hashtext(%(k)s))"
-    assert first.args[1] == {"k": f"reading_history:{ME}:{WORK_ID}"}
+    assert sql == "SELECT pg_advisory_xact_lock(%(namespace)s, hashtext(%(key)s))"
+    assert first.args[1] == {"namespace": two_phase.READ_LOCK_NAMESPACE, "key": f"{ME}:{WORK_ID}"}
+    assert reads.finished  # the entry was resolved after the lock was taken
+
+
+def test_the_read_lock_class_is_its_own():
+    """Every advisory lock class in the code is a distinct number (`db/get_or_create.py`)."""
+    import re
+    from pathlib import Path
+
+    src = Path(two_phase.__file__).resolve().parents[1]
+    numbers = [
+        int(m)
+        for path in src.rglob("*.py")
+        for m in re.findall(r"^[A-Z_]*LOCK_NAMESPACE\s*=\s*(\d+)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    ]
+    assert numbers.count(two_phase.READ_LOCK_NAMESPACE) == 1
 
 
 def test_no_lock_is_taken_off_postgres(monkeypatch):

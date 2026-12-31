@@ -76,8 +76,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   Residuals: a book new to the catalog is still stored with an ebook first edition (the catalog's default, as when a
   book is saved to To Read by title); the read is not on it. No column records who chose an entry's format, and a
   chat start from before PR #430 could hold a model's guess, which a finished read then takes. The format named later fills
-  only the format: a rating or notes sent with it are not written to the existing read. `librarian.md` (and its
-  three siblings) still say `add_book_to_history`'s format "defaults to ebook"; inside a chat turn it now means none.
+  only the format: a rating or notes sent with it are not written to the existing read, and the reply says so and
+  points to the History page, which edits both. The four Librarian prompts (`librarian.md` v5 and its three
+  siblings) say what `add_book_to_history` does with no format, in a commit of its own the owner may drop.
+  `librarian.md`'s "If the tool says it needs a format ... nothing was logged" is now stale for a finished read in
+  a turn (the tool no longer asks), and was left as it is. `add_read_event`'s lock is in a class of its own
+  (`READ_LOCK_NAMESPACE` 429, through `db/get_or_create.advisory_xact_lock`).
 
 ### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
 - **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd

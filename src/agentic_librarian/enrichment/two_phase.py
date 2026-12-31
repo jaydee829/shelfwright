@@ -36,7 +36,7 @@ from agentic_librarian.core import search_log
 from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.llm_json import decode_stray_escapes
 from agentic_librarian.core.user_context import current_user_id, get_required_user_id
-from agentic_librarian.db.get_or_create import get_or_create
+from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     Author,
     DetectedDuplicate,
@@ -838,6 +838,10 @@ def _resolve_active_pick(session, *, work_id: UUID, user_id: UUID) -> bool:
     return True
 
 
+# GH #429: the lock class of one reader's reads of one work (`add_read_event`), apart from every other class.
+READ_LOCK_NAMESPACE = 429
+
+
 def add_read_event(
     work_id: UUID,
     *,
@@ -892,14 +896,11 @@ def add_read_event(
     user_id = get_required_user_id()
     edition_created = False
     with db_manager.get_session() as session:
-        if session.get_bind().dialect.name == "postgresql":
-            # GH #429: one reader's reads of one work, one at a time. Without it two calls of one turn (sent in
-            # parallel) could both pass the check below and write two rows for one read: on two editions (a
-            # format and none) the unique index cannot see it. Taken before the To Read row's lock, and nothing
-            # that holds that lock takes this one, so the two cannot deadlock. Released on commit.
-            session.execute(
-                sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"reading_history:{user_id}:{work_id}"}
-            )
+        # GH #429: one reader's reads of one work, one at a time (Postgres only; the helper does nothing elsewhere).
+        # Without it two calls of one turn (sent in parallel) could both pass the check below and write two rows for
+        # one read: on two editions (a format and none) the unique index cannot see it. Taken before the To Read
+        # row's lock, and nothing that holds that lock takes this one, so the two cannot deadlock. Released on commit.
+        advisory_xact_lock(session, READ_LOCK_NAMESPACE, f"{user_id}:{work_id}")
         # Entry before pick: mark_finished locks the To Read row, and every other writer of
         # both (toread.save / restore clearing a dismissal, the Librarian's
         # update_suggestion_status) takes them in that order. Reversed, two could deadlock

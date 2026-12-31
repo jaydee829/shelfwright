@@ -1196,11 +1196,26 @@ SET_ASIDE_FORMAT_REPLY = (
 # GH #429 (owner, 30 Dec 2026): a finished read whose format the reader did not name is logged at once with none.
 # A question per book would make logging past reads a chore, and a read left unlogged until it is answered is lost.
 NO_FORMAT_NOTE = (
-    " It is logged without a format, since the reader did not name one; do not ask them for it. If they say which"
-    " format it was (ebook, audiobook, paperback, hardcover), call again with that format and the same date to add"
-    " it, or they can add it on their History page."
+    " It is logged without a format: the tool writes one only when it is passed and the reader named it, or when it"
+    " is on their To Read entry. Do not ask the reader for it. If they say which format it was (ebook, audiobook,"
+    " paperback, hardcover), call again with that format and the same date to add it, or they can add it on their"
+    " History page."
 )
 FORMAT_ADDED_REPLY = "'{title}' was logged as completed {date} without a format; it is now logged as {fmt}."
+
+
+def _not_saved(*, rating: int | None, notes: str | None) -> str:
+    """After a format was added to an existing read: what else the call carried and was NOT written (GH #429)."""
+    what = " and ".join(name for name, value in (("rating", rating), ("notes", notes)) if value is not None)
+    if not what:
+        return ""
+    verb = "was" if what == "rating" else "were"
+    return (
+        f" The {what} sent with this call {verb} NOT saved: only the existing read's format was changed; the reader"
+        " can set it on their History page."
+    )
+
+
 _ASK_REPLIES = (ASK_FORMAT_REPLY, SET_ASIDE_FORMAT_REPLY)
 
 
@@ -1448,7 +1463,8 @@ def update_reading_status(
             work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt, fill_format=in_turn
         )
         if logged.get("format_added"):
-            return FORMAT_ADDED_REPLY.format(title=stored_title, date=completed.isoformat(), fmt=edition_fmt)
+            added = FORMAT_ADDED_REPLY.format(title=stored_title, date=completed.isoformat(), fmt=edition_fmt)
+            return added + _not_saved(rating=None, notes=notes)
         if logged["already_logged"]:
             return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
@@ -1547,7 +1563,9 @@ def add_book_to_history(
     stored = logged.get("title")
     shown = stored if isinstance(stored, str) and stored.strip() else title
     if logged.get("format_added"):
-        return FORMAT_ADDED_REPLY.format(title=shown, date=completed.isoformat(), fmt=fmt)
+        return FORMAT_ADDED_REPLY.format(title=shown, date=completed.isoformat(), fmt=fmt) + _not_saved(
+            rating=rating, notes=notes
+        )
     if logged["already_logged"]:
         return f"'{shown}' is already logged as completed {completed.isoformat()}. No new entry written."
     msg = f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})."

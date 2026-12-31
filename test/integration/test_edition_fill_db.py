@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy import text as sa_text
 
 from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
@@ -527,31 +528,68 @@ def test_a_book_started_on_the_list_and_finished_in_chat_is_logged_in_the_entrys
     assert queued == started
 
 
-def test_two_reads_of_one_book_at_once_write_one_row(manager, no_scouts, monkeypatch):
-    """Two calls of one turn, sent in parallel, one with no format and one in a format: the advisory lock in
-    `add_read_event` makes the second see the first's row, so one read is one row."""
+def _lock_waiters(manager) -> int:
+    """How many backends are waiting, right now, for an advisory lock they have not been granted."""
+    with manager.get_session() as s:
+        return s.execute(
+            sa_text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+        ).scalar_one()
+
+
+def test_a_read_waits_for_another_read_of_the_book_and_then_sees_it(manager, no_scouts, monkeypatch):
+    """Two calls of one turn at once (`add_read_event`'s lock, GH #429), made deterministic: the test's own
+    transaction holds the lock for this reader and work, a thread logs a read with no format, and the test sees
+    the thread WAITING on that lock (pg_locks) before it commits a competing paperback read of the same date and
+    lets go. The thread then runs its check after the commit, finds the read and writes nothing.
+
+    Without the lock the thread never waits: `_lock_waiters` stays at 0 until the deadline and the test fails there,
+    with the thread's format-less row already written beside the paperback one (two rows for one read)."""
     import threading
+    import time
+
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
 
     monkeypatch.setattr(edition_fill, "enqueue_edition_completion", lambda *a, **k: True)
     work_id = _book(manager)
-    gate = threading.Barrier(2)
-    events: list[dict] = []
+    done = date(2024, 5, 1)
+    finished = threading.Event()
+    results: list[dict] = []
+    errors: list[BaseException] = []
 
-    def _log(fmt):
-        gate.wait()
-        with as_user(ME):  # a thread starts with no user in context
-            events.append(
-                two_phase.add_read_event(work_id, completed=date(2024, 5, 1), rating=None, notes=None, fmt=fmt)
-            )
+    def _log() -> None:
+        try:
+            with as_user(ME):  # a thread starts with no user in context
+                results.append(two_phase.add_read_event(work_id, completed=done, rating=None, notes=None, fmt=None))
+        except BaseException as e:  # noqa: BLE001 - reported by the main thread
+            errors.append(e)
+        finally:
+            finished.set()
 
-    threads = [threading.Thread(target=_log, args=(fmt,)) for fmt in (None, "paperback")]
-    for thread in threads:
+    thread = threading.Thread(target=_log, daemon=True)
+    with manager.get_session() as holder:
+        assert advisory_xact_lock(holder, two_phase.READ_LOCK_NAMESPACE, f"{ME}:{work_id}")
         thread.start()
-    for thread in threads:
-        thread.join()
+        deadline = time.monotonic() + 20
+        while _lock_waiters(manager) == 0 and not finished.is_set() and time.monotonic() < deadline:
+            time.sleep(0.05)  # polling a condition; the condition, not the sleep, decides
+        assert _lock_waiters(manager) == 1, "the read did not wait for the lock"
+        assert not finished.is_set() and results == [] and errors == []
+        assert _history_rows(manager) == 0
 
-    assert sorted(event["already_logged"] for event in events) == [False, True]
-    assert _history_rows(manager) == 1
+        # The competing read, committed by the lock holder as this block ends (which also releases the lock).
+        paperback = Edition(work_id=work_id, format="paperback")
+        holder.add(paperback)
+        holder.flush()
+        holder.add(ReadingHistory(edition_id=paperback.id, user_id=ME, date_completed=done))
+        holder.flush()
+
+    assert finished.wait(timeout=30), "the read did not finish once the lock was released"
+    thread.join(timeout=5)
+    assert errors == []
+    (event,) = results
+    assert (event["already_logged"], event["read_number"]) == (True, 1)
+    assert _history(manager) == [(_editions(manager, work_id)["paperback"]["id"], ME, done, None)]
+    assert None not in _editions(manager, work_id)  # the waiting read made no format-less edition either
 
 
 # --- the import worker ---------------------------------------------------------------------------
