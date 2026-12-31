@@ -384,6 +384,7 @@ def test_the_turns_models_reach_its_tools_threads_and_no_other_turn_now_or_later
     _probing_tool(monkeypatch, "check_reading_history", in_claude, inside=inside, release=release)
     route = Route("claude", "app", models=tuple((role, turn_model) for role in claude_models.ROLES))
     beside: list = []
+    after_in_task: list = []
 
     async def claude_turn() -> str:
         with as_user(USER):
@@ -392,7 +393,11 @@ def test_the_turns_models_reach_its_tools_threads_and_no_other_turn_now_or_later
                 user_id=str(USER), session_id=CONVERSATION.hex, history=[], on_event=None, route=route
             )
             conversation = await backend.open(request)
-            return await conversation.asend("hello")
+            answer = await conversation.asend("hello")
+            # Back in the very task that ran the turn (where `run_turn` stores the reply, and where a fallback would
+            # open Gemini): the turn's models are gone.
+            after_in_task.append(claude_models.turn_models())
+            return answer
 
     async def concurrent_turn() -> None:
         assert await asyncio.to_thread(inside.wait, 10)
@@ -408,6 +413,7 @@ def test_the_turns_models_reach_its_tools_threads_and_no_other_turn_now_or_later
     reply, _ = asyncio.run(both())
 
     assert reply == REPLY
+    assert after_in_task == [None]
     expected_inside = dict.fromkeys(claude_models.ROLES, turn_model)
     assert in_claude == [(expected_inside, turn_model)]
     assert beside == [(None, claude_models.DEFAULT_MODEL)] * 2
