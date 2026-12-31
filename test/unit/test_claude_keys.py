@@ -57,6 +57,7 @@ def _debug_everywhere(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.Monk
     """The root logger at DEBUG for every test, so the round trips also show the pin beating a DEBUG root. The KMS
     loggers' own settings are restored afterwards, and the logging-scope setting is cleared."""
     monkeypatch.delenv(claude_keys.LOGGING_SCOPE_SETTING, raising=False)
+    monkeypatch.delenv("GRPC_TRACE", raising=False)
     names = (*claude_keys.KMS_LOGGERS, "google", "google.cloud")
     saved = {name: (logging.getLogger(name).level, logging.getLogger(name).propagate) for name in names}
     caplog.set_level(logging.DEBUG)
@@ -316,6 +317,27 @@ def test_an_interrupt_during_the_kms_call_leaves_no_plaintext_in_our_frames(
     assert held == []
 
 
+def test_an_interrupt_after_the_decrypt_response_arrived_leaves_no_plaintext_in_our_frames(
+    store: KeyStore, kms: FakeKms
+) -> None:
+    """The response is in hand and its plaintext read into `_decrypt`'s locals when the interrupt comes (raised while
+    its checksum is read): only the helper's `finally` clears them."""
+    sealed = _seal(store)
+    kms.tamper = "interrupt_after_response"
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
+
+    frames = []
+    tb = caught.value.__traceback__
+    while tb is not None:
+        frames.append(tb.tb_frame.f_code.co_name)
+        tb = tb.tb_next
+    assert "_decrypt" in frames
+    held = [found for found in _walk(caught.value, skip_frames_in="fake_kms.py") if _holds_canary(found)]
+    assert held == []
+
+
 # --- 1b. The KMS client's own logging --------------------------------------------------------------------------
 # google-cloud-kms's gRPC transport logs the whole request and response (an encrypt's plaintext, a decrypt's plaintext)
 # when its module logger is enabled for DEBUG; `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` makes the library switch that on
@@ -386,6 +408,33 @@ def test_the_logging_scope_setting_after_the_store_is_built_refuses_too(
         store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
 
     assert caught.value.reason == "logging_unsafe" and len(kms.calls) == 1
+
+
+@pytest.mark.parametrize("value", ["secure_endpoint", "tcp,event_engine_endpoint_data", "all", " api "])
+@pytest.mark.parametrize("call", ["seal", "open"])
+def test_grpc_tracing_in_the_environment_refuses_every_call_without_a_kms_call(
+    store: KeyStore, kms: FakeKms, monkeypatch: pytest.MonkeyPatch, call: str, value: str
+) -> None:
+    """`GRPC_TRACE` flags such as `secure_endpoint` and `tcp` dump the bytes of a channel before TLS: an encrypt's
+    request and a decrypt's response. Measured on a fake client: gRPC's own tracing is not exercised here."""
+    sealed = _seal(store)
+    calls = len(kms.calls)
+    monkeypatch.setenv(claude_keys.GRPC_TRACE_SETTING, value)
+
+    with pytest.raises(KeyStoreError) as caught:
+        if call == "seal":
+            _seal(store)
+        else:
+            store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
+
+    assert caught.value.reason == "logging_unsafe"
+    assert len(kms.calls) == calls
+
+
+def test_a_blank_grpc_trace_is_not_tracing(store: KeyStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(claude_keys.GRPC_TRACE_SETTING, "  ")
+    sealed = _seal(store)
+    assert store.open(ciphertext=sealed.ciphertext, kms_key_name=KEY_NAME, user_id=READER, vendor="anthropic")
 
 
 # --- 2. The KMS key: fixed when the store is built ----------------------------------------------------------------
@@ -575,19 +624,47 @@ def _package_of(path: Path) -> str:
     return ".".join(relative.parent.parts)
 
 
+# The store's own file: the one file the scan leaves out, by its full path (a file of the same name elsewhere is read).
+OWN_FILE = SRC / "agentic_librarian" / "core" / "claude_keys.py"
+
+
+def _files_naming_the_store(roots: tuple[Path, ...], own_file: Path) -> list[Path]:
+    """Every `.py` file under the roots, except the store's own file, that names the store."""
+    return sorted(
+        path
+        for root in roots
+        if root.exists()
+        for path in root.rglob("*.py")
+        if path.resolve() != own_file.resolve()
+        and _names_the_store(path.read_text(encoding="utf-8"), _package_of(path))
+    )
+
+
 def test_only_the_chat_backend_and_the_key_endpoints_may_name_the_key_store() -> None:
     """Read from the source tree (the package, `scripts/`, `alembic/`) with Python's own parser: see
     `_names_the_store` for what counts and what it cannot see. IAM cannot draw this line: the enrichment handlers run
     in the same service, as the same account (ADR-149)."""
     files = [path for root in SCANNED if root.exists() for path in root.rglob("*.py")]
     assert len(files) > 300  # the scan reads the tree, not an empty glob
-    naming = sorted(
-        path.relative_to(REPO).as_posix()
-        for path in files
-        if path.name != "claude_keys.py" and _names_the_store(path.read_text(encoding="utf-8"), _package_of(path))
-    )
+    assert OWN_FILE in files  # the exclusion below names a file that exists
+    naming = [path.relative_to(REPO).as_posix() for path in _files_naming_the_store(SCANNED, OWN_FILE)]
     assert set(naming) <= MAY_IMPORT, naming
     assert naming == []  # slice 1: nothing uses the store yet
+
+
+def test_a_second_file_named_claude_keys_that_imports_the_store_is_caught(tmp_path: Path) -> None:
+    """The review's case: `api/claude_keys.py` importing `default_store` passed a scan that left out every file of
+    that name. Built in a temporary tree, so nothing is left in `src/`."""
+    own = tmp_path / "agentic_librarian" / "core" / "claude_keys.py"
+    other = tmp_path / "agentic_librarian" / "api" / "claude_keys.py"
+    for path, text in (
+        (own, "from agentic_librarian.core.claude_keys import default_store  # the store may name itself"),
+        (other, "from agentic_librarian.core.claude_keys import default_store"),
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+
+    assert _files_naming_the_store((tmp_path,), own) == [other]
 
 
 @pytest.mark.parametrize(

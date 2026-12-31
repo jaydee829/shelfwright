@@ -19,8 +19,8 @@ Lifted from the parked key work (`feat/byok`, `core/byok.py`, PR #157), with wha
   response that cannot be checked is `integrity`.
 - **The KMS client's own logging.** Its gRPC interceptor would log whole requests and responses at DEBUG
   (`TRANSPORT_LOGGER`). The client's loggers are pinned to WARNING without propagation before it is built, and every
-  call is refused (`logging_unsafe`) while `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` is set or any of them is enabled for
-  DEBUG. Operator rule: never set that variable on the service.
+  call is refused (`logging_unsafe`) while `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or `GRPC_TRACE` is set or any of them is
+  enabled for DEBUG. Operator rule: never set either variable on the service.
 
 Who may decrypt (spec "Security and privacy"): only the Claude web backend at the start of that reader's own turn, and
 the key endpoints for that reader. `test_claude_keys.py` reads the source tree and fails if any other module names this
@@ -63,6 +63,10 @@ KMS_LOGGERS = (
     "google.cloud.kms_v1.services.key_management_service.client",
 )
 LOGGING_SCOPE_SETTING = "GOOGLE_SDK_PYTHON_LOGGING_SCOPE"
+# gRPC's own tracing: flags such as `secure_endpoint` ("Bytes flowing through encrypted channels"), `tcp` and
+# `event_engine_endpoint_data` write a channel's bytes to stderr before TLS (grpc/grpc doc/trace_flags.md). gRPC reads
+# it once per process, at the first `grpc_init` (Python: the first channel), and caches it (config_vars.cc, trace.cc).
+GRPC_TRACE_SETTING = "GRPC_TRACE"
 
 Reason = Literal["not_configured", "key_name_mismatch", "kms_failed", "integrity", "bad_input", "logging_unsafe"]
 
@@ -254,10 +258,13 @@ def pin_kms_loggers() -> None:
 
 
 def logging_unsafe() -> bool:
-    """Whether a KMS call now could put the key in a log: the logging-scope setting is set, or any of the client's
-    loggers is enabled for DEBUG (the interceptor's own test, `isEnabledFor(DEBUG)` on its module logger, which reads
-    the parents' levels when its own is unset). Checked before every call; the store fails closed."""
-    if os.environ.get(LOGGING_SCOPE_SETTING, "").strip():
+    """Whether a KMS call now could put the key in a log: the logging-scope setting or gRPC's tracing is set, or any of
+    the client's loggers is enabled for DEBUG (the interceptor's own test, `isEnabledFor(DEBUG)` on its module logger,
+    which reads the parents' levels when its own is unset). Checked before every call; the store fails closed.
+
+    It reads the process environment now. gRPC read `GRPC_TRACE` once, at the process's first channel (possibly another
+    client's, before any key call), so a value present then and removed from the environment since is not seen."""
+    if os.environ.get(LOGGING_SCOPE_SETTING, "").strip() or os.environ.get(GRPC_TRACE_SETTING, "").strip():
         return True
     return any(logging.getLogger(name).isEnabledFor(logging.DEBUG) for name in KMS_LOGGERS)
 

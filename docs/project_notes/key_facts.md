@@ -1895,11 +1895,13 @@ source and the API documentation of 2026-12-29:
 - **KMS key:** `infra/14-kms.sh` (the owner's, not run yet): ring `librarian`, key `reader-keys` in us-central1,
   `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key alone for `librarian-api-runtime`; no rotation period
   (ADR-149). Never point the service at another key name once rows exist.
-- **Operator rule: never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` on the service**, nor run the `google` loggers at DEBUG.
-  The KMS client's gRPC interceptor logs whole requests and responses (plaintext keys) when its module logger
-  (`google.cloud.kms_v1.services.key_management_service.transports.grpc`) is enabled for DEBUG. The store pins the
-  KMS loggers to WARNING without propagation before building the client and refuses every call (`logging_unsafe`)
-  while the setting is present or any of them is enabled for DEBUG.
+- **Operator rule: never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or `GRPC_TRACE` on the service**, nor run the `google`
+  loggers at DEBUG. The KMS client's gRPC interceptor logs whole requests and responses (plaintext keys) when its module
+  logger (`google.cloud.kms_v1.services.key_management_service.transports.grpc`) is enabled for DEBUG; gRPC's tracing
+  (`secure_endpoint`, `tcp`, ...) dumps channel bytes before TLS. The store pins the KMS loggers to WARNING without
+  propagation before building the client and refuses every call (`logging_unsafe`) while either variable is present or
+  any of those loggers is enabled for DEBUG. gRPC reads `GRPC_TRACE` once, at the first channel; a value removed from
+  the environment after that is not seen by the check.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

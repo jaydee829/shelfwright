@@ -23,6 +23,18 @@ def _crc(data: bytes) -> int:
     return int(google_crc32c.value(data))
 
 
+class _InterruptingResponse:
+    """A decrypt response whose checksum, once its plaintext has been read, raises an interrupt (a cancellation that
+    lands after the response has arrived)."""
+
+    def __init__(self, plaintext: bytes) -> None:
+        self.plaintext = plaintext
+
+    @property
+    def plaintext_crc32c(self) -> int:
+        raise KeyboardInterrupt
+
+
 class FakeKmsError(Exception):
     """What the fake raises for a refused request; its message quotes the request on purpose."""
 
@@ -87,6 +99,8 @@ class FakeKms:
             raise FakeKmsError(f"Decryption failed: sealed by {name}, not {request['name']}; plaintext {plaintext!r}")
         if aad != sealed_aad:
             raise FakeKmsError(f"Decryption failed: additional authenticated data differs; plaintext {plaintext!r}")
+        if self.tamper == "interrupt_after_response":
+            return _InterruptingResponse(plaintext)
         response = SimpleNamespace(plaintext=plaintext, plaintext_crc32c=_crc(plaintext))
         if self.tamper == "plaintext_crc32c":
             response.plaintext_crc32c += 1

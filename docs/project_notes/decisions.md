@@ -11853,11 +11853,14 @@ naming the button's reason with free text from the client.
   (`KMS_LOGGERS`: the gRPC, async gRPC and REST transports and the client) to WARNING with propagation off before the
   client is built, and (b) before every call refuses with `logging_unsafe`, making no call, while
   `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` is set at all or any of those loggers is enabled for DEBUG (the interceptor's own
-  test). Operator rule: **never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` on the service** (runbook, key_facts).
+  test). The same refusal while `GRPC_TRACE` is set (second review pass): gRPC's trace flags `secure_endpoint`
+  ("Bytes flowing through encrypted channels"), `tcp` and `event_engine_endpoint_data` write a channel's bytes to stderr
+  before TLS (grpc/grpc `doc/trace_flags.md`). Operator rule: **never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or
+  `GRPC_TRACE` on the service** (runbook, key_facts).
 - **Who may use it:** only the Claude web backend (a reader's turn, slice 3) and the key endpoints (slice 2). IAM cannot
   draw this line (the enrichment handlers run in the same service as the same account), so a test parses every file of
-  `src/agentic_librarian/`, `scripts/` and `alembic/` with Python's own parser and fails on any other that names the
-  module: an `import` or `from ... import` resolving to it (relative imports resolved against the file's package; any
+  `src/agentic_librarian/`, `scripts/` and `alembic/` except the store's own file (left out by its full path, so another
+  file named `claude_keys.py` is read) with Python's own parser and fails on any that names the module: an `import` or `from ... import` resolving to it (relative imports resolved against the file's package; any
   spacing, parentheses or semicolons), `*` from its package, any attribute access `.claude_keys`, or any string
   constant other than a docstring containing `claude_keys`. Today nothing does. What it cannot see: a name assembled
   from pieces at run time, or reached through `getattr` with such a name; tests are not scanned.
@@ -11884,7 +11887,8 @@ an interrupt from inside the KMS call; the bounds of a key's length; the fresh-p
 real package, CI only), and
 `test_own_claude_key_store_migration.py` and `test/integration/test_own_claude_key_store_db.py` (CI only: up and down,
 today's reads and writes on the schema before it, the previous image's INSERTs after it, the new columns read back,
-the cap's check at 1 and 200 accepted and 0, 201 and -5 refused; the exact check text is pinned without a database).
+the cap's check at 1 and 200 accepted and 0, 201 and -5 refused; the exact check text is pinned without a database), and `test_own_claude_key_migration_runbook.py` (the runbook's scripts parse and call no git; the pre-check's
+blob id, computed in Python, is the pinned migration file's; the read-back's normalised check definition).
 
 **Rejected:** KMS over REST with `google-auth` (our own HTTP code on every own-key turn) and an envelope with a master
 key from Secret Manager (the key in every instance, no record per decrypt), both laid out for the owner in the plan's
@@ -11903,6 +11907,12 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
   google-cloud-kms that logs through another logger name, or past the module logger, would pass the guard until that
   test is updated. Building a KMS client also sets the `google` logger's propagation off if it is unconfigured (the
   library's own set-up, which google-cloud-tasks already does in production).
+- `GRPC_TRACE` is read by gRPC once per process, at the first `grpc_init` (in Python, the first channel, which may be
+  another client's before any key call), and cached (`config_vars.cc`, `trace.cc`); the store reads the environment at
+  each call, so a value present at start-up and removed from the environment since keeps tracing on unseen. The
+  operator rule is the gate for that.
+- Another thread could switch a KMS logger to DEBUG between the check and the call; named, negligible (only code in the
+  same process can, and such code could read the key anyway).
 - Anyone who can deploy can ship code that decrypts: the deployer account may act as `librarian-api-runtime`
   (`infra/05-iam-wif.sh`, `roles/iam.serviceAccountUser`), and the runtime account holds the KMS grant. Review of what
   merges to main is the gate, as for every other secret the service reads.
