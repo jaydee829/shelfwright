@@ -204,6 +204,20 @@ def claude_selected() -> bool:
     return chosen == "claude"
 
 
+def eval_plan(plan: Any) -> Any:
+    """The turn plan as this run sends it: on a Claude run with Claude's route, so that the turn's search for books
+    (`chat.turn._search_state`, `TurnState.provider`) asks Claude's helpers and not Gemini's. Else the plan as made.
+
+    Args:
+        plan: What `chat.turn.plan_turn` made, always with Gemini's route.
+    """
+    if not claude_selected():
+        return plan
+    from agentic_librarian.agents.claude_chat import CLAUDE_APP_ROUTE
+
+    return replace(plan, route=CLAUDE_APP_ROUTE)
+
+
 async def open_eval_conversation(request: TurnRequest) -> Any:
     """The web chat's opener (``api.main._open_conversation``) plus the model-facts callback.
 
@@ -628,7 +642,7 @@ def run_case(
             if step.say is not None:
                 message_steps.append(len(steps))
                 with _turn_span(index + 1, step.say):
-                    plan = turn.plan_turn(user_id)
+                    plan = eval_plan(turn.plan_turn(user_id))
                     # Set before the send: a turn that fails still ran, and is charged.
                     fields["turn_id"] = str(plan.turn_id)
                     fields["today"] = plan.today.isoformat()

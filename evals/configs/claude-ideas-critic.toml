@@ -1,0 +1,47 @@
+# The Claude side of the comparison on the new cycle (GH #190): ideas-critic.toml's switches, what production runs since
+# 2026-12-30 (CHAT_IDEAS and CHAT_CYCLE_CRITIC on), with every chat agent and every helper behind find_books on Claude.
+# NOT RUN: a run of it is paid and waits for the owner's word. First its smoke run (--smoke: the three smoke-tagged
+# cases, one repeat, two of which search for books); its estimate and the exact command are in the PR that added it.
+# The cap is the smoke run's: raise it, with the owner's word, before a comparison side.
+name = "claude-ideas-critic"
+backend = "adk"
+repeats = 3
+# One case at a time, as ideas-critic.toml: the comparison must differ in the provider alone.
+workers = 1
+# The smoke run is estimated at $0.15 by the eval's own code (evals.config.estimate_usd; $0.16 with
+# CLAUDE_THINKING on), $0.12 of it the searches of two find_books at 3 ideas x 2 searches; this leaves room for
+# turns that search twice. A full side (22 cases, three repeats) is refused by this cap until it is raised.
+max_usd = 0.5
+turn_timeout_seconds = 300
+
+[models]
+# The Librarian on the route's default model. With CHAT_CYCLE_CRITIC on, ADK's Analyst and Critic are built but not
+# called: these two name the ideas Analyst and the cycle's Critic behind find_books (core.claude_models.model_of).
+librarian = "claude-haiku-5-5"
+analyst = "claude-haiku-5-5"
+critic = "claude-haiku-5-5"
+# NOT a Claude model: GROUNDING_MODEL, the grounded scouts' Gemini model, which the look-ups of what the web named
+# still run on.
+explorer = "gemini-3.5-flash-lite"
+
+[settings]
+# As ideas-critic.toml: see that file for why each is set.
+ADK_MAX_LLM_CALLS = "60"
+WEB_FALLBACK_MODE = "off"
+CHAT_READER_PROFILE = "on"
+CHAT_SERIES_ORDER = "on"
+CHAT_IDEAS = "on"
+CHAT_CYCLE_CRITIC = "on"
+# ANALYST_IDEAS_MODEL and CRITIC_IDEAS_MODEL name Gemini's helpers and are refused on Claude: [models] says who answers.
+# The switch to the Claude route (read by evals.runner alone).
+CHAT_PROVIDER = "claude"
+# The route's default model, said here so that the run records it, and the Explorer's: the Claude Explorer tool's and
+# the web requests' behind find_books (two searches each at most, core.claude_models.IDEAS_WEB_SEARCHES).
+CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
+CLAUDE_EXPLORER_MODEL = "claude-haiku-5-5"
+# Off: every call whose model can stop thinking is told to (Haiku 5.5 can), the ADK agents and the helpers without a
+# tool (the ideas Analyst, the cycle's Critic) alike; a call with web search (the web requests, the Explorer) always
+# thinks, so that structured output cannot make it skip its search (claude_helper.ClaudeHelper._stopped).
+CLAUDE_THINKING = "off"
+# On: the five-minute cache for the agents' heads and the helpers' instructions.
+CLAUDE_PROMPT_CACHE = "on"

@@ -49,6 +49,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import clean_field
+from agentic_librarian.core import claude_models
 from agentic_librarian.ideas import reply
 from agentic_librarian.ideas.analyst import MAX_MESSAGE_CHARS, MAX_READING_CHARS, _quoted
 from agentic_librarian.ideas.phrases import holds_a_refusal, plain_wish, refused_thing, wishes_naming
@@ -66,6 +67,11 @@ PROMPT = "critic_ideas"
 # As the Analyst's (`ideas/analyst.py`): a setting and a default for each provider. CRITIC_MODEL names the model of
 # today's Critic and does not apply.
 MODELS = {"gemini": ("CRITIC_IDEAS_MODEL", "gemini-3.5-flash-lite")}
+# On Claude (eval only, GH #190) the model of the role whose job this is, by the route's one rule
+# (`core.claude_models.model_of`): `CRITIC_MODEL`, else `CLAUDE_DEFAULT_MODEL`, else Haiku 5.5. ADK's Critic is
+# built but not called when this helper runs in its place (CHAT_CYCLE_CRITIC).
+CLAUDE = "claude"
+CLAUDE_ROLE = "critic"
 
 Reason = Literal["refused", "not_asked", "disliked_kind", "later_volume", "not_the_idea"]
 REASONS: tuple[Reason, ...] = get_args(Reason)
@@ -273,6 +279,8 @@ def _listed(names: Collection[str]) -> str:
 
 def model_name(provider: str) -> str | None:
     """The Critic's model at a provider, read at every call. None: no model has been chosen for that provider."""
+    if provider == CLAUDE:
+        return claude_models.model_of(CLAUDE_ROLE, os.environ)
     if provider not in MODELS:
         return None
     setting, default = MODELS[provider]

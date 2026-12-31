@@ -541,11 +541,14 @@ def test_the_key_comes_from_server_configuration(wire: cw.ClaudeWire, built: Bui
     assert wire.sent[0].headers["authorization"] == f"Bearer {cw.FAKE_KEY}"
 
 
-def test_the_ideas_search_is_refused_on_this_route_for_now(built: Built, monkeypatch) -> None:
+def test_the_ideas_search_opens_on_this_route_now_that_its_helpers_ask_claude(built: Built, monkeypatch) -> None:
+    """Turned round (GH #190): the search's helpers reach the turn's Claude client (test_claude_new_cycle)."""
     monkeypatch.setenv("CHAT_IDEAS", "on")
+    monkeypatch.setenv("CHAT_CYCLE_CRITIC", "on")
 
-    with pytest.raises(ValueError, match="CHAT_IDEAS"):
-        asyncio.run(_backend(lambda r: None).open(_request()))
+    conversation = asyncio.run(_backend(lambda r: None).open(_request()))
+
+    assert isinstance(conversation, claude_chat.ClaudeConversation) and built.adk == []  # nothing built before asend
 
 
 def test_the_web_app_cannot_reach_the_claude_backend() -> None:

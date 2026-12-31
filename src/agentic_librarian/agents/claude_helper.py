@@ -1,9 +1,11 @@
 """A helper's one call on Claude (`agents/helpers.py`, ADR-122; GH #190 slice 4): the Messages API with the answer's
 JSON schema enforced, and Claude's own web search when the request asks for it.
 
-Not wired: nothing selects this yet. `helpers._PROVIDERS` names Gemini alone and every route is Gemini's
-(`chat.backend.GEMINI_APP_ROUTE`), so a `ClaudeHelper` runs only when code builds one with a client and hands it to
-`helpers.ask(..., run=helper)`. Which key pays, which model answers and where the client lives for a turn is slice 3.
+Where it runs, for the eval only (the web app has no Claude route): the Claude Explorer tool hands its `ClaudeHelper`
+to `helpers.ask(..., run=helper)`, and the helpers of the search for books (the ideas Analyst, the web requests, the
+cycle's Critic) reach the turn's own through `helpers._PROVIDERS["claude"]`, which is `run` below: the Claude chat
+backend puts the turn's helper in the turn's context (`serving`) while its clients are open, and with none there `run`
+answers `failed` without sending anything. It never builds a client, so it never reads a key from the environment.
 
 Why a helper call and not ADK: web search is a server tool of the Messages API. ADK's `AnthropicLlm` passes only
 function tools and raises on the search's result blocks, so on Claude everything that searches is this call.
@@ -16,7 +18,10 @@ What the request is (anthropic 2.25.0, read in its source and the API's document
   search, so `messages.parse` (which reads the first) is not used. The API may split that trailing text into
   several blocks, so the last block alone is read first and, when it is not the answer, the whole trailing run
   joined: a draft written just before the answer in the same run is not glued to it (GH #190, the review of #396).
-- Thinking `adaptive`, the only mode every current model accepts (Opus 5.5 refuses `disabled`).
+- Thinking `adaptive`, the only mode every current model accepts (Opus 5.5 refuses `disabled`), unless the helper is
+  told which models to stop (`ClaudeHelper.stops_thinking`): then `disabled` for those, on a call that carries no
+  tool; a web search call always thinks. The Claude route tells it with the list its ADK agents follow
+  (`claude_chat.accepts_disabled_thinking`, with `CLAUDE_THINKING` off).
 - The instructions as one system block with a cache mark, the same bytes for every reader (rule 1 of `helpers`);
   a prefix under the model's minimum is simply not cached.
 - With `web_search`: the `web_search_20260209` tool with `max_uses`, called directly (`allowed_callers: ["direct"]`)
@@ -46,10 +51,12 @@ writes the `grounded_search` line with the API's own count of searches (complete
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -252,14 +259,17 @@ class ClaudeHelper:
     Attributes:
         client: From `make_client`. Out of `repr`: it holds the key.
         meter: Called with each response's model and usage (rule 3 of `helpers`). No default: see `Meter`.
-        max_searches: The most searches one call may run (`max_uses`), each billed. The owner's decision.
+        max_searches: The most searches one call may run (`max_uses`), each billed, unless the request names its own
+            (`HelperRequest.max_searches`). The owner's decision.
         effort: `output_config.effort`; None leaves the model's default (medium on Opus and Haiku 5.5, high on Sonnet
             5.5). The owner's decision.
         dynamic_filtering: Let the model filter the search results in code before it reads them (the tool's default).
             Off: the searches are called directly, quicker and simpler to read.
         cache_instructions: Mark the instructions for the prompt cache.
         max_continuations: How often a paused turn (`pause_turn`) is sent back for the server to go on.
-        meter: Called with each response's model and usage.
+        stops_thinking: Whether a call's model is told not to think (`thinking: disabled`); None, or False for the
+            model, is adaptive thinking. The caller supplies the list of models, so that the route has one. A call
+            that carries a tool (web search) always thinks (`_stopped`).
     """
 
     client: anthropic.Anthropic = field(repr=False)
@@ -269,6 +279,7 @@ class ClaudeHelper:
     dynamic_filtering: bool = False
     cache_instructions: bool = True
     max_continuations: int = 2
+    stops_thinking: Callable[[str], bool] | None = field(default=None, repr=False)
 
     def __call__(self, request: HelperRequest[T]) -> HelperAnswer[T]:
         """Send one request to Claude (a `helpers.Run`). Never raises."""
@@ -277,11 +288,12 @@ class ClaudeHelper:
             return HelperAnswer(problem="unreadable", detail="unreadable:not_on_this_provider")
         over = time.monotonic() + request.timeout_seconds
         messages: list[dict[str, Any]] = [{"role": "user", "content": request.text}]
+        most = request.max_searches or self.max_searches
         try:
-            response = self._send(request, messages, over, searches=self.max_searches)
+            response = self._send(request, messages, over, searches=most)
             searched = ClaudeUsage.of(response).web_search_requests
             for _ in range(self.max_continuations):
-                left = self.max_searches - searched
+                left = most - searched
                 if response.stop_reason != "pause_turn" or not _time_for_another(over):
                     break
                 if request.web_search and left <= 0:
@@ -289,9 +301,7 @@ class ClaudeHelper:
                 # The paused turn goes back as it came (thinking and encrypted search results included), with nothing
                 # after it. A continuation holds only new content, so every paused response stays, in order.
                 messages = [*messages, {"role": "assistant", "content": response.content}]
-                response = self._send(
-                    request, messages, over, searches=left if self.dynamic_filtering else self.max_searches
-                )
+                response = self._send(request, messages, over, searches=left if self.dynamic_filtering else most)
                 searched += ClaudeUsage.of(response).web_search_requests
         except Exception as error:  # noqa: BLE001 - rule 4 of `helpers`: a problem, not an exception
             return HelperAnswer(problem="failed", detail=_error_detail(error))
@@ -313,7 +323,7 @@ class ClaudeHelper:
             "max_tokens": request.max_output_tokens,
             "system": system,
             "messages": messages,
-            "thinking": {"type": "adaptive"},
+            "thinking": {"type": "disabled" if self._stopped(request) else "adaptive"},
             "output_config": output_config,
         }
         if request.web_search:
@@ -322,6 +332,15 @@ class ClaudeHelper:
                 tool["allowed_callers"] = ["direct"]
             params["tools"] = [tool]
         return params
+
+    def _stopped(self, request: HelperRequest[Any]) -> bool:
+        """The route's one rule for a helper call: it thinks when the setting is on (no `stops_thinking`), when its
+        model cannot be stopped, or when it carries a tool. With thinking off a model may skip a needed tool call
+        when the request also asks for JSON output (the claude-api reference, "Migrating to Claude Haiku 5.5"), and a
+        web request that answers from memory without searching is the miss discovery cannot take."""
+        if self.stops_thinking is None or request.web_search or request.read_url is not None:
+            return False
+        return self.stops_thinking(request.model)
 
     def _send(self, request: HelperRequest[Any], messages: list[dict[str, Any]], over: float, *, searches: int) -> Any:
         """One response, after one more try if the first failed in a way that may pass. Each response is metered.
@@ -400,3 +419,29 @@ def _answer_text(request: HelperRequest[T], content: Sequence[Any]) -> HelperAns
         if last.problem is None:
             return last
     return read_answer("".join(tail), request)
+
+
+# The turn's helper, while the Claude chat backend's clients are open (`agents/claude_chat.py`). A context variable, so
+# that it reaches the threads the turn's tools and helpers run in (they copy the context) and no other turn's.
+_turn_helper: ContextVar[ClaudeHelper | None] = ContextVar("claude_turn_helper", default=None)
+
+
+@contextlib.contextmanager
+def serving(helper: ClaudeHelper) -> Iterator[None]:
+    """Let the helpers of the search for books ask Claude with `helper` for the length of the block (one turn)."""
+    token = _turn_helper.set(helper)
+    try:
+        yield
+    finally:
+        _turn_helper.reset(token)
+
+
+def run(request: HelperRequest[T]) -> HelperAnswer[T]:
+    """Claude's `helpers.Run` for `helpers._PROVIDERS`: the turn's own helper, or `failed` when the turn has none.
+
+    Never raises (`ClaudeHelper.__call__` does not), and never builds a client.
+    """
+    helper = _turn_helper.get()
+    if helper is None:
+        return HelperAnswer(problem="failed", detail="no Claude client in this turn")
+    return helper(request)

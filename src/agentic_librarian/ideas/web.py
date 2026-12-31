@@ -15,6 +15,7 @@ reader asked for and refused, and the books offered before.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -25,13 +26,21 @@ from pydantic import BaseModel, Field
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field, date_line
+from agentic_librarian.core import claude_models
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.ideas.answer import NEW_FOR_YEARS, Idea
 
 HELPER = "Explorer"
 PROMPT = "explorer_ideas"
-# For each provider, its model that searches the web. Gemini's is the one of the chat's Explorer and of the scouts.
-MODELS: dict[str, Callable[[], str]] = {"gemini": grounding_model_name}
+# For each provider, its model that searches the web. Gemini's is the one of the chat's Explorer and of the scouts;
+# Claude's (eval only, GH #190) the Claude Explorer's (`core.claude_models`), None for a model the route does not run.
+MODELS: dict[str, Callable[[], str | None]] = {
+    "gemini": grounding_model_name,
+    "claude": lambda: claude_models.model_of("explorer", os.environ),
+}
+
+# The most searches one request may run on Claude (its `max_uses`); Gemini's grounding takes no such limit.
+CLAUDE_SEARCHES = claude_models.IDEAS_WEB_SEARCHES
 
 FINDS_PER_IDEA = 3
 _MAX_ENTRY_CHARS = 200
@@ -107,22 +116,23 @@ def ask_the_web(
         seconds: How long it may take.
         provider: Who answers: the provider of the conversation.
         run: A provider's function in place of the registered one.
-        model: The model, in place of the provider's in `MODELS`: for a provider that has none there yet (Claude,
-            GH #190, until its model is chosen).
+        model: The model, in place of the provider's in `MODELS`.
 
     Returns:
         The finds, at most `FINDS_PER_IDEA`, or a problem to carry on without.
     """
-    if not model and provider not in MODELS:
+    model = model or (MODELS[provider]() if provider in MODELS else None)
+    if not model:
         return HelperAnswer(problem="failed", detail=f"no model for provider {provider!r}")
     question = HelperRequest(
         helper=HELPER,
-        model=model or MODELS[provider](),
+        model=model,
         instructions=CHAT_PROMPTS.load(PROMPT).render(),
         text=request_text(request),
         answer=WebFinds,
         timeout_seconds=seconds,
         web_search=True,
+        max_searches=CLAUDE_SEARCHES if provider == "claude" else None,
     )
     answer = ask(question, provider=provider, run=run)
     if answer.data is None:

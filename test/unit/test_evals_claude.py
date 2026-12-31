@@ -227,7 +227,11 @@ def test_its_settings_reach_the_backend(isolated_environ) -> None:
 @pytest.mark.parametrize(
     ("change", "refused"),
     [
-        ({"settings": {"CHAT_IDEAS": "on", "ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}}, "CHAT_IDEAS"),
+        ({"settings": {"CHAT_IDEAS": "on", "ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}}, "ANALYST_IDEAS_MODEL"),
+        (
+            {"settings": {"CHAT_IDEAS": "on", "CHAT_CYCLE_CRITIC": "on", "CRITIC_IDEAS_MODEL": "claude-haiku-5-5"}},
+            "CRITIC_IDEAS_MODEL",
+        ),
         ({"settings": {"CHAT_INTERACTIONS_API": "on"}}, "CHAT_INTERACTIONS_API"),
         ({"models": {"critic": "claude-fable-5-2"}}, "claude-fable-5-2"),
         ({"settings": {"CLAUDE_EXPLORER_MODEL": "gemini-3.5-flash-lite"}}, "explorer"),
@@ -625,6 +629,125 @@ def test_the_explorers_estimate_keeps_the_thinking_allowance_and_the_librarians_
     share, (tin, tout) = cfg.RECOMMEND_LIBRARIAN_SHARE, cfg.RECOMMEND_TURN_TOKENS
     rest = max(1 - share, 0)
     assert without == pytest.approx((tin * rate_in + tout * p.output_per_million_usd) / 1e6 * (share + rest))
+
+
+# --- The new cycle on the Claude route (GH #190) -------------------------------------------------------------------
+
+NEW_CYCLE = REPO_ROOT / "evals" / "configs" / "claude-ideas-critic.toml"
+GEMINI_NEW_CYCLE = REPO_ROOT / "evals" / "configs" / "ideas-critic.toml"
+
+
+def _recommend_step():
+    from agentic_librarian.evals.cases import Case
+
+    return Case.model_validate(
+        {"id": "c", "reader": "cosy", "steps": [{"say": "What next?", "expect": {"move": "recommend"}}]}
+    ).steps[0]
+
+
+def test_the_claude_side_of_the_new_cycle_has_the_gemini_sides_switches_and_only_claudes_models() -> None:
+    claude, gemini = load_config(NEW_CYCLE), load_config(GEMINI_NEW_CYCLE)
+    switches = set(cfg.CHAT_SWITCHES) | {"ADK_MAX_LLM_CALLS", "WEB_FALLBACK_MODE"}
+
+    assert {k: v for k, v in claude.settings.items() if k in switches} == {
+        k: v for k, v in gemini.settings.items() if k in switches
+    }
+    assert cfg.claude_route(claude) and claude.workers == gemini.workers == 1
+    assert set(cfg.claude_models(claude).values()) == {"claude-haiku-5-5"}
+    assert not {cfg.IDEAS_MODEL_SETTING, cfg.CRITIC_MODEL_SETTING} & set(claude.settings)
+
+
+def test_a_recommend_step_of_the_new_cycle_on_claude_is_priced_helper_by_helper(prices) -> None:
+    """Haiku 5.5: input at the 5-minute write rate ($0.125/M, caching on), output $0.50/M, $10 a thousand searches.
+    With CLAUDE_THINKING off (the shipped configuration) the Librarian, the ideas Analyst and the Critic are told not
+    to think (x1); the web requests carry the search tool and think (x4, PR #431's assumption). On, every call may."""
+    base = load_config(NEW_CYCLE)
+    thinking = base.model_copy(update={"settings": {**base.settings, "CLAUDE_THINKING": "on"}})
+
+    def expected(factor: float, web_factor: float) -> float:
+        librarian = 41 / 57 * (57_000 * 0.125 + 1_400 * factor * 0.50) / 1e6
+        ideas_analyst = (9_000 * 0.125 + 700 * factor * 0.50) / 1e6
+        one_web_request = (3_000 * 0.125 + 700 * web_factor * 0.50) / 1e6 + 2 * 10.0 / 1000
+        the_critic = (3_400 * 0.125 + 670 * factor * 0.50) / 1e6
+        return librarian + ideas_analyst + 3 * one_web_request + the_critic
+
+    assert cfg.step_estimate_usd(_recommend_step(), base, prices) == pytest.approx(expected(1.0, 4.0))
+    assert cfg.step_estimate_usd(_recommend_step(), thinking, prices) == pytest.approx(expected(4.0, 4.0))
+
+
+def test_the_estimate_prices_three_ideas_at_the_two_searches_the_web_request_allows(prices, monkeypatch) -> None:
+    from agentic_librarian.core import claude_models
+    from agentic_librarian.ideas import web
+
+    config, step = load_config(NEW_CYCLE), _recommend_step()
+    at_two = cfg.step_estimate_usd(step, config, prices)
+    monkeypatch.setattr(cfg, "CLAUDE_SEARCHES_PER_WEB_REQUEST", 3)
+
+    assert cfg.step_estimate_usd(step, config, prices) - at_two == pytest.approx(3 * 1 * 10.0 / 1000)
+    assert cfg.CLAUDE_SEARCHES_PER_EXPLORER_CALL == claude_chat.EXPLORER_SEARCHES
+    assert claude_models.IDEAS_WEB_SEARCHES == web.CLAUDE_SEARCHES == 2
+
+
+def test_the_cycles_critic_and_the_finding_scouts_add_their_calls_on_claude_as_on_gemini(prices) -> None:
+    base = load_config(NEW_CYCLE)
+    step = _recommend_step()
+    no_critic = base.model_copy(update={"settings": {**base.settings, "CHAT_CYCLE_CRITIC": "off"}})
+    scouts = base.model_copy(update={"settings": {**base.settings, "CHAT_FINDING_SCOUTS": "on"}})
+
+    full = cfg.step_estimate_usd(step, base, prices)
+    assert full - cfg.step_estimate_usd(step, no_critic, prices) == pytest.approx((3_400 * 0.125 + 670 * 0.50) / 1e6)
+    assert cfg.step_estimate_usd(step, scouts, prices) - full == pytest.approx((250 * 0.125 + 60 * 0.50) / 1e6)
+
+
+def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, tmp_path: Path) -> None:
+    from datetime import date
+
+    from agentic_librarian.evals.cli import _load_cases
+    from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS
+
+    config = load_config(NEW_CYCLE).model_copy(update={"repeats": 1})
+    smoke = [c for c in _load_cases(DEFAULT_PERSONAS, DEFAULT_CASES) if "smoke" in c.tags]
+    estimate = estimate_usd(smoke, config, prices)
+
+    assert sorted(c.id for c in smoke) == [
+        "smoke-chat-presents-nothing",
+        "smoke-constraint-no-gore",
+        "smoke-plain-request",
+    ]
+    assert estimate == pytest.approx(0.148, abs=0.001)
+    thinking = config.model_copy(update={"settings": {**config.settings, "CLAUDE_THINKING": "on"}})
+    assert estimate_usd(smoke, thinking, prices) == pytest.approx(0.155, abs=0.001)
+    # A turn may search twice: the cap holds that too.
+    assert 2 * estimate < config.max_usd
+    cfg.check_budget(estimate, config, cfg.SpendLedger(tmp_path / "ledger.json"), date(2026, 12, 30))
+
+
+@pytest.mark.parametrize(
+    ("ambient", "named"),
+    [
+        ({"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "ANALYST_IDEAS_MODEL"),
+        ({"CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "CRITIC_IDEAS_MODEL"),
+        (
+            {"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite", "CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"},
+            "ANALYST_IDEAS_MODEL, CRITIC_IDEAS_MODEL",
+        ),
+    ],
+)
+def test_the_ideas_models_in_the_environment_are_refused_on_claude_with_the_one_cure_there_is(
+    ambient: dict, named: str
+) -> None:
+    """A Claude configuration may not set these two, so the refusal does not offer [settings] (review of PR #443)."""
+    config = load_config(NEW_CYCLE)
+
+    with pytest.raises(EvalInputError) as refused:
+        cfg.refuse_stray_switches(config, ambient)
+
+    assert str(refused.value) == (
+        f"{named} set in the environment: configuration 'claude-ideas-critic' runs on Claude, where these settings name"
+        " Gemini's helper models, which a Claude run does not call, and its [settings] may not hold them. Unset them"
+        " (and remove them from .env)"
+    )
+    assert "gemini-3.5-flash-lite" not in str(refused.value)
 
 
 # --- 8. The second smoke turn (not run) ------------------------------------------------------------------------------

@@ -18,7 +18,7 @@ import os
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -195,18 +195,23 @@ class EvalConfig(_Strict):
                 f"{GENRE_SEARCH_SWITCH} has no effect with {IDEAS_SWITCH} on: a run of both would name a change that"
                 " the chat did not make"
             )
-        if claude_route(self):
-            if ideas:
+        claude = claude_route(self)
+        if claude:
+            named_gemini = [name for name in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING) if name in self.settings]
+            if named_gemini:
+                # On Claude the search's helpers take the roles' models (core.claude_models.model_of): these name the
+                # Gemini models of the same helpers, which nobody calls on a Claude run.
                 raise EvalInputError(
-                    f'{IDEAS_SWITCH} cannot run with {CLAUDE_PROVIDER_SETTING} = "claude": the Claude route refuses it'
-                    " (its helpers ask Gemini)"
+                    f'{", ".join(named_gemini)} cannot be set with {CLAUDE_PROVIDER_SETTING} = "claude": on Claude the'
+                    " ideas Analyst takes models.analyst, the Critic models.critic and the web requests"
+                    f" {CLAUDE_EXPLORER_SETTING}"
                 )
             if switched_on(self.settings, "CHAT_INTERACTIONS_API"):
                 raise EvalInputError(
                     f'CHAT_INTERACTIONS_API is Gemini\'s and cannot run with {CLAUDE_PROVIDER_SETTING} = "claude"'
                 )
             claude_models(self)
-        if ideas and not self.settings.get(IDEAS_MODEL_SETTING, "").strip():
+        if ideas and not claude and not self.settings.get(IDEAS_MODEL_SETTING, "").strip():
             raise EvalInputError(
                 f"{IDEAS_SWITCH} needs {IDEAS_MODEL_SETTING} in the same configuration: the run has to say which model"
                 " thought up the ideas, and models.analyst is not it"
@@ -224,7 +229,7 @@ class EvalConfig(_Strict):
                     f"{switch} has no effect without {IDEAS_SWITCH} on: the run would name a change that the chat did"
                     " not make"
                 )
-        if critic and not self.settings.get(CRITIC_MODEL_SETTING, "").strip():
+        if critic and not claude and not self.settings.get(CRITIC_MODEL_SETTING, "").strip():
             raise EvalInputError(
                 f"{CYCLE_CRITIC_SWITCH} needs {CRITIC_MODEL_SETTING} in the same configuration: the run has to say"
                 " which model checked the books, and models.critic is not it"
@@ -266,6 +271,15 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
     claude = CLAUDE_BEHAVIOUR_SETTINGS if claude_route(config) else ()
     named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING, CLAUDE_PROVIDER_SETTING, *claude)
     stray = [name for name in named if name in environ and name not in config.settings]
+    gemini_helpers = [name for name in stray if name in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING)]
+    if claude_route(config) and gemini_helpers:
+        # A Claude configuration refuses these two on load (its helpers take the roles' models), so the only cure is
+        # to unset them.
+        raise EvalInputError(
+            f"{', '.join(gemini_helpers)} set in the environment: configuration {config.name!r} runs on Claude, where"
+            " these settings name Gemini's helper models, which a Claude run does not call, and its [settings] may not"
+            " hold them. Unset them (and remove them from .env)"
+        )
     if stray:
         raise EvalInputError(
             f"{', '.join(stray)} {'is' if len(stray) == 1 else 'are'} set in the environment but not in configuration"
@@ -383,10 +397,14 @@ CLAUDE_BEHAVIOUR_SETTINGS: tuple[str, ...] = (
     "CLAUDE_PROMPT_CACHE",
     "CLAUDE_MAX_OUTPUT_TOKENS",
 )
-# The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking).
+# The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking), its ADK
+# agents and its helper calls alike; a test ties the two.
 CLAUDE_STOPPABLE_MODELS = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"})
-# The most searches one Explorer call may run (claude_helper.ClaudeHelper.max_searches): the estimate prices them all.
+# The most searches one Explorer call may run (claude_chat.EXPLORER_SEARCHES): the estimate prices them all.
 CLAUDE_SEARCHES_PER_EXPLORER_CALL = 3
+# The most searches one web request of the search for books may run on Claude (ideas/web.CLAUDE_SEARCHES): the same
+# constant, so the estimate prices what the request allows.
+CLAUDE_SEARCHES_PER_WEB_REQUEST = claude_model_rule.IDEAS_WEB_SEARCHES
 # AN ASSUMPTION, NOT A MEASUREMENT: a model that may think writes this many times the output the spike measured on
 # Gemini (thinking bills as output). The paid smoke turn measures it; until then the estimate leans high.
 CLAUDE_THINKING_OUTPUT_FACTOR = 4.0
@@ -605,25 +623,30 @@ def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) ->
 
     - Every input token at the higher of the input and the 5-minute write rate when caching is on (any token may be
       written), else at the input rate: no cache read discount.
-    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a model that may think (an assumption): every model but an
-      ADK role's whose thinking is disabled; the Explorer's helper call always thinks.
+    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a call that may think (an assumption): with ``CLAUDE_THINKING``
+      on, on a model that cannot be stopped, or on a helper call with web search (the Explorer's, the web requests).
     - A ``recommend`` step: the Librarian's share at its model, the rest at the dearer of the Analyst's and the
       Critic's, and, unless the step lists the Explorer in ``tools_none``, one Explorer call (``HELPER_TOKENS``) at the
       Explorer's model with ``CLAUDE_SEARCHES_PER_EXPLORER_CALL`` searches at its own search price.
+    - With ``CHAT_IDEAS`` on, as on Gemini, the calls behind ``find_books`` take the place of the rest and of the
+      Explorer: the ideas Analyst at the Analyst's model (with ``ANALYST_WORDS_TOKENS`` more with the finding scouts),
+      ``WEB_REQUESTS_PER_SEARCH`` web requests at the Explorer's model with ``CLAUDE_SEARCHES_PER_WEB_REQUEST`` searches
+      each, and with ``CHAT_CYCLE_CRITIC`` the Critic at the Critic's model.
     """
     chosen = claude_models(config)
     price = {role: prices.price_of(model) for role, model in chosen.items()}
     thinking = switched_on(config.settings, CLAUDE_THINKING_SETTING)
     caching = config.settings.get(CLAUDE_CACHE_SETTING, "").strip().lower() != "off"
 
-    def usd(role: str, tokens: tuple[float, float], share: float = 1.0) -> float:
+    def usd(role: str, tokens: tuple[float, float], share: float = 1.0, *, tool: bool = False) -> float:
         p = price[role]
         rate_in = (
             max(p.input_per_million_usd, p.cache_write_per_million_usd or 0.0) if caching else p.input_per_million_usd
         )
-        # Only the ADK roles are told not to think; the Explorer's helper always asks for adaptive thinking
-        # (claude_helper.ClaudeHelper._params), so it keeps the allowance whatever CLAUDE_THINKING says.
-        stopped = role != "explorer" and not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS
+        # One rule for the route (claude_chat.thinking_plan, helper_thinking, claude_helper.ClaudeHelper._stopped): a
+        # call thinks when CLAUDE_THINKING is on, when its model cannot be stopped, or when it carries a tool (the web
+        # search of the Explorer and of the web requests); the allowance is only for a call that thinks.
+        stopped = not tool and not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS
         factor = 1.0 if stopped else CLAUDE_THINKING_OUTPUT_FACTOR
         return share * (tokens[0] * rate_in + tokens[1] * factor * p.output_per_million_usd) / 1e6
 
@@ -632,13 +655,34 @@ def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) ->
     if step.expect.move != "recommend":
         return max(usd(role, OTHER_TURN_TOKENS) for role in ("librarian", "analyst", "critic"))
     total = usd("librarian", RECOMMEND_TURN_TOKENS, RECOMMEND_LIBRARIAN_SHARE)
+    if switched_on(config.settings, IDEAS_SWITCH):
+        return total + _claude_search_usd(config, prices, chosen, usd)
     total += max(usd(role, RECOMMEND_TURN_TOKENS, 1 - RECOMMEND_LIBRARIAN_SHARE) for role in ("analyst", "critic"))
     if EXPLORER_AGENT_NAME not in step.expect.tools_none:
         explorer = price["explorer"]
         if explorer.search_per_1000_usd is None:
             raise MissingPriceError(f"no search price for {chosen['explorer']} in the prices file")
-        total += usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME])
+        total += usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME], tool=True)
         total += CLAUDE_SEARCHES_PER_EXPLORER_CALL * explorer.search_per_1000_usd / 1000
+    return total
+
+
+def _claude_search_usd(
+    config: EvalConfig, prices: Prices, chosen: Mapping[str, str], usd: Callable[..., float]
+) -> float:
+    """One ``find_books`` on Claude: the ideas Analyst, the web requests with their searches, and the Critic."""
+    web = prices.price_of(chosen["explorer"])
+    if web.search_per_1000_usd is None:
+        raise MissingPriceError(f"no search price for {chosen['explorer']} in the prices file")
+    total = usd("analyst", HELPER_TOKENS[ANALYST_AGENT_NAME])
+    if switched_on(config.settings, FINDING_SCOUTS_SWITCH):
+        total += usd("analyst", ANALYST_WORDS_TOKENS)  # Hardcover and Open Library charge nothing
+    total += WEB_REQUESTS_PER_SEARCH * (
+        usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME], tool=True)
+        + CLAUDE_SEARCHES_PER_WEB_REQUEST * web.search_per_1000_usd / 1000
+    )
+    if switched_on(config.settings, CYCLE_CRITIC_SWITCH):
+        total += usd("critic", HELPER_TOKENS[CRITIC_AGENT_NAME])
     return total
 
 

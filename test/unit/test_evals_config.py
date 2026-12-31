@@ -411,6 +411,7 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "ideas-critic.toml",
         "ideas-critic-scouts.toml",
         "claude.toml",
+        "claude-ideas-critic.toml",
         "claude-smoke2.toml",
         "claude-smoke2-sonnet.toml",
     }
@@ -878,6 +879,8 @@ _COMPARED_WITH = {
     "ideas-critic-scouts.toml": "ideas-critic.toml",
     # Production's chat with every agent on Claude (GH #190 slice 5).
     "claude.toml": "series-order.toml",
+    # Production's new cycle with every agent and every helper behind find_books on Claude (GH #190).
+    "claude-ideas-critic.toml": "ideas-critic.toml",
     # The second smoke turn (GH #190): claude.toml once, with a short history window; then the same on Sonnet 5.5.
     "claude-smoke2.toml": "claude.toml",
     "claude-smoke2-sonnet.toml": "claude-smoke2.toml",
@@ -899,6 +902,20 @@ _ONE_CHANGE = {
         "settings.CLAUDE_EXPLORER_MODEL",
         "settings.CLAUDE_PROMPT_CACHE",
         "settings.CLAUDE_THINKING",
+    ],
+    # The same one change on the new cycle; the ideas models of Gemini's helpers go, since Claude's helpers take the
+    # roles' models and a Claude configuration refuses those two settings (ADR-141).
+    "claude-ideas-critic.toml": [
+        "models.librarian",
+        "models.analyst",
+        "models.critic",
+        "settings.ANALYST_IDEAS_MODEL",
+        "settings.CHAT_PROVIDER",
+        "settings.CLAUDE_DEFAULT_MODEL",
+        "settings.CLAUDE_EXPLORER_MODEL",
+        "settings.CLAUDE_PROMPT_CACHE",
+        "settings.CLAUDE_THINKING",
+        "settings.CRITIC_IDEAS_MODEL",
     ],
     # A smoke turn: one repeat, and three earlier messages so that a third turn's history starts with a reply.
     "claude-smoke2.toml": ["settings.CHAT_HISTORY_SEED_LIMIT", "repeats"],
@@ -933,6 +950,7 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "ideas-critic.toml",
         "ideas-critic-scouts.toml",
         "claude.toml",
+        "claude-ideas-critic.toml",
         "claude-smoke2.toml",
         "claude-smoke2-sonnet.toml",
     }
