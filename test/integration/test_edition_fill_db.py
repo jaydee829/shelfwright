@@ -542,8 +542,9 @@ def test_a_read_waits_for_another_read_of_the_book_and_then_sees_it(manager, no_
     the thread WAITING on that lock (pg_locks) before it commits a competing paperback read of the same date and
     lets go. The thread then runs its check after the commit, finds the read and writes nothing.
 
-    Without the lock the thread never waits: `_lock_waiters` stays at 0 until the deadline and the test fails there,
-    with the thread's format-less row already written beside the paperback one (two rows for one read)."""
+    Without the lock the thread never waits: it writes its format-less row at once, `_lock_waiters` is 0 when the
+    loop ends (the thread has finished), and the test fails at that assert. Had it gone on, the paperback read would
+    have been a second row for the same read."""
     import threading
     import time
 
