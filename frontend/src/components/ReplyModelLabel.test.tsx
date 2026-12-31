@@ -22,7 +22,7 @@ describe('ReplyModelLabel', () => {
     expect(replyModelText(by({ model: 'claude-sonnet-5-5', key_source: 'reader' }))).toBe('Claude Sonnet 5.5, your key')
   })
 
-  it.each(['key_invalid', 'no_credit', 'rate_limited', 'unavailable'])(
+  it.each(['key_invalid', 'no_credit', 'rate_limited', 'provider_busy', 'unavailable', 'call_ceiling', 'unknown'])(
     'says the standard model answered because Claude was not available (%s)',
     (reason) => {
       const text = replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', fallback_reason: reason }))
@@ -30,13 +30,14 @@ describe('ReplyModelLabel', () => {
     },
   )
 
-  it.each([
-    ['no_key', 'Standard model: Claude is not set up (no key)'],
-    ['settings', 'Standard model: Claude is not set up (its settings are incomplete)'],
-    ['warm_failed', 'Standard model: Claude is not set up (it could not start)'],
-  ])('says Claude is not set up, with the reason %s in plain words', (reason, shown) => {
-    expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', fallback_reason: reason }))).toBe(shown)
-  })
+  it.each(['no_key', 'settings', 'warm_failed'])(
+    'reads an old routing word (%s), which the server no longer stores (ADR-148), as Claude not being available',
+    (reason) => {
+      expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', fallback_reason: reason }))).toBe(
+        'Standard model: Claude was not available for this reply',
+      )
+    },
+  )
 
   it('never shows a reason code, a key source or a Gemini model id', () => {
     const shapes = [

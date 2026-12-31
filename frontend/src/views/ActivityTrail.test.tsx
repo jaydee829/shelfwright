@@ -21,15 +21,11 @@ describe('ActivityTrail', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('live trail shows a notice before any step, in its polite live region, above the steps (#190)', () => {
-    const { rerender } = render(<LiveActivityTrail steps={[]} notice="The standard model is answering." />)
+  it('live trail is a polite live region of its steps alone', () => {
+    render(<LiveActivityTrail steps={steps} />)
     const status = screen.getByRole('status')
     expect(status).toHaveAttribute('aria-live', 'polite')
-    expect(status).toHaveTextContent('The standard model is answering.')
-    rerender(<LiveActivityTrail steps={steps} notice="The standard model is answering." />)
-    expect(Array.from(screen.getByRole('status').children).map((c) => c.className)).toEqual([
-      'trail-notice', 'trail-step stage', 'trail-step stage',
-    ])
+    expect(Array.from(status.children).map((c) => c.className)).toEqual(['trail-step stage', 'trail-step stage'])
   })
 
   it('completed trail starts collapsed, expands on click', async () => {

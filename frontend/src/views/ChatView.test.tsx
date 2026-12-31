@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AnsweredBy, ChatHandlers, ChatMessage, Conversation } from '../api/client'
+import type { AnsweredBy, ChatHandlers, ChatMessage, ChatOffer, Conversation } from '../api/client'
 import { deferred } from '../test/deferred'
 
 vi.mock('../api/client', () => ({
@@ -47,10 +47,11 @@ function openStream() {
       act(() => handlers!.onConversation?.({ id, startedNew, moved: moved !== undefined, messages: moved?.messages })),
     text: (chunk: string) => act(() => handlers!.onText(chunk)),
     books: (items: ChatRec[]) => act(() => handlers!.onRecommendations?.(items)),
-    notice: () => act(() => handlers!.onNotice?.()),
     answeredBy: (who: AnsweredBy) => act(() => handlers!.onAnsweredBy?.(who)),
     activity: (kind: string, detail: string) => act(() => handlers!.onActivity(kind, detail)),
-    error: (detail: string) => act(() => handlers!.onError(detail)),
+    error: (detail: string, offer?: ChatOffer) => act(() => handlers!.onError(detail, offer)),
+    /** What the view asked of the server for this turn (#190): the standard model, and why. */
+    standardModel: () => handlers!.standardModel,
     finish: () => act(async () => done.resolve()),
   }
 }
@@ -753,10 +754,9 @@ describe('ChatView', () => {
       expect(continueButton()).toBeEnabled()
     })
   })
-  describe('who answered a reply, and a fallback (#190)', () => {
+  describe('who answered a reply (#190)', () => {
     const claude: AnsweredBy = { provider: 'anthropic', model: 'claude-haiku-5-5', key_source: 'app', fallback_reason: null }
     const fallback: AnsweredBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }
-    const NOTICE = "Claude is not available for this reply, so Shelfwright's standard model is answering."
     const assistantRows = () =>
       Array.from(document.querySelectorAll('.msg-row')).filter((r) => r.querySelector('.bubble.assistant'))
     const childClasses = (row: Element) => Array.from(row.children).map((c) => c.className)
@@ -783,7 +783,6 @@ describe('ChatView', () => {
       await turn.text('Try The Quiet Orrery.')
       await turn.finish()
       expect(document.querySelector('.reply-label')).toBeNull()
-      expect(document.querySelector('.trail-notice')).toBeNull()
       expect(childClasses(assistantRows()[0])).toEqual(['bubble assistant'])
     })
 
@@ -814,7 +813,6 @@ describe('ChatView', () => {
       await waitFor(() => expect(sendButton()).toBeEnabled())
       const turn = openStream()
       await userEvent.type(composer(), 'hi{enter}')
-      await turn.notice()
       await turn.text('Try The Quiet Orrery.')
       await turn.answeredBy(fallback)
       await turn.books(books)
@@ -836,62 +834,6 @@ describe('ChatView', () => {
       expect(bookGroups()).toHaveLength(1)
     })
 
-    it('says in the live trail, politely and not as an alert, that the standard model is answering', async () => {
-      render(<ChatView />)
-      await waitFor(() => expect(sendButton()).toBeEnabled())
-      const turn = openStream()
-      await userEvent.type(composer(), 'hi{enter}')
-      await turn.notice()
-      const status = screen.getByRole('status')
-      expect(status).toHaveAttribute('aria-live', 'polite')
-      expect(status).toHaveTextContent(NOTICE)
-      expect(screen.queryByRole('alert')).toBeNull()
-
-      // it stays in the trail, below the reply, while the turn runs; the steps come under it
-      await turn.activity('tool', 'Explorer')
-      await turn.text('Try The Quiet Orrery.')
-      expect(screen.getByRole('status')).toHaveTextContent(NOTICE)
-      expect(bubbles()).toEqual(['user: hi', 'assistant: Try The Quiet Orrery.'])
-
-      // the turn over, the reply's label says it instead
-      await turn.answeredBy(fallback)
-      await turn.finish()
-      expect(screen.queryByText(NOTICE)).toBeNull()
-      expect(screen.getByText('Standard model: Claude was not available for this reply')).toBeInTheDocument()
-    })
-
-    it('scrolls the notice into view when it arrives before any step', async () => {
-      const scroll = vi.fn()
-      Element.prototype.scrollIntoView = scroll
-      try {
-        render(<ChatView />)
-        await waitFor(() => expect(sendButton()).toBeEnabled())
-        const turn = openStream()
-        await userEvent.type(composer(), 'hi{enter}')
-        const before = scroll.mock.calls.length
-        await turn.notice()
-        expect(scroll.mock.calls.length).toBeGreaterThan(before)
-        await turn.finish()
-      } finally {
-        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-      }
-    })
-
-    it('a notice does not carry over into the next turn', async () => {
-      render(<ChatView />)
-      await waitFor(() => expect(sendButton()).toBeEnabled())
-      const first = openStream()
-      await userEvent.type(composer(), 'hi{enter}')
-      await first.notice()
-      await first.text('One.')
-      await first.finish()
-      const second = openStream()
-      await userEvent.type(composer(), 'again{enter}')
-      await second.activity('tool', 'Explorer')
-      expect(screen.getByRole('status')).not.toHaveTextContent(NOTICE)
-      await second.finish()
-    })
-
     it('shows a failure sentence as the reply, with no label', async () => {
       render(<ChatView />)
       await waitFor(() => expect(sendButton()).toBeEnabled())
@@ -901,6 +843,182 @@ describe('ChatView', () => {
       await turn.finish()
       expect(bubbles()).toEqual(['user: hi', 'assistant: Anthropic is busy right now. Please try again in a few minutes.'])
       expect(document.querySelector('.reply-label')).toBeNull()
+    })
+  })
+
+  describe('a turn Claude could not start: it stops and asks (#190, ADR-148)', () => {
+    const BUSY = 'Claude could not answer this message: Anthropic is busy right now.'
+    const KEY = 'Claude could not answer this message: Anthropic did not accept the Claude key.'
+    const standardBy: AnsweredBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'provider_busy' }
+    const tryAgain = () => screen.getByRole('button', { name: 'Try again' })
+    const standard = () => screen.getByRole('button', { name: 'Answer with the standard model' })
+    const offerBlock = () => document.querySelector('.chat-offer')
+
+    async function stopped(sentence = BUSY, kind = 'provider_busy') {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'something gentle{enter}')
+      await turn.error(sentence, { kind })
+      await turn.finish()
+      return turn
+    }
+
+    it('shows the sentence and two buttons under the reader’s message, and no reply bubble', async () => {
+      await stopped()
+      expect(bubbles()).toEqual(['user: something gentle'])
+      expect(screen.getByRole('alert')).toHaveTextContent(BUSY)
+      // the live region holds the words only, so the buttons are not read out as part of it
+      expect(within(screen.getByRole('alert')).queryByRole('button')).toBeNull()
+      expect(tryAgain()).toBeEnabled()
+      expect(standard()).toBeEnabled()
+      // it sits after the reader's message, on the Librarian's side of the thread
+      const thread = document.querySelector('.chat-thread')!
+      const rows = Array.from(thread.children)
+      expect(rows.indexOf(offerBlock()!)).toBeGreaterThan(rows.findIndex((r) => r.textContent?.includes('something gentle')))
+      expect(document.querySelector('.reply-label')).toBeNull()
+    })
+
+    it('does not take focus when it appears', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'something gentle{enter}')
+      expect(document.activeElement).toBe(composer())
+      await turn.error(BUSY, { kind: 'provider_busy' })
+      await turn.finish()
+      expect(document.activeElement).toBe(composer())
+    })
+
+    it('Try again sends the same message on the normal route, holds both buttons, then shows the reply', async () => {
+      await stopped()
+      const again = openStream()
+      await userEvent.click(tryAgain())
+      expect(vi.mocked(streamChat)).toHaveBeenLastCalledWith('something gentle', expect.anything())
+      expect(again.standardModel()).toBeUndefined()
+      expect(again.sentFor()).toBe('c1')
+      expect(tryAgain()).toBeDisabled()
+      expect(standard()).toBeDisabled()
+      expect(sendButton()).toBeDisabled()
+      await again.activity('tool', 'Explorer')
+      expect(screen.getByRole('status')).toBeInTheDocument() // the usual activity shows meanwhile
+      await again.text('Try The Quiet Orrery.')
+      await again.finish()
+      expect(offerBlock()).toBeNull()
+      // the reader's message is on screen once, with the reply under it
+      expect(bubbles()).toEqual(['user: something gentle', 'assistant: Try The Quiet Orrery.'])
+      expect(document.activeElement).toBe(composer())
+    })
+
+    it('Answer with the standard model sends the same message with the kind, and the reply carries its label', async () => {
+      await stopped()
+      const chosen = openStream()
+      await userEvent.click(standard())
+      expect(vi.mocked(streamChat)).toHaveBeenLastCalledWith('something gentle', expect.anything())
+      expect(chosen.standardModel()).toEqual({ reason: 'provider_busy' })
+      expect(tryAgain()).toBeDisabled()
+      expect(standard()).toBeDisabled()
+      await chosen.text('Try The Lamplighter of Vell.')
+      await chosen.answeredBy(standardBy)
+      await chosen.finish()
+      expect(offerBlock()).toBeNull()
+      expect(bubbles()).toEqual(['user: something gentle', 'assistant: Try The Lamplighter of Vell.'])
+      expect(screen.getByText('Standard model: Claude was not available for this reply')).toHaveClass('reply-label')
+    })
+
+    it('cannot be pressed twice to send twice', async () => {
+      await stopped()
+      openStream()
+      act(() => {
+        fireEvent.click(standard())
+        fireEvent.click(standard())
+        fireEvent.click(tryAgain())
+      })
+      expect(vi.mocked(streamChat)).toHaveBeenCalledTimes(2) // the first send, and one press
+      expect(standard()).toBeDisabled()
+    })
+
+    it('a second failure shows the offer again, as a new announcement, with focus back on Try again', async () => {
+      await stopped()
+      const first = offerBlock()
+      const again = openStream()
+      await userEvent.click(tryAgain())
+      await again.error(KEY, { kind: 'key_invalid' })
+      await again.finish()
+      expect(offerBlock()).not.toBe(first) // a fresh live region, so it is announced again
+      expect(screen.getByRole('alert')).toHaveTextContent(KEY)
+      expect(bubbles()).toEqual(['user: something gentle'])
+      expect(document.activeElement).toBe(tryAgain())
+      const chosen = openStream()
+      await userEvent.click(standard())
+      expect(chosen.standardModel()).toEqual({ reason: 'key_invalid' }) // the latest kind
+      await chosen.finish()
+    })
+
+    it('a failure on the standard model ends as any failed turn: its sentence as the reply, no buttons', async () => {
+      await stopped()
+      const chosen = openStream()
+      await userEvent.click(standard())
+      await chosen.error('The Librarian hit a problem. Please try again.')
+      await chosen.finish()
+      expect(offerBlock()).toBeNull()
+      expect(bubbles()).toEqual(['user: something gentle', 'assistant: The Librarian hit a problem. Please try again.'])
+    })
+
+    it('a new message instead of either button withdraws the offer and keeps the sentence in the thread', async () => {
+      await stopped()
+      const next = openStream()
+      await userEvent.type(composer(), 'never mind, something funny{enter}')
+      expect(offerBlock()).toBeNull()
+      expect(next.standardModel()).toBeUndefined()
+      expect(vi.mocked(streamChat)).toHaveBeenLastCalledWith('never mind, something funny', expect.anything())
+      await next.text('Try A Ledger of Small Disasters.')
+      await next.finish()
+      expect(bubbles()).toEqual([
+        'user: something gentle',
+        `assistant: ${BUSY}`,
+        'user: never mind, something funny',
+        'assistant: Try A Ledger of Small Disasters.',
+      ])
+    })
+
+    it('New chat clears the offer', async () => {
+      await stopped()
+      await userEvent.click(newChatButton())
+      await waitFor(() => expect(offerBlock()).toBeNull())
+    })
+
+    it('when Claude could not be started, offers only the standard model, says why, and focus returns to it', async () => {
+      const UNAVAILABLE = 'Claude could not be started for this message.'
+      await stopped(UNAVAILABLE, 'unavailable')
+      expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE)
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "Claude is not set up right now. Shelfwright's standard model can answer instead.",
+      )
+      expect(screen.getByRole('alert')).not.toHaveTextContent(/try again/i)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(within(offerBlock() as HTMLElement).getAllByRole('button')).toEqual([standard()])
+      const chosen = openStream()
+      await userEvent.click(standard())
+      expect(chosen.standardModel()).toEqual({ reason: 'unavailable' })
+      await chosen.error(UNAVAILABLE, { kind: 'unavailable' }) // (not what the server does: a check of focus only)
+      await chosen.finish()
+      expect(document.activeElement).toBe(standard())
+    })
+
+    it('a failure after a tool, with no offer, is a sentence and no buttons, as before', async () => {
+      render(<ChatView />)
+      await waitFor(() => expect(sendButton()).toBeEnabled())
+      const turn = openStream()
+      await userEvent.type(composer(), 'hi{enter}')
+      await turn.error('Anthropic did not accept the Claude key, so the Librarian had to stop partway through this reply.')
+      await turn.finish()
+      expect(offerBlock()).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(bubbles()).toEqual([
+        'user: hi',
+        'assistant: Anthropic did not accept the Claude key, so the Librarian had to stop partway through this reply.',
+      ])
     })
   })
 })

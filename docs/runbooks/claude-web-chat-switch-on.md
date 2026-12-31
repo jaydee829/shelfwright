@@ -1,11 +1,12 @@
-# Runbook: Claude in the web chat for allow-listed accounts (GH #190 slice 7, ADR-144)
+# Runbook: Claude in the web chat for allow-listed accounts (GH #190 slice 7, ADR-144, ADR-148)
 
 **Every step here is the owner's.** It spends money on his Anthropic key and changes what production's chat does.
 No assistant runs, reads or pastes any of it: not the key, not the account id, not a `gcloud secrets` command.
 
-**Not before slices S4 and S5 are merged and deployed.** S4 stores which model answered each message and S5 shows the
-owner the label and the fallback notice. Before them, a Claude turn that falls back to Gemini does so silently, which
-is what this rollout must never do.
+**Not before slices S4 and S5 and the stop-and-ask change (ADR-148) are merged and deployed.** S4 stores which model
+answered each message, S5 shows the label under the reply, and ADR-148 makes a Claude turn that fails before any tool
+stop and ask you ("Try again" or "Answer with the standard model") instead of answering on Gemini by itself. No model
+but Claude answers an allow-listed account unless the reader presses that button.
 
 Nothing here was run when it was written: the commands are standard `gcloud`, `gh` and SQLAlchemy ones, written
 without a rehearsal. Read each before running it and stop at the first output that is not what the step expects.
@@ -30,8 +31,8 @@ export PROJECT=<the project id: repo Variable GCP_PROJECT_ID>
 - **The preset** must be exactly `economy`, `balanced` or `best` (`core.claude_models.PRESETS`). Only then does the
   deploy add `CLAUDE_WEB_PRESET=<it>` to `--set-env-vars`. Anything else (unset, a typo, a pasted newline, a comma, a
   space, an `=`) is not passed at all, and the app uses its default, economy. The one exception is the case: the
-  workflow's check ignores it, so `Best` is passed, and the app refuses it by name: a listed account then gets Gemini
-  with a reason ("settings") and nobody else notices. The preset is printed in the public Actions log (the deploy
+  workflow's check ignores it, so `Best` is passed, and the app refuses it by name: every turn of a listed account
+  then stops with "Claude could not be started" and only the button "Answer with the standard model" (reason `settings` in the `chat_route` line). The preset is printed in the public Actions log (the deploy
   action prints its gcloud command); it is not secret. The list and the key are never in a Variable or the log: only
   their secrets' names are.
 - **Values are read when an instance starts** (`:latest` is resolved then). A new secret version reaches an instance
@@ -61,7 +62,8 @@ Use `printf`, never `echo` with the key on the command line: shell history keeps
 (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; upper case is read as lower). A trailing newline or CRLF, and spaces around
 the whole value or an entry, are fine. A trailing, leading or doubled comma, `;`, a newline or a space as the
 separator, quotes, a JSON list, braces or `urn:uuid:`, a BOM or a zero-width character **void the whole list**: one
-warning in the log (a count, no id), and every turn, yours included, is Gemini with no reason shown.
+warning in the log (a count, no id), and every turn, yours included, is an ordinary Gemini turn with no label and no
+`chat_route` line (the app cannot tell you are listed).
 
 The id comes from a read-only query piped straight into `gcloud`, so it is never on screen. In the host clone's Git
 Bash (with `PROJECT` exported there too), with the Cloud SQL proxy listening on 5433 in WSL as in the user-invite
@@ -118,7 +120,7 @@ access at deploy time and an instance whose secret cannot be fetched does not st
 ready and never gets traffic. The revision before keeps serving. The job's rollback step does not run (it is only for a
 deploy that succeeded and then failed its smoke). Fix the secret or the binding and re-run the workflow.
 
-Never set `ANTHROPIC_LOG` (the route refuses to build and the turn is Gemini's).
+Never set `ANTHROPIC_LOG` (the route refuses it: a listed account's turns stop as `unavailable` with only the button "Answer with the standard model").
 
 ## 6. Check (WSL)
 
@@ -135,22 +137,47 @@ gcloud run revisions describe "$SERVING" --region "$REGION" --project "$PROJECT"
 ```
 
 - **Health:** the run's step "Live smoke test (/health + auth enforcement)" is green.
-- **One chat turn of your own**, then the routing warnings of the revision (they name a reason and a count, never an
-  id). The app configures no logging, so only warnings are written, as plain text on stderr: Cloud Logging holds them
-  in `textPayload`, without a severity. The line for a turn that ran on Claude (`chat turn on claude (allow-listed)`)
-  is INFO and is NOT written in production, so this query shows why Claude was not used and nothing when it was:
+- **One chat turn of your own**, then its `chat_route` line: one structured line per turn of an allow-listed account
+  (`core/search_log.py`, ADR-148), written on stdout as JSON, so Cloud Logging holds it in `jsonPayload` with its
+  severity. It names the vendor asked, why the turn had its route and how it ended; nothing about the account, you or
+  the message. An account that is not on the list writes none.
+
+```bash
+gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$SERVING\" AND jsonPayload.message=\"chat_route\""   --project "$PROJECT" --freshness=1h --limit=20 --format 'value(timestamp,jsonPayload.provider,jsonPayload.why,jsonPayload.outcome,jsonPayload.kind,jsonPayload.offered)'
+```
+
+  **The proof that Claude answered** is a line with `provider anthropic`, `why allow_listed`, `outcome answered`. The
+  others:
+  - `anthropic allow_listed stopped <kind> True`: Claude failed before any tool; you were shown the sentence and the
+    buttons (only "Answer with the standard model" for `unavailable`, which a second try cannot change). `... stopped <kind> False`: it failed after a tool ran (or Claude refused); no buttons.
+  - `none unavailable:<reason> stopped unavailable True`: the route could not be used at all, and why: `no_key`
+    (`CLAUDE_CHAT_API_KEY` not set), `settings` (a preset or setting the route refuses), `warm_failed` (the route did
+    not load), `routing_failed` (routing raised after it found you on the list).
+  - `gemini chosen_standard answered`: you pressed "Answer with the standard model".
+  - `... left`: you closed the page before the turn ended.
+  - **No line at all** after your turn: the app did not find you on the list (an empty or voided list, or a fault before
+    the list was read); the turn was an ordinary Gemini turn.
+
+  The plain-text warnings stay, for the reason in words. The app configures no logging, so only warnings are written,
+  as plain text on stderr: Cloud Logging holds them in `textPayload`, without a severity. The line for a turn that ran
+  on Claude (`chat turn on claude (allow-listed)`) is INFO and is NOT written in production:
 
 ```bash
 gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$SERVING\" AND (textPayload:\"chat turn\" OR textPayload:\"Claude route\" OR textPayload:\"CLAUDE_WEB_ALLOWED_USERS\" OR textPayload:\"chat routing failed\")"   --project "$PROJECT" --freshness=1h --limit=20 --format 'value(timestamp,textPayload)'
 ```
 
-  Expect no line. Any of these means Claude was not used, and why:
+  Any of these says why Claude was not used:
   `CLAUDE_WEB_ALLOWED_USERS has N entr... not an account id; the list is ignored` (the list's format, section 3),
-  `...: CLAUDE_CHAT_API_KEY is not set`, `...: CLAUDE_WEB_PRESET names no preset`, `...: the Claude route refuses ...`,
-  `...: the Claude route failed to load`, `could not load the Claude route at start-up (...)`,
-  `could not load the Claude route on a second try (...)`, `chat routing failed (...); the turn runs on Gemini`.
-  No line is not proof that Claude answered (an account that is not on the list writes none either): the usage rows
-  below are the proof, and, once slice 5 is live, the label under the reply.
+  `chat turn of an allow-listed account stopped: CLAUDE_CHAT_API_KEY is not set`, `...: CLAUDE_WEB_PRESET names no
+  preset`, `...: the Claude route refuses ...`, `...: the Claude route failed to load`,
+  `could not load the Claude route at start-up (...)`, `could not load the Claude route on a second try (...)`,
+  `chat routing failed (...); the allow-listed account's turn stops`, `chat routing failed (...); the turn runs on
+  Gemini` (before the list was read).
+
+  **On a "standard model" turn routing has already run.** When you press "Answer with the standard model" while your
+  route is unavailable, the request is routed first, so the plain-text warning
+  `chat turn of an allow-listed account stopped: ...` is written although the turn then answers on Gemini. Believe the
+  `chat_route` line (`gemini chosen_standard answered`) for that turn, not the warning.
 - **Usage rows** (read-only, through the proxy as in section 3): a count, not their contents.
   `select count(*), min(created_at), max(created_at) from usage where vendor = 'anthropic' and key_source = 'app' and created_at > now() - interval '1 hour'`
   should be above zero after your turn.
@@ -173,7 +200,8 @@ gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.re
   warning), then redeploy so every instance reads it:
   `printf '\n' | gcloud secrets versions add librarian-claude-web-allow --data-file=- --project="$PROJECT"`
 - **At once, for a key problem:** revoke the key in the Anthropic Console. Spending stops immediately; your turns then
-  fail at Claude and fall back to Gemini with a notice. Follow with one of the two above.
+  stop at Claude with "Anthropic did not accept the Claude key" and the two buttons ("Answer with the standard model"
+  answers on Gemini). Follow with one of the two above.
 - **Never disable or destroy the `latest` version of either secret while `CLAUDE_WEB_SECRETS` is `enabled`:** a new
   instance whose secret cannot be fetched does not start, so the next cold start would take the site down. Switch off
   first, deploy, check the serving revision, then clean up.

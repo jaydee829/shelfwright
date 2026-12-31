@@ -10,14 +10,21 @@ import {
 } from '../api/client'
 import { labelForActivity, type ActivityStep } from '../api/activityLabels'
 import ChatBookRows from '../components/ChatBookRows'
+import ChatOffer from '../components/ChatOffer'
 import ReplyModelLabel from '../components/ReplyModelLabel'
+import { chatOfferRetries } from '../lib/chatOffer'
 import { lastActiveLabel } from '../lib/lastActive'
 import { CompletedActivityTrail, LiveActivityTrail } from './ActivityTrail'
 import './ChatView.css'
 
-// Said while the turn runs (#190); once the reply is stored its label says the same, so the
-// notice is not kept after the turn.
-const FALLBACK_NOTICE = "Claude is not available for this reply, so Shelfwright's standard model is answering."
+// A turn Claude could not start (#190, ADR-148): the message it was for, the failure's kind, and what
+// the reader is told. `id` changes with each stop, so a second failure is announced again.
+interface Offer {
+  id: number
+  message: string
+  kind: string
+  sentence: string
+}
 
 // Minimal, dependency-free inline markdown for assistant replies: **bold**, *italic* / _italic_,
 // and line breaks. Builds React elements (never innerHTML), so there is no injection surface.
@@ -60,7 +67,7 @@ export default function ChatView() {
   const [resumable, setResumable] = useState<ResumableConversation | null>(null)
   const [input, setInput] = useState('')
   const [liveSteps, setLiveSteps] = useState<ActivityStep[]>([])
-  const [notice, setNotice] = useState<string | undefined>(undefined)
+  const [offer, setOffer] = useState<Offer | null>(null)
   const [sending, setSending] = useState(false)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [loadAttempt, setLoadAttempt] = useState(0)
@@ -69,6 +76,13 @@ export default function ChatView() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const stepId = useRef(0)
+  const offerId = useRef(0)
+  const offerRetryRef = useRef<HTMLButtonElement>(null)
+  // Set the moment a turn starts, before React re-renders with `sending`: two presses in the same
+  // tick both see the old `canSend`, and only this stops the second from sending the message again.
+  const turnLock = useRef(false)
+  // After a press on the offer, where focus goes once that turn ends (the pressed button is gone).
+  const focusAfterOffer = useRef(false)
 
   // The thread has exactly one writer at a time (#105): the initial load, a send, or "New chat".
   // Each of them replaces or rewrites the tail of `messages`, so letting two overlap loses a turn —
@@ -120,23 +134,54 @@ export default function ChatView() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth' })
-  }, [messages, liveSteps, notice])
+  }, [messages, liveSteps, offer])
 
-  async function send() {
+  useEffect(() => {
+    if (!focusAfterOffer.current || sending) return
+    focusAfterOffer.current = false
+    // Back where the reader was: on the offer again if the turn stopped again, else the message box.
+    if (offer) offerRetryRef.current?.focus()
+    else inputRef.current?.focus()
+  }, [offer, sending])
+
+  function send() {
     const text = input.trim()
-    if (!text || !canSend) return
+    if (!text) return
+    void runTurn(text, {})
+  }
+
+  /** The offer's buttons: the same message again, on the normal route or on the standard model. */
+  function answerAgain(standard: boolean) {
+    if (!offer) return
+    void runTurn(offer.message, { again: true, ...(standard && { standardReason: offer.kind }) })
+  }
+
+  async function runTurn(text: string, { again = false, standardReason }: { again?: boolean; standardReason?: string }) {
+    if (turnLock.current || !canSend) return
+    turnLock.current = true
     setNewChatFailed(false)
-    setInput('')
     setSending(true)
     const showing = conversationId
     setLiveSteps([])
-    setNotice(undefined)
     stepId.current = 0
     let steps: ActivityStep[] = []
     let lastDetail = ''
     // Append the user turn plus an in-flight assistant placeholder (empty content; not rendered
-    // as a bubble until text arrives — the live trail is the pending indicator).
-    setMessages((m) => [...m, { role: 'user', content: text }, { role: 'assistant', content: '' }])
+    // as a bubble until text arrives — the live trail is the pending indicator). Pressing the
+    // offer sends the message that is already on screen, so only the placeholder is added.
+    if (again) {
+      focusAfterOffer.current = true
+      setMessages((m) => [...m, { role: 'assistant', content: '' }])
+    } else {
+      setInput('')
+      // A new message instead of either button: the stopped turn keeps its sentence, as any failed
+      // turn does, and the offer is gone.
+      const stopped: ChatMessage[] = offer ? [{ role: 'assistant', content: offer.sentence }] : []
+      setOffer(null)
+      setMessages((m) => [...m, ...stopped, { role: 'user', content: text }, { role: 'assistant', content: '' }])
+    }
+    // Claude stopped before any tool and the reader may choose the standard model (ADR-148).
+    let stoppedWith: { kind: string; sentence: string } | undefined
     let reply = ''
     // The books this reply presented (#163). They arrive after the text, and every later
     // rewrite of the in-flight message must carry them, or the rows would vanish.
@@ -192,33 +237,47 @@ export default function ChatView() {
       },
       onText: (chunk) => {
         reply += chunk
+        setOffer(null)
         setMessages((m) => [...m.slice(0, -1), inFlight()])
       },
       onRecommendations: (items) => {
         books = items
         setMessages((m) => [...m.slice(0, -1), inFlight()])
       },
-      onNotice: () => setNotice(FALLBACK_NOTICE),
       onAnsweredBy: (who) => {
         answeredBy = who
         setMessages((m) => [...m.slice(0, -1), inFlight()])
       },
-      onError: fail,
+      onError: (detail, offered) => {
+        // `!reply`: the server sends no text before an offer today; were it to stream text one day, a turn
+        // that had begun to answer must end as a failed reply, not vanish under the offer.
+        if (offered && !reply) stoppedWith = { kind: offered.kind, sentence: detail }
+        else fail(detail)
+      },
+      ...(standardReason && { standardModel: { reason: standardReason } }),
     })
     // streamChat reports its failures through onError, but `sending` holds Send and New chat, so a
     // rejection it did not expect must still end the turn rather than lock the view until reload.
     await turn.catch(() => fail('The Librarian hit a problem. Please try again.'))
-    // Finalize: mark the last running step done and attach the trail to the assistant message.
-    steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'done' } : s))
-    setMessages((m) => {
-      const copy = [...m]
-      const last = copy[copy.length - 1]
-      if (last && last.role === 'assistant') copy[copy.length - 1] = { ...last, steps }
-      return copy
-    })
+    if (stoppedWith) {
+      // Nothing was stored for this turn: the reader's message stays, with the offer under it.
+      const stopped = stoppedWith
+      setMessages((m) => m.slice(0, -1))
+      setOffer({ id: ++offerId.current, message: text, ...stopped })
+    } else {
+      setOffer(null)
+      // Finalize: mark the last running step done and attach the trail to the assistant message.
+      steps = steps.map((s) => (s.status === 'running' ? { ...s, status: 'done' } : s))
+      setMessages((m) => {
+        const copy = [...m]
+        const last = copy[copy.length - 1]
+        if (last && last.role === 'assistant') copy[copy.length - 1] = { ...last, steps }
+        return copy
+      })
+    }
     setLiveSteps([])
-    setNotice(undefined)
     setSending(false)
+    turnLock.current = false
   }
 
   async function startNew() {
@@ -230,6 +289,7 @@ export default function ChatView() {
       setMessages(c.messages)
       setConversationId(c.id)
       setResumable(null)
+      setOffer(null)
       setLiveSteps([])
       // Also the way out of a failed load: the thread is now the one the server just created.
       setLoadState('ready')
@@ -272,14 +332,25 @@ export default function ChatView() {
             )}
           </div>
         ))}
-        {sending && <LiveActivityTrail steps={liveSteps} notice={notice} />}
+        {offer && (
+          <ChatOffer
+            key={offer.id}
+            sentence={offer.sentence}
+            canRetry={chatOfferRetries(offer.kind)}
+            disabled={busy}
+            onRetry={() => answerAgain(false)}
+            onStandard={() => answerAgain(true)}
+            retryRef={offerRetryRef}
+          />
+        )}
+        {sending && <LiveActivityTrail steps={liveSteps} />}
         <div ref={bottomRef} />
       </div>
       <form
         className="chat-input"
         onSubmit={(e) => {
           e.preventDefault()
-          void send()
+          send()
         }}
       >
         {newChatFailed && (

@@ -51,6 +51,13 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   alternative titles (GH #373, ADR-136): the work id and the title asked, nothing else (no reader, no
   conversation). A wrong alternative title attaches books to the wrong work and no tool moves them
   back; these lines are how its matches are counted and found.
+* ``chat_route`` (INFO when the turn answered, WARNING otherwise), one per web chat turn of an account on the Claude
+  allow-list (GH #190, ADR-148); an ordinary reader's turn writes none. The ``provider`` that was asked to answer
+  (``anthropic``, ``gemini``, or ``none`` when the turn stopped before any was), ``why`` it had that route
+  (``allow_listed``, ``chosen_standard`` or ``unavailable:<reason>``), the ``outcome`` (``answered``, ``stopped`` or
+  ``left``: the reader went away), and for a stopped turn its ``kind`` (``untyped`` for an error without one) and
+  whether the standard model was ``offered``. The switch-on runbook reads it as the proof that Claude answered.
+  Nothing about the account, the reader or the message.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
@@ -74,6 +81,7 @@ SCOUT_REQUEST_FAILED = "scout_request_failed"
 FIND_BOOKS = "find_books"
 PAGE_READ = "page_read"
 ALTERNATIVE_TITLE_MATCH = "alternative_title_match"
+CHAT_ROUTE = "chat_route"
 
 _write_lock = threading.Lock()
 
@@ -193,6 +201,27 @@ def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> N
         if isinstance(status, int) and not isinstance(status, bool):
             fields["status"] = status
         _emit("WARNING", SCOUT_REQUEST_FAILED, fields)
+
+
+def log_chat_route(
+    *, provider: str, why: str, outcome: str, kind: str | None = None, offered: bool | None = None
+) -> None:
+    """Write one ``chat_route`` line. Never raises.
+
+    Args:
+        provider: The vendor asked to answer (``anthropic``, ``gemini``), or ``none``.
+        why: Why the turn had its route (``allow_listed``, ``chosen_standard``, ``unavailable:<reason>``).
+        outcome: ``answered``, ``stopped`` or ``left``.
+        kind: For a stopped turn, the failure's kind; left out of the line when None.
+        offered: For a stopped turn, whether the standard model was offered; left out of the line when None.
+    """
+    with contextlib.suppress(Exception):  # the line must not change what the turn does
+        fields: dict[str, object] = {"provider": provider, "why": why, "outcome": outcome}
+        if kind is not None:
+            fields["kind"] = kind
+        if offered is not None:
+            fields["offered"] = offered
+        _emit("INFO" if outcome == "answered" else "WARNING", CHAT_ROUTE, fields)
 
 
 def log_find_books(fields: dict[str, object]) -> str:

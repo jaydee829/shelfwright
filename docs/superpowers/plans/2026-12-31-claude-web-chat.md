@@ -6,6 +6,14 @@
 Secret Manager, with a label under each such reply, a notice when a turn falls back to Gemini, and a typed error
 when a turn fails. With the allow-list empty, or the key absent, every reader gets exactly what they get today.
 
+> **31 Dec 2026, after the five slices merged: the fallback is replaced by ADR-148.** The owner: "190 web: a failed
+> first call stops and asks including your advice to stop mid-turn." A failure before any tool (and a listed account
+> whose route cannot be used at routing time) stops the turn: the error event carries the kind and
+> `"offer": "standard_model"`, and the reader gets "Try again" and "Answer with the standard model". The second sends
+> the message again with `standard_model: true`; that turn runs on Gemini from the start and is stored with the kind
+> as `fallback_reason`. The `notice` event, `TurnPlan.fallback`, `RouteChoice.fallback`, `FALLBACK_KINDS` and
+> `_OnceLibrarian` are gone. Where S2, S5 and section 5 below say "falls back" or "notice", read ADR-148's table.
+
 **Architecture:** The Claude route that the eval uses today (ADK's `AnthropicLlm` on a pinned, guarded client
 built per turn, ADR-139, ADR-141) is opened by the web endpoint for an allow-listed account. A new routing step,
 `chat/routing.py::web_route`, decides the route before the stream starts and fails closed to Gemini on anything
@@ -507,6 +515,12 @@ Only the allow-listed owner can reach any row of this table; every other reader 
 
 Until S5, "error with kind" shows today's sentence and "notice" shows nothing; that is why the list stays empty until
 S5 is merged.
+
+**31 Dec 2026, ADR-148:** the "Before any tool" column above no longer falls back. Every row that said "Gemini
+answers" now stops with its kind and the offer of the standard model, and so do `provider_busy`, `provider_error`
+and a `call_ceiling` from the turn's deadline before any tool; `refused` stops with no offer; "Allow-listed, but no
+key, bad settings or failed warm-up" (and a routing fault after the account is found on the list) stops as
+`unavailable` with the offer. ADR-148 has the full table.
 
 ---
 

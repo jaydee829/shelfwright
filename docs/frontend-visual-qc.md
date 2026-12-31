@@ -96,11 +96,13 @@ anything pinned in the thread, such as the message bar with New chat above the p
 page, not the thread, is the scroll container: scroll with `scrollTo({ top, behavior: 'instant' })`.
 
 **Who answered a reply** (GH #190): `qc.html?chat=labels#/` is a conversation with a plain reply (no label, as every
-reader off the Claude allow-list sees), a Claude reply, a fallback and a "not set up" reply; `&key=reader` makes the
-Claude label one for the reader's own key (#192), and `&model=<id>` gives it another model id (a long unknown id checks that the label wraps on a narrow phone). `&turn=` decides what a sent message streams back: `notice` holds the
-turn open after the fallback notice and one step (the mid-turn state), `fallback` and `claude` finish with the reply and
-its label, and `errors` ends each send with the next typed failure (every kind, then an unknown one), so eleven sends
-show every failure sentence. Without `turn` a send gets the stub's old benign answer.
+reader off the Claude allow-list sees), a Claude reply, and a reply the reader chose the standard model for (ADR-148);
+`&key=reader` makes the Claude label one for the reader's own key (#192), and `&model=<id>` gives it another model id (a long unknown id checks that the label wraps on a narrow phone). `&turn=` decides what a sent message streams back:
+`offer` stops the first send as Claude does before any tool (`&kind=`, default `key_invalid`) with the offer of the
+standard model, and a press on either button then finishes with the reply and its label (`&hold=1` holds that turn
+open after one step: the block while sending); `stopped` is a failure after a tool (no offer); `claude` finishes with a
+Claude reply and its label; and `errors` ends each send with the next typed failure (every kind, then an unknown one),
+so eleven sends show every failure sentence. Without `turn` a send gets the stub's old benign answer.
 
 The To Read stub **keeps state**: Start reading, Put back, Remove, Undo, Finished and Add a book
 all answer like the server and a later reload of the list agrees with them. The fixtures cover
