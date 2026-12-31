@@ -1,0 +1,37 @@
+# The Claude route (GH #190 slice 5, ADR-139): series-order.toml, what production runs, with every chat agent on
+# Claude through ADK. NOT RUN: a run of it is paid and waits for the owner's word (slice 6, the smoke turn: this file
+# with --smoke). Its prices are in prices.toml; its estimate and what a smoke turn and a comparison side would cost are
+# in the PR of slice 5. The cap is a smoke turn's: raise it, with the owner's word, before a comparison side.
+name = "claude"
+backend = "adk"
+repeats = 3
+workers = 1
+# A smoke turn (--smoke: the smoke-tagged cases, one repeat) is estimated well under this on the default model; a full
+# side (22 cases, three repeats) is not, and is refused by this cap until it is raised.
+max_usd = 1.0
+turn_timeout_seconds = 300
+
+[models]
+# The Librarian, Analyst and Critic on the route's default model, named here so nobody gets another by leaving a
+# setting unset (the runner sets their settings from these).
+librarian = "claude-haiku-5-5"
+analyst = "claude-haiku-5-5"
+critic = "claude-haiku-5-5"
+# NOT the Claude Explorer: GROUNDING_MODEL, the grounded scouts' Gemini model, which the look-ups still run on.
+explorer = "gemini-3.5-flash-lite"
+
+[settings]
+# As series-order.toml (production): see that file for why each is set.
+ADK_MAX_LLM_CALLS = "60"
+WEB_FALLBACK_MODE = "off"
+CHAT_READER_PROFILE = "on"
+CHAT_SERIES_ORDER = "on"
+# The switch to the Claude route (read by evals.runner alone).
+CHAT_PROVIDER = "claude"
+# The route's default model, said here so that the run records it, and the Explorer's.
+CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
+CLAUDE_EXPLORER_MODEL = "claude-haiku-5-5"
+# Off: the agents whose model can stop thinking are told to (Haiku 5.5 can).
+CLAUDE_THINKING = "off"
+# On: ADK marks the tools, the system instruction and the end of the conversation for the five-minute cache.
+CLAUDE_PROMPT_CACHE = "on"

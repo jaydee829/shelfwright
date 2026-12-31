@@ -46,6 +46,9 @@ INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
 # it; and the response's own total token count, to set against input plus output.
 PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
 TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
+# Input tokens a Claude call wrote to the prompt cache (GH #190): ADK keeps them on the usage, not on its span, and they
+# bill above the input rate. 0 for a call that wrote none, Gemini's included.
+CACHE_WRITE_ATTRIBUTE = "shelfwright.cache_write_input_tokens"
 # How long the plugins' after-model work (the app's usage metering among them) held each call, in
 # nanoseconds; -1 when the eval's plugin did not see the call (GH #347). ADK 2.17 runs every plugin's
 # after-model callback, in order, before the agent's: ``after_model_clock``, placed first, notes the start
@@ -192,6 +195,13 @@ def _interaction_id(llm_response: Any) -> str:
         return NO_INTERACTION_ID
 
 
+def _cache_write_tokens(llm_response: Any) -> int:
+    """The input tokens a call wrote to the prompt cache (ADK sets them on a Claude response's usage); 0 otherwise."""
+    usage = getattr(llm_response, "usage_metadata", None)
+    written = getattr(usage, "cache_creation_input_tokens", None)
+    return written if isinstance(written, int) and written >= 0 else 0
+
+
 def _total_tokens(llm_response: Any) -> int:
     try:
         value = getattr(getattr(llm_response, "usage_metadata", None), "total_token_count", None)
@@ -271,6 +281,7 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
             pending if isinstance(pending, str) else NO_INTERACTION_ID,
         )
         totals = (*existing.get(TOTAL_TOKENS_ATTRIBUTE, ()), _total_tokens(llm_response))
+        written = (*existing.get(CACHE_WRITE_ATTRIBUTE, ()), _cache_write_tokens(llm_response))
         clock = existing.get(PENDING_AFTER_MODEL_ATTRIBUTE)
         held = began - clock if isinstance(clock, int) and 0 < clock <= began else NO_AFTER_MODEL_WORK
         after_model = (*existing.get(AFTER_MODEL_WORK_ATTRIBUTE, ()), held)
@@ -280,6 +291,7 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
         span.set_attribute(INTERACTION_ID_ATTRIBUTE, interaction_ids)
         span.set_attribute(PREVIOUS_INTERACTION_ID_ATTRIBUTE, previous)
         span.set_attribute(TOTAL_TOKENS_ATTRIBUTE, totals)
+        span.set_attribute(CACHE_WRITE_ATTRIBUTE, written)
         span.set_attribute(AFTER_MODEL_WORK_ATTRIBUTE, after_model)
         span.set_attribute(PENDING_PREVIOUS_ATTRIBUTE, NO_INTERACTION_ID)
         span.set_attribute(PENDING_AFTER_MODEL_ATTRIBUTE, 0)

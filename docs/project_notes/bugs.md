@@ -12,6 +12,20 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The books_fit_idea labelling route could not be read, and six of twelve queued views were cut at 4,096 (For #418)
+- **Issue**: Walked in a browser before any label: MLflow 3.18.1's review pane shows no ★, no "Found for" and no
+  description; the `eval.review.books_fit_idea` tags are only behind "View full trace" in a non-scrolling card beside
+  the judge's verdict; and 6 of the 12 queued traces had a step part served at exactly 4,096 characters, cut mid-word
+  (in one, inside the ★ book's own block).
+- **Root Cause**: `review.conversation_tag_limit` read the `trace_tags.value` column (`String(8000)`), but MLflow serves
+  every trace through `TraceInfo.to_proto`, which cuts tag values to `MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE = 4096`. The
+  tags were stored whole. The unit test asserted the limit equalled the column; the sqlite store in tests never serves
+  a trace through `to_proto`. The judge was not affected: its input comes from the records, never from tags.
+- **Solution**: the limit is the served 4,096; a long part is split into more tags, never cut; `label` writes local
+  reading pages per case (`label_pages`) built from the judge's input, and `label --pages-only` rewrites them.
+- **Prevention**: a limit of a store is checked by a round trip through the path the reader uses (here
+  `TraceInfo.to_proto`), not by the column. A labelling route is walked in the browser before it is handed over.
+
 ### 2026-12-30 - The Librarian invented a format when a reader started a book without naming one (GH #429)
 - **Issue**: "I'll start with the first one" about a book just suggested, no format named: the Librarian called
   `update_reading_status` (reading) with `format="ebook"` in 6 of 6 repeats of the comparison `critic-1` (#347), on

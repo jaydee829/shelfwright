@@ -40,6 +40,7 @@ def test_a_row_written_while_a_helper_is_asked_is_that_questions_cost_and_no_oth
     finally:
         usage.set_db_manager(original)
 
-    assert asked.rows == [("answered-model", 2000, 300)] and asked.problem == "cut_off"
+    # (model, input, output, cache reads, cache writes): a Gemini row reports no cache counts, read as 0 here.
+    assert asked.rows == [("answered-model", 2000, 300, 0, 0)] and asked.problem == "cut_off"
     with manager.get_session() as session:
         assert session.query(Usage).count() == 4  # noting it changed nothing in the table

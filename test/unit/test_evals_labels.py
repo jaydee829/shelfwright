@@ -1583,7 +1583,7 @@ def test_the_label_command_installs_the_custom_view_and_points_to_it(
     assert f"Custom view 'Judge evidence' on experiment {experiment}: installed." in text
     assert "Evidence in the review pane (custom view 'Judge evidence') for 5 trace-question pairs:" in text
     assert "switch the display above the trace from the default view to the custom view 'Judge evidence'" in text
-    assert "eval.review.<rubric> tag to read it" not in text
+    assert "It is in the trace tag eval.review.<rubric>" not in text
     assert _view_tags(t["secret_case_id"]) == {}
     for secret in (MARKER, "secret_case_id", t["secret_case_id"], "Glass Orchard", "cosy fantasy"):
         assert secret not in text

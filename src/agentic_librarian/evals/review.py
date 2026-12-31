@@ -19,7 +19,7 @@ from agentic_librarian.evals.records import CaseRecord
 
 # Used only when MLflow's own limits cannot be read (see the two functions below).
 PREVIEW_CHARS = 1000
-CONVERSATION_CHARS = 8000
+CONVERSATION_CHARS = 4096
 _COMPARISON = re.compile(r"[a-z0-9_-]+")
 _NOTE_BLOCK = re.compile(re.escape(NOTE_HEADER) + r".*?" + re.escape(NOTE_FOOTER), re.DOTALL)
 
@@ -42,14 +42,21 @@ def response_preview_limit() -> int:
 
 
 def conversation_tag_limit() -> int:
-    """The longest trace tag value the tracking store accepts (``trace_tags.value``, ``String(8000)``).
+    """The most characters of a trace tag value that MLflow gives back whole.
 
-    ``CONVERSATION_CHARS`` when MLflow cannot be read.
+    MLflow 3.18.1 stores up to 8,000 (``trace_tags.value`` is ``String(8000)``, and
+    ``MAX_TRACE_TAG_VAL_LENGTH = 8000``), but every trace it serves passes through
+    ``TraceInfo.to_proto``, which cuts each tag value to ``MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE``
+    (4,096): the UI, ``get_trace`` and ``search_traces`` over the REST server all see the cut
+    value. GH #418 found six review views stored whole and shown cut at exactly 4,096. The
+    smallest of the three is used; ``CONVERSATION_CHARS`` when MLflow cannot be read.
     """
     try:
         from mlflow.store.tracking.dbmodels.models import SqlTraceTag
+        from mlflow.tracing.constant import MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE
+        from mlflow.utils.validation import MAX_TRACE_TAG_VAL_LENGTH
 
-        return SqlTraceTag.value.type.length
+        return min(SqlTraceTag.value.type.length, MAX_TRACE_TAG_VAL_LENGTH, MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE)
     except (ImportError, AttributeError, TypeError):
         return CONVERSATION_CHARS
 

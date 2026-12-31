@@ -11018,6 +11018,50 @@ only when given, so a Gemini row's INSERT names none of them and an entity load 
 the Claude route writes them. Rollout: back up, migrate (the owner's word), merge, deploy. Not added: the spec's
 turn-id column (for #192's daily cap).
 
+**Slice 5 (PR stacked on #427, 2026-12-30): Claude prices, the cost of a Claude turn, and an eval configuration.**
+- **Prices** (`evals/prices.toml`, read 2026-12-30 from https://platform.claude.com/docs/en/about-claude/pricing and,
+  for search, https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool), per million tokens:
+  Haiku 5.5 $0.10 in / $0.125 5-minute write / $0.01 read / $0.50 out (above 100,000 input tokens $0.50 / $0.625 /
+  $0.05 / $2.50); Sonnet 5.5 $2 / $2.50 / $0.10 / $10; Opus 5.5 $4 / $5 / $0.20 / $20; Opus 5 $5 / $6.25 / $0.50 /
+  $25; Sonnet 5 $2 / $2.50 / $0.20 / $10; web search $10 per 1,000 searches, counted exactly. The 1-hour cache write is
+  not priced: the route never asks for it. Long context: the page's long-context section says Claude 4.6 and later
+  models except Haiku 5.5 bill the full 1M window at standard rates, so the four others have one rate at any size;
+  Haiku 5.5's long rate applies above 100,000 input tokens, every input token counted. (`max_priced_input_tokens`
+  stays as a mechanism for a page that names a limit without a rate; no row uses it.)
+- **The arithmetic** (`config._tokens_usd`, one function for the records and the usage rows): `input_tokens` is every
+  input token, so (input - reads - writes) x input rate + reads x cached rate + writes x 5-minute write rate + output
+  (thinking included) x output rate, plus searches x the model's own search price (no Google floor). Reads plus writes
+  above the input, or a count below zero, raise `ImpossibleUsageError`; a write without a write price, a model or a
+  size without a price raise `MissingPriceError`. An unpriced call falls back to the dearest row of its own family.
+- **Where the counts come from.** ADK's spans carry cache reads, not writes: the eval now writes each call's cache
+  writes on the model span (`shelfwright.cache_write_input_tokens`) and reads them into `ModelCall`. The Claude
+  Explorer's calls come from their usage rows (`helper_calls`, now with the cache counts). A Claude repeat is also
+  priced from its own usage rows (`usage_check.claude_rows_usd`, each row alone, as a tier depends on the call), and
+  charged the higher of rows and traces, with a terminal warning when they differ by more than 5%; rows that cannot be
+  priced charge the repeat's estimate. The in-repeat cap prices each case from its records, as on Gemini.
+- **The estimate** prices every model the run calls: the Librarian, Analyst and Critic (`models`) and the Explorer
+  (`CLAUDE_EXPLORER_MODEL`, else `CLAUDE_DEFAULT_MODEL`, else Haiku 5.5), each refused by name when unpriced or not
+  accepted, and the Explorer's searches (three, the helper's limit). Leaning high: every input token at the higher of
+  the input and write rates with caching on, no read discount, and output x 4 on a model that may think (an assumption).
+- **One rule for the models** (review of #431): `core/claude_models.resolve`, standard library only, is what the
+  route reads when a turn opens and what the estimate reads over the environment the run will have
+  (`evals.config.run_environment`: this process's, with the configuration written over it). So the Explorer model the
+  estimate prices is the one the run calls, the silent default included, and every model is checked as priced
+  against whatever prices file is given (`--prices`).
+- **NULL is not zero**: a Claude row with a NULL cache count is priced as if every input token were written (the
+  highest input rate) and counted; the charge says so on the terminal.
+- **A report line**: `cache_write_tokens_per_model_call`, so a head that changes silently (an instruction that grows
+  with the catalog) shows as writes on every call.
+- **`evals/configs/claude.toml`**: series-order.toml's settings with `CHAT_PROVIDER = "claude"`, Haiku 5.5 named for
+  every agent and as the default, thinking off, caching on, cap $1 (a smoke turn's). The config loader refuses a
+  Claude configuration with `CHAT_IDEAS`, `CHAT_INTERACTIONS_API` or a model the route does not run.
+
+**Residuals of slice 5:**
+- The estimate's thinking factor is an assumption; the smoke turn measures thinking on Sonnet 5.5 and Opus 5.5.
+- The meter reads low in one known case: a helper request that hangs past its turn on Linux is billed and writes no
+  row (step 4's residual); neither the rows nor the traces see it.
+- Prices change: a number is updated with its source and date, as the Gemini rows are.
+
 ### ADR-140: The third mark is decided by a judge question asked book by book, of what each book was found for; `pick_count` passes two to four books when no number is named (GH #418, 2026-12-30)
 
 **Context:**
@@ -11057,9 +11101,20 @@ turn-id column (for #192's daily cap).
   longer prompts may make it 60 to 90.
 - **The owner labels one book a case**: the view marks one book with ★ (a hash of the trace id over the books asked
   about, `rubrics.starred_book`), the question asks about it alone, and `agreement` compares the answer with that
-  book's verdict. The view is several trace tags in reading order (head, one per step, one per description), so each
-  holds under MLflow's 8,000 characters; `label` queues no trace whose view would still be cut. This question's views
-  are always written as tags, never served from the evidence span.
+  book's verdict. The view is several trace tags in reading order (head, one per step, one per description). This
+  question's views are always written as tags, never served from the evidence span.
+  *Corrected 2026-12-30 (For #418, walked in a browser):* the tags were not readable as the owner's route. MLflow 3.18.1
+  stores 8,000 characters of a tag but serves 4,096 (`MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE`, applied in
+  `TraceInfo.to_proto` to every trace the server returns), so six of the twelve queued views had a step part cut when
+  read (stored whole); and the tags sit behind "View full trace" in a non-scrolling card beside the judge's verdict. The
+  judge was not affected: its input is built in memory from the stored records (`judging._stored_record`,
+  `prepare_judge_call`), never from tags. Now a part longer than 4,095 characters is split into more tags (never cut,
+  never refused), `review.conversation_tag_limit` is the served 4,096 (which also shortens the cut of `eval.conversation`
+  and of the other questions' single-tag views to what MLflow serves), and `label` writes local reading pages per case
+  under `~/.shelfwright-eval/label-pages/<queue name>-<queue id>/`, in trace-id order (never the sample's order, which
+  rotates over the verdicts), built from the judge's input, with a link to each trace's item in the
+  review queue; `label --pages-only` rewrites them for queues already made, writing nothing to MLflow. The owner reads the
+  page and answers in the review pane.
 - **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",
   "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year; a range with no
   word for books only when the message ends or punctuation follows it, so "two or three?" counts and "one or two
