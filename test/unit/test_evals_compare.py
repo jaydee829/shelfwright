@@ -1172,3 +1172,30 @@ def test_compare_warns_when_the_candidate_brings_more_picks_that_could_not_be_ju
     assert "50.0% pooled over picks when the picks that could not be judged count as not of the kind" in text
     same = comparison_markdown(_compare(candidate, [replace(candidate[0], run_id="c-run-1")]), None)
     assert "more picks that could not be judged" not in same
+
+
+def test_a_small_measured_cost_is_shown_to_four_decimals_on_both_sides() -> None:
+    """GH #190: two decimals showed a Claude smoke turn's $0.0043 as $0.00."""
+    base = [replace(r, metrics={"measured_usd": 0.0043}) for r in _side("b", {"c1": [True]})]
+    candidate = [replace(r, metrics={"measured_usd": 1.5}) for r in _side("c", {"c1": [True]})]
+
+    markdown = comparison_markdown(_compare(base, candidate), None)
+
+    assert "Measured cost of the runs: base $0.0043, candidate $1.50" in markdown
+
+
+def test_a_comparison_with_a_claude_side_labels_models_explorer_and_names_the_claude_explorer() -> None:
+    """GH #190: the base on Gemini, the candidate on Claude; one row each for the scouts' model and the Explorer."""
+    claude = {
+        **PARAMS,
+        "models.explorer": "gemini-3.5-flash-lite",
+        "settings.CHAT_PROVIDER": "claude",
+        "settings.CLAUDE_EXPLORER_MODEL": "claude-haiku-5-5",
+    }
+    base = _side("b", {"c1": [True]}, params={**PARAMS, "models.explorer": "gemini-3.5-flash-lite"})
+    candidate = _side("c", {"c1": [True]}, params=claude)
+
+    markdown = comparison_markdown(_compare(base, candidate), None)
+
+    assert f"| {report.SCOUTS_MODEL_LABEL} | gemini-3.5-flash-lite | gemini-3.5-flash-lite |" in markdown
+    assert f"| {report.CLAUDE_EXPLORER_LABEL} | (not on Claude) | claude-haiku-5-5 |" in markdown

@@ -1,0 +1,35 @@
+# The second smoke turn of the Claude route (GH #190): claude.toml, once, on the cases tagged `claude_smoke`, which
+# exercise by design what the first smoke turn did not: the Explorer's web search and its count, the Critic, and a
+# conversation of three turns whose last history starts with an assistant reply. NOT RUN: a run is paid and waits for
+# the owner's word. Run it with
+#   librarian-eval run --config evals/configs/claude-smoke2.toml --cases claude_smoke --keep-database
+# and check its usage rows with `librarian-eval usage-rows <run id>`. Not a side of any comparison.
+name = "claude-smoke2"
+backend = "adk"
+# One run of each case: a smoke turn, which checks requests, counts and prices, not quality.
+repeats = 1
+workers = 1
+# The estimate is printed before the run and in the PR; the cap stops the run if it is passed.
+max_usd = 0.5
+turn_timeout_seconds = 300
+
+[models]
+librarian = "claude-haiku-5-5"
+analyst = "claude-haiku-5-5"
+critic = "claude-haiku-5-5"
+# NOT the Claude Explorer: GROUNDING_MODEL, the grounded scouts' Gemini model, which the look-ups still run on.
+explorer = "gemini-3.5-flash-lite"
+
+[settings]
+ADK_MAX_LLM_CALLS = "60"
+WEB_FALLBACK_MODE = "off"
+CHAT_READER_PROFILE = "on"
+CHAT_SERIES_ORDER = "on"
+CHAT_PROVIDER = "claude"
+CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
+CLAUDE_EXPLORER_MODEL = "claude-haiku-5-5"
+CLAUDE_THINKING = "off"
+CLAUDE_PROMPT_CACHE = "on"
+# Production seeds 30 earlier messages. Three here, so that the third turn of `claude-smoke-three-turns` is sent a
+# history that starts with the assistant's reply (the only case with more than one turn; the others have no history).
+CHAT_HISTORY_SEED_LIMIT = "3"

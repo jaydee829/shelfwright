@@ -36,6 +36,10 @@ def _records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
         (lambda e: terminal.spend_unknown("run123", e), ["run123", "_BoomError"]),
         (lambda e: terminal.ledger_write_failed("run123", 1.5, e), ["run123", "$1.50", "_BoomError"]),
         (lambda e: terminal.metrics_not_logged("run123", 1.5, e), ["run123", "$1.50", "_BoomError"]),
+        # Under a dollar: four decimals, never "$0.00" for a sum that was spent (GH #190).
+        (lambda e: terminal.ledger_write_failed("run123", 0.0043, e), ["run123", "$0.0043", "_BoomError"]),
+        (lambda e: terminal.metrics_not_logged("run123", 0.0043, e), ["run123", "$0.0043", "_BoomError"]),
+        (lambda e: terminal.claude_rows_unpriced(0.08, e), ["$0.0800", "_BoomError"]),
     ],
 )
 def test_each_helper_shows_ids_counts_and_the_type_never_the_message(
@@ -64,6 +68,28 @@ def test_unmeasured_shows_counts_and_case_ids(caplog: pytest.LogCaptureFixture) 
         "2 message steps ran with no model call in the trace (cases: case-a, case-b); 1 failed before"
         " their first model call (cases: case-c); charged at the estimate"
     )
+
+
+def test_dollars_under_one_show_four_decimals_and_a_dollar_or_more_two(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    terminal.repeat_charged(1, "run123", 0.0043377)
+    terminal.repeat_charged(2, "run456", 4.2449)
+    terminal.pending_entries(1, 0.08)
+
+    assert [r.getMessage() for r in _records(caplog)][:2] == [
+        "repeat 1: MLflow run run123, $0.0043 charged",
+        "repeat 2: MLflow run run456, $4.24 charged",
+    ]
+    assert "($0.0800 at their estimates)" in _records(caplog)[2].getMessage()
+
+
+def test_a_kept_database_without_a_run_says_there_is_nothing_to_check(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    terminal.database_kept(1, "eval_run_a_1", "")
+
+    assert [r.getMessage() for r in _records(caplog)] == [
+        "repeat 1: run database eval_run_a_1 kept; no MLflow run was started, so it has no traces to check"
+    ]
 
 
 def test_the_terminal_logger_is_an_ordinary_child_of_the_eval_loggers() -> None:
@@ -125,7 +151,9 @@ def test_every_terminal_log_call_uses_a_message_constant_and_safe_arguments() ->
             assert getattr(terminal, message.id) in constants
             for arg in args:
                 ok = (isinstance(arg, ast.Name) and arg.id in safe) or (
-                    isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id in ("_type", "_ids")
+                    isinstance(arg, ast.Call)
+                    and isinstance(arg.func, ast.Name)
+                    and arg.func.id in ("_type", "_ids", "_usd")
                 )
                 assert ok, f"line {node.lineno}: unsafe argument {ast.unparse(arg)}"
     assert calls == len(constants)

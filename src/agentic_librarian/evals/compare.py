@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentic_librarian.evals import report, review
+from agentic_librarian.evals import money, report, review
 from agentic_librarian.evals.config import SERIES_ORDER_SWITCH, Prices, load_prices, switched_on, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.labels import Agreement
@@ -1036,7 +1036,14 @@ def _sides_table(c: Comparison, tracking_uri: str | None) -> list[str]:
         f"| Cases read per run | {', '.join(map(str, c.base.cases_read))} |"
         f" {', '.join(map(str, c.candidate.cases_read))} |"
     )
-    lines += [f"| {key} | {report._joined(b, key)} | {report._joined(k, key)} |" for key in keys]
+    both = (*b, *k)
+    lines += [
+        f"| {report.parameter_label(key, both)} | {report._joined(b, key)} | {report._joined(k, key)} |" for key in keys
+    ]
+    if any(report.on_claude(p) for p in both):
+        lines.append(
+            f"| {report.CLAUDE_EXPLORER_LABEL} | {report.joined_claude_explorer(b)} | {report.joined_claude_explorer(k)} |"
+        )
     prompts = sorted(
         {
             key.split(".")[1]
@@ -1313,7 +1320,7 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
     lines += _marks_line(c)
     lines += [
         "",
-        f"Measured cost of the runs: base ${c.base.measured_usd:.2f}, candidate ${c.candidate.measured_usd:.2f}",
+        f"Measured cost of the runs: base {money.usd(c.base.measured_usd)}, candidate {money.usd(c.candidate.measured_usd)}",
     ]
     for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
         if summary.searches:
