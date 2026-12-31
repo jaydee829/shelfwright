@@ -4,9 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnsweredBy, ChatHandlers, ChatMessage, ChatOffer, Conversation } from '../api/client'
 import { deferred } from '../test/deferred'
 
-vi.mock('../api/client', async (importOriginal) => ({
-  // which kinds offer "Try again" is the client's own table (#190): the real one, not a copy
-  chatOfferRetries: (await importOriginal<typeof import('../api/client')>()).chatOfferRetries,
+vi.mock('../api/client', () => ({
   getCurrentConversation: vi.fn(),
   newConversation: vi.fn(),
   streamChat: vi.fn(),

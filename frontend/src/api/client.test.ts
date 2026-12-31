@@ -5,12 +5,11 @@ vi.mock('../auth/firebase', () => ({
 }))
 
 import { getIdToken } from '../auth/firebase'
+import { chatOfferRetries, chatOfferSentence } from '../lib/chatOffer'
 import {
   ApiError,
   addBook,
   chatErrorSentence,
-  chatOfferRetries,
-  chatOfferSentence,
   getAnalysis,
   getAvailability,
   probeAccess,

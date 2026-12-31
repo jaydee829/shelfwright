@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getCurrentConversation,
   newConversation,
-  chatOfferRetries,
   streamChat,
   type AnsweredBy,
   type ChatMessage,
@@ -13,6 +12,7 @@ import { labelForActivity, type ActivityStep } from '../api/activityLabels'
 import ChatBookRows from '../components/ChatBookRows'
 import ChatOffer from '../components/ChatOffer'
 import ReplyModelLabel from '../components/ReplyModelLabel'
+import { chatOfferRetries } from '../lib/chatOffer'
 import { lastActiveLabel } from '../lib/lastActive'
 import { CompletedActivityTrail, LiveActivityTrail } from './ActivityTrail'
 import './ChatView.css'
