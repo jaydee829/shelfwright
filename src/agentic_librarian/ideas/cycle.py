@@ -542,8 +542,12 @@ class _Search:
             else:
                 avoid.append(limit)
                 if wishes:
-                    may_ask = thing not in self.state.held_firmly() and thing not in set(map(refused_thing, plain))
-                    way = self._settle_collision(limit, message, may_ask=may_ask)
+                    among_wishes = thing in set(map(refused_thing, plain))
+                    # A thing held firmly by an earlier search is not asked about again. With two searches a reply and
+                    # one message, the same message would come to the same answer, so no test can see this rule; it
+                    # stands so that the hold does not rest on that.
+                    may_ask = thing not in self.state.held_firmly() and not among_wishes
+                    way = self._settle_collision(limit, message, may_ask=may_ask, among_wishes=among_wishes)
                     collisions[way] += self.state.first_collision(limit)
         held = {refused_thing(limit) for limit in avoid}
         for said in plain:
@@ -553,7 +557,7 @@ class _Search:
                 held.add(thing)
                 # As on main it is never questioned; what is new is that the Librarian is told (GH #409, gap 2).
                 if thing not in decided and wishes_naming(said, asked_for):
-                    way = self._settle_collision(said, message, may_ask=False)
+                    way = self._settle_collision(said, message, may_ask=False, among_wishes=True)
                     collisions[way] += self.state.first_collision(said)
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
@@ -564,21 +568,26 @@ class _Search:
         self.state.hold_to(avoid)
         return answer.model_copy(update={"asked_for": asked_for, "avoid": avoid})
 
-    def _settle_collision(self, limit: str, message: str, *, may_ask: bool) -> str:
+    def _settle_collision(self, limit: str, message: str, *, may_ask: bool, among_wishes: bool = False) -> str:
         """A refusal that a wish names (ADR-143, rule C, the owner's decision of 2026-12-31). One on an avoid list
         (``may_ask``) is questioned only when the reader's latest message plainly asks for the thing
         (`phrases.reader_asks_for`, narrow on purpose): it is held in this search and the Librarian is asked
         (`_hold_in_doubt`). Else it holds for the whole reply (`TurnState.hold_firmly`) and the Librarian is told so; its
         silence in a second search does not let it go, since nothing put it in doubt. A wrong "held" costs a second
-        message, a wrong "taken back" breaks a promise. Returns which: "asked" or "held"."""
+        message, a wrong "taken back" breaks a promise. One the Analyst wrote among its wishes (``among_wishes``) holds
+        whatever the message says, and the Librarian's note says so. Returns which: "asked" or "held"."""
         if may_ask and reader_asks_for(message, limit):
             self._hold_in_doubt(limit)
             return "asked"
         self.state.hold_firmly(limit)
+        why = (
+            "is both asked for and written among what the reader refuses"
+            if among_wishes
+            else "is both asked for and refused, and the reader's latest message does not plainly ask for it"
+        )
         self.unsettled.append(
-            f'"{limit}" is both asked for and refused, and the reader\'s latest message does not plainly ask for it:'
-            " the refusal holds for this whole reply, and every book that shows it was left out. If the reader may"
-            " want it after all, say so or ask them."
+            f'"{limit}" {why}: the refusal holds for this whole reply, and every book that shows it was left out. If'
+            " the reader may want it after all, say so or ask them."
         )
         return "held"
 

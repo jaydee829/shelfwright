@@ -11276,7 +11276,10 @@ up to $0.09 a search for books in searches alone).
   - every clause after that one begins with a qualifying word ("set", "in", "please", ...).
   Then, as before: held in this search, the Librarian told to search again without it, let go if it does.
 - **Otherwise it holds for the whole reply** (`TurnState.hold_firmly`). Nothing is put in doubt, so the Librarian's
-  silence does not let it go, and the Librarian is told it holds.
+  silence does not let it go, and the Librarian is told it holds, in words true of where it was written: on an avoid
+  list "... is both asked for and refused, and the reader's latest message does not plainly ask for it: ...", among the
+  wishes "... is both asked for and written among what the reader refuses: ..." (it holds there even when the message
+  does ask).
 - **Nothing held so is given up later in the turn, and nothing the Librarian passes in this call is given up in it.**
   ADR-124's give-up at once (`plainly_asks_for`, unchanged) is not open to a thing the Librarian passes in this call, a
   thing held for the whole reply by an earlier search of the turn, or a thing the Analyst also wrote among its wishes.
@@ -11296,6 +11299,21 @@ up to $0.09 a search for books in searches alone).
   romance in both calls. Mended by the firm holds above. It also read "I dont want romance" as asking (`_NO` knows
   only "n't" with its apostrophe), and the open class of wordings beside an asking phrase ("I want romance gone", "I
   want a romance. Scratch that.", "I want a war museum guide") was wide; the shape rules above close the reviewer's 15.
+
+**The cost of taking a refusal back.** On main, when the Librarian keeps passing a refusal from habit and the Analyst
+writes the bare thing, the refusal is given up at once: the reader needs one message. On this branch a refusal passed in
+the current call is never given up in it. A plain ask ("Give me a romance", "I want a romance this time") still gets the
+thing in the same reply, because the Librarian is told to search again without it. Any other take-back ("Actually, a
+romance would be nice now", "A romance, please", "A romance would be lovely", "I'm torn between a fantasy and a
+romance. Surprise me!") holds for that reply: the Librarian is told and can say so or ask, and the reader needs another
+message. A refusal stays for good only if the Librarian keeps passing it every turn and the reader never asks plainly;
+code no longer rescues that.
+
+**The differential (third recheck, at f64d441a):** 117 messages × three paths × the Librarian passing never / once /
+both × the search-1 and search-2 wishes, 5,616 cells. In none does main hold a refusal that the branch lets go: in
+2,514 main offers the refused book and the branch holds; in 636 both offer; in 2,466 both hold. Openings both main and
+the branch let go on the avoid path: "I want romance to burn", "Give me romance and I'll scream", "I want a romance,
+about which I am furious", "I want a romance, with which I will light a fire".
 
 **Why lists will not finish this:** release happens when the Librarian is silent in its second search, so a model's
 silence is read as a decision, and the reader's words are read by patterns. Every round of review found new wordings.

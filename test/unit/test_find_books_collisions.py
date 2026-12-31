@@ -20,6 +20,8 @@ from test.unit.ideas_harness import Library, brainstorm
 ASKED = "search again without it in avoid"
 HELD = "holds for this whole reply"
 GIVEN_UP = "the reader asks for it in this message"
+NOT_ASKED = "the reader's latest message does not plainly ask for it"
+AMONG_WISHES = "is both asked for and written among what the reader refuses"
 
 
 @pytest.fixture
@@ -81,13 +83,18 @@ def _two_searches(look, world: World, message: str, passed_first: list[str], req
     return first, second
 
 
-def _assert_held(world: World, refused: str, thing: str, first: dict, second: dict, lines: list[dict]) -> None:
+def _assert_held(
+    world: World, refused: str, thing: str, first: dict, second: dict, lines: list[dict], *, among_wishes: bool = False
+) -> None:
+    """Held for the whole reply, and the Librarian told so in words that are true of where the refusal was written."""
+    said, not_said = (AMONG_WISHES, NOT_ASKED) if among_wishes else (NOT_ASKED, AMONG_WISHES)
     assert refused not in json.dumps([first, second])
     assert _all(first) == ["Clean"] and _all(second) == []  # Clean was given by the first search
     assert _avoided(first) == [thing] == _avoided(second)
     for answer in (first, second):
         assert len(answer["unsettled"]) == 1 and f'"{thing}"' in answer["unsettled"][0]
         assert HELD in answer["unsettled"][0] and ASKED not in answer["unsettled"][0]
+        assert said in answer["unsettled"][0] and not_said not in answer["unsettled"][0]
     assert all(_must_not(world, thing)) and len(_must_not(world, thing)) == 6
     one, two = lines
     assert _counts(one) == (1, 0, 0) and _counts(two) == (0, 0, 0)  # once a turn
@@ -136,7 +143,7 @@ def test_a_refusal_holds_for_the_whole_reply_unless_the_message_plainly_asks(
 
     first, second = _two_searches(look, world, message, passed)
 
-    _assert_held(world, refused, thing, first, second, lines())
+    _assert_held(world, refused, thing, first, second, lines(), among_wishes=path == "among the wishes")
 
 
 @pytest.mark.parametrize("path", WAR_PATHS)
@@ -146,7 +153,7 @@ def test_m4_a_refusal_from_earlier_in_the_chat_holds_when_the_librarian_passes_i
 
     first, second = _two_searches(look, world, "Something set in Paris, please.", ["romance"])
 
-    _assert_held(world, refused, "romance", first, second, lines())
+    _assert_held(world, refused, "romance", first, second, lines(), among_wishes=path == "among the wishes")
 
 
 def test_m5_a_refusal_the_analyst_invents_among_the_wishes_holds_and_the_librarian_is_told(look, lines) -> None:
@@ -228,7 +235,8 @@ def test_a_refusal_among_the_wishes_holds_even_when_the_message_asks_for_the_thi
 
     first, second = _two_searches(look, world, message, passed)
 
-    _assert_held(world, refused, thing, first, second, lines())
+    # Not "does not plainly ask": the message does ask, and the refusal holds because of where it was written.
+    _assert_held(world, refused, thing, first, second, lines(), among_wishes=True)
 
 
 def _torn_world() -> World:
@@ -452,3 +460,18 @@ def test_the_recheck_messages_hold_on_the_avoid_path(look, lines, message, libra
         assert lines()[0]["request"]["avoid_of_the_request"] == 1 and "unsettled" not in first
         return
     _assert_held(world, refused, thing, first, second, lines())
+
+
+# --- two rules that the others do not hold by themselves (third recheck of PR #446) -----------------------------------
+
+TWO_MENTIONS = "I want a romance, with romance in it"  # the second clause begins with a qualifier
+TOO_LONG = "I want a romance set in " + "Paris " * 400  # one clause, nothing after it: only the length decides
+
+
+@pytest.mark.parametrize("message", [TWO_MENTIONS, TOO_LONG], ids=["two clauses mention it", "too long"])
+def test_a_rule_that_alone_keeps_a_message_from_asking_holds_at_the_tool(look, lines, message) -> None:
+    world, refused = _world("romance", "analyst's avoid")
+
+    first, second = _two_searches(look, world, message, ["romance"])
+
+    _assert_held(world, refused, "romance", first, second, lines())

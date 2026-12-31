@@ -343,26 +343,29 @@ def _romance_world() -> World:
     return World(Library([vault("Stolen Hearts", **ROMANCE)]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"]))
 
 
-@pytest.mark.parametrize(
-    ("message", "asks"),
-    [
-        ("Actually, a romance would be nice now", False),
-        ("Give me a love story after all!", True),
-        ("I want Romance.", False),
-    ],
-)
-def test_the_readers_newest_word_takes_a_refusal_back(look, message, asks) -> None:
-    """GH #409, the recheck of PR #446: a limit the Librarian passes in this very call is not given up in it, whatever
-    the message says (on main it was given up at once). A plain ask puts it to the Librarian, whose silence in the
-    next search lets it go; anything else holds it for the reply."""
-    with look.turn(_romance_world(), message):
+def test_a_plain_ask_takes_back_a_refusal_the_librarian_passes_only_when_its_next_search_leaves_it_out(look) -> None:
+    """GH #409, the recheck of PR #446: a limit the Librarian passes in this very call is not given up in it (on main it
+    was given up at once). A plain ask puts it to the Librarian, and its silence in the next search lets it go."""
+    with look.turn(_romance_world(), "Give me a love story after all!"):
         answer = find_books("They want a romance after all.", avoid=["romance"])
         again = find_books("Another.")
 
     assert _all(answer) == [] and [entry["words"] for entry in answer["to_avoid"]] == ["romance"]
-    told = "search again without it in avoid" if asks else "holds for this whole reply"
-    assert told in answer["unsettled"][0]
-    assert (_all(again), again["to_avoid"] == []) == ((["Stolen Hearts"], True) if asks else ([], False))
+    assert "search again without it in avoid" in answer["unsettled"][0]
+    assert _all(again) == ["Stolen Hearts"] and again["to_avoid"] == []
+
+
+@pytest.mark.parametrize("message", ["Actually, a romance would be nice now", "I want Romance."])
+def test_a_take_back_without_a_plain_ask_holds_a_refusal_the_librarian_passes_for_the_reply(look, message) -> None:
+    """GH #409: no asking phrase right before the thing (or a capitalised word): the refusal holds for this reply, even
+    when the next search leaves it out, and the Librarian is told; the reader needs another message."""
+    with look.turn(_romance_world(), message):
+        answer = find_books("They want a romance after all.", avoid=["romance"])
+        again = find_books("Another.")
+
+    assert _all(answer) == [] == _all(again)
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["romance"] == [e["words"] for e in again["to_avoid"]]
+    assert "holds for this whole reply" in answer["unsettled"][0]
 
 
 OTHER_SENSES = [

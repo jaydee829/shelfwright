@@ -482,7 +482,15 @@ def test_an_asking_phrase_reads_only_its_own_clause() -> None:
 
 
 def test_a_message_longer_than_the_analyst_reads_asks_for_nothing() -> None:
-    assert reader_asks_for("I'd like a romance. " + "x" * 2000, "romance") is False
+    """One clause with nothing after the thing but a qualifier: only the length keeps it from asking."""
+    assert reader_asks_for("I want a romance set in " + "Paris " * 300, "romance") is True
+    assert reader_asks_for("I want a romance set in " + "Paris " * 400, "romance") is False
+
+
+def test_a_second_clause_that_mentions_the_thing_keeps_it_from_asking() -> None:
+    """The second clause begins with a qualifier, so only the rule of one mentioning clause decides."""
+    assert reader_asks_for("I want a romance, with dragons in it", "romance") is True
+    assert reader_asks_for("I want a romance, with romance in it", "romance") is False
 
 
 AVOIDING_EXAMPLES = {
