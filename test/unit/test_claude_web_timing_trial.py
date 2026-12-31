@@ -1,0 +1,448 @@
+"""The timing trial of Claude's web request per idea (scripts/claude_web_timing_trial.py, GH #190). Nothing leaves the
+process: the requests go to fake `Run`s, or to a fake Claude API at the HTTP wire (`claude_wire`), and the key is a
+fake string planted so that any leak of it is found."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import logging
+import os
+import sys
+import threading
+import time
+from dataclasses import fields, replace
+from datetime import date
+from pathlib import Path
+
+import httpx2
+import pytest
+
+from agentic_librarian.agents import claude_chat
+from agentic_librarian.agents.claude_helper import ClaudeUsage
+from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
+from agentic_librarian.agents.prompts import CHAT_PROMPTS
+from agentic_librarian.ideas import web
+from agentic_librarian.ideas.cycle import LIMITS
+from agentic_librarian.ideas.web import WebBook, WebFinds
+from test.unit import claude_wire as cw
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude_web_timing_trial.py"
+_spec = importlib.util.spec_from_file_location("claude_web_timing_trial", _SCRIPT)
+trial = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = trial  # its dataclasses look their module up while the class is made
+_spec.loader.exec_module(trial)
+
+TODAY = date(2026, 12, 31)
+MODEL = "claude-haiku-5-5"
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No chat switch, Claude setting, model setting or key of the developer's environment reaches the trial."""
+    for name in list(os.environ):
+        upper = name.upper()
+        if upper.startswith(("CHAT_", "CLAUDE_", "ANTHROPIC")) or upper.endswith("_MODEL"):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", None)
+
+
+@pytest.fixture
+def applied() -> object:
+    """The eval's Claude configuration in the environment, as the trial runs with it."""
+    with trial.applied(trial.load_config(trial.CONFIG)) as config:
+        yield config
+
+
+def _book(n: int) -> WebBook:
+    return WebBook(title=f"Made-up Book {n}", author="Nobody Real", year=2020, pages_say="Says nothing.")
+
+
+def _usage(
+    input_tokens: int = 2000, output: int = 500, searches: int = 2, read: int = 0, write: int = 0
+) -> ClaudeUsage:
+    return ClaudeUsage(
+        input_tokens=input_tokens,
+        output_tokens=output,
+        cache_read_input_tokens=read,
+        cache_creation_input_tokens=write,
+        web_search_requests=searches,
+    )
+
+
+def _money(cap: float = 0.5) -> object:
+    config = trial.load_config(trial.CONFIG)
+    with trial.applied(config):
+        return trial.Money.for_model(MODEL, cap=cap, request=trial.plan_requests(30.0, TODAY)[0].request)
+
+
+# --- what is sent ----------------------------------------------------------------------------------------------------
+
+
+def _cycle_request(web_request: web.WebRequest) -> HelperRequest:
+    """What the cycle's `ask_the_web` sends for this request on Claude, with the cycle's limit."""
+    seen: list[HelperRequest] = []
+
+    def recording(request: HelperRequest) -> HelperAnswer:
+        seen.append(request)
+        return HelperAnswer(data=WebFinds(books=[]))
+
+    web.ask_the_web(web_request, seconds=LIMITS.web, provider="claude", run=recording)
+    return seen[0]
+
+
+def test_the_six_requests_are_the_cycles_but_for_the_limit(applied: object) -> None:
+    planned = trial.plan_requests(30.0, TODAY)
+
+    assert len(planned) == 6
+    assert sorted(p.web.idea.reach for p in planned) == ["close"] * 3 + ["stretch"] * 3
+    assert sum(1 for p in planned if p.web.avoid) == 3  # one wish carries a refusal, for its three ideas
+    for one in planned:
+        request = one.request
+        assert request.instructions == CHAT_PROMPTS.load(web.PROMPT).render()
+        assert request.text == web.request_text(one.web)
+        assert request.model == MODEL
+        assert request.web_search is True
+        assert request.max_searches == web.CLAUDE_SEARCHES == 2
+        assert request.answer is WebFinds
+        assert request.timeout_seconds == 30.0
+        assert request.helper == web.HELPER
+        assert request.read_url is None
+        assert replace(request, timeout_seconds=LIMITS.web) == _cycle_request(one.web)
+
+
+def test_the_helper_is_the_cycles_but_for_its_meter_and_a_watching_client(applied: object) -> None:
+    thinking = claude_chat.thinking_plan(claude_chat.models())
+    cycle = claude_chat.search_helper(
+        claude_chat.TurnClients(adk=None, helper=None),
+        key_source="app",
+        cache=claude_chat.caching_on(),
+        thinking=thinking,
+    )
+    watch = trial.Watch()
+    helper = trial.trial_helper(cycle, object(), watch)
+
+    for one in fields(cycle):
+        if one.name not in ("client", "meter"):
+            assert getattr(helper, one.name) == getattr(cycle, one.name), one.name
+    assert helper.cache_instructions is True  # CLAUDE_PROMPT_CACHE = "on" in the configuration
+    assert helper.stops_thinking is claude_chat.accepts_disabled_thinking  # CLAUDE_THINKING = "off"
+    assert helper.meter == watch.meter
+
+
+def test_the_trial_sends_exactly_the_planned_requests_three_at_a_time(applied: object) -> None:
+    planned = trial.plan_requests(30.0, TODAY)
+    sent: list[HelperRequest] = []
+    lock = threading.Lock()
+    now = {"in flight": 0, "most": 0}
+
+    def make_run(watch: object):
+        def run(request: HelperRequest) -> HelperAnswer:
+            with lock:
+                sent.append(request)
+                now["in flight"] += 1
+                now["most"] = max(now["most"], now["in flight"])
+            time.sleep(0.05)
+            watch.meter(MODEL, _usage())
+            with lock:
+                now["in flight"] -= 1
+            return HelperAnswer(data=WebFinds(books=[_book(1)]))
+
+        return run
+
+    rows = trial.run_trial(planned, together=3, money=_money(), make_run=make_run, out=lambda line: None)
+
+    assert len(rows) == 6
+    assert now["most"] == 3
+    assert sorted(sent, key=lambda r: r.text) == sorted((p.request for p in planned), key=lambda r: r.text)
+
+
+# --- the cap ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_cap_refuses_a_round_that_could_pass_it(applied: object) -> None:
+    money = _money()
+    money.cap = 3 * money.ceiling - 0.0001
+    called: list[int] = []
+    said: list[str] = []
+
+    def make_run(watch: object):
+        return lambda request: called.append(1) or HelperAnswer(data=WebFinds(books=[]))
+
+    rows = trial.run_trial(
+        trial.plan_requests(30.0, TODAY), together=3, money=money, make_run=make_run, out=said.append
+    )
+
+    assert rows == [] and called == []
+    assert any("cap" in line for line in said)
+
+
+def test_the_cap_stops_between_rounds_when_failures_are_charged_their_ceiling(applied: object) -> None:
+    money = _money()
+    money.cap = 5 * money.ceiling  # the first round of three fits; with its three failures charged, a second does not
+    said: list[str] = []
+
+    def make_run(watch: object):
+        return lambda request: HelperAnswer(problem="failed", detail="provider_error 500")
+
+    rows = trial.run_trial(
+        trial.plan_requests(30.0, TODAY), together=3, money=money, make_run=make_run, out=said.append
+    )
+
+    assert len(rows) == 3
+    assert money.charged_total(rows) == pytest.approx(3 * money.ceiling)
+    assert any("cap" in line for line in said)
+
+
+def test_the_worst_case_is_worked_out_from_the_prices_file(applied: object) -> None:
+    money = _money()
+    # Haiku 5.5: 100,000 input tokens (the prices file's short-rate ceiling) at the cache-write rate, the dearer one,
+    # and 8,192 output tokens, for each of three responses (a call and its two continuations), plus two searches.
+    per_response = 100_000 * 0.125 / 1e6 + 8192 * 0.50 / 1e6
+    assert money.ceiling == pytest.approx(3 * per_response + 2 * 10.0 / 1000)
+    assert 6 * money.ceiling <= trial.CAP_USD
+
+
+# --- the report ------------------------------------------------------------------------------------------------------
+
+
+class FakeClock:
+    """Time that moves only when a fake request says so: the durations are the test's, not the machine's."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _scripted(clock: FakeClock):
+    """Six answers by idea number: in time, late, failed at once, cut off by our limit, cut off by length, refused."""
+    order = iter(range(6))
+
+    def make_run(watch: object):
+        n = next(order)
+
+        def run(request: HelperRequest) -> HelperAnswer:
+            if n == 0:
+                clock.now += 4.2
+                watch.meter(MODEL, _usage(searches=2, read=1000, write=0))
+                watch.note_stop("end_turn", thinking_blocks=1)
+                return HelperAnswer(data=WebFinds(books=[_book(1), _book(2), _book(3)]))
+            if n == 1:
+                clock.now += 12.5
+                watch.meter(MODEL, _usage(searches=1))
+                watch.note_stop("end_turn", thinking_blocks=1)
+                return HelperAnswer(data=WebFinds(books=[_book(1)]))
+            if n == 2:
+                clock.now += 0.8
+                return HelperAnswer(problem="failed", detail="provider_error 500")
+            if n == 3:
+                clock.now += 0.3  # our limit (0.3 s here) ends the wait while the request is still out
+                time.sleep(0.6)
+                return HelperAnswer(data=WebFinds(books=[]))
+            if n == 4:
+                clock.now += 19.0
+                watch.meter(MODEL, _usage(output=8192, searches=2))
+                watch.note_stop("max_tokens", thinking_blocks=1)
+                return HelperAnswer(problem="cut_off", detail="max_tokens")
+            clock.now += 2.0
+            watch.meter(MODEL, _usage(input_tokens=500, output=20, searches=0))
+            watch.note_stop("refusal", thinking_blocks=0)
+            return HelperAnswer(problem="refused", detail="refusal cyber")
+
+        return run
+
+    return make_run
+
+
+def test_the_table_and_summary_from_scripted_answers(applied: object) -> None:
+    clock = FakeClock()
+    money = _money()
+    rows = trial.run_trial(
+        trial.plan_requests(0.3, TODAY),
+        together=1,
+        money=money,
+        make_run=_scripted(clock),
+        out=lambda line: None,
+        clock=clock,
+        grace=0.0,
+    )
+    table = trial.table(rows, money)
+    lines = table.splitlines()
+    summary = trial.summary(rows, money)
+
+    assert len(rows) == 6  # a failed, a cut-off and a refused request stop nothing
+    assert lines[0].startswith("| # | Idea | Seconds | In time at 8 s | State |")
+    body = lines[2:]
+    assert len(body) == 6
+    assert "| 4.2 | yes | data |" in body[0] and "| 3 |" in body[0]
+    assert "| 12.5 | no | data |" in body[1]
+    assert "failed (provider_error 500)" in body[2]
+    assert "failed (TimeoutError)" in body[3]
+    assert "cut_off (max_tokens)" in body[4]
+    assert "refused (refusal cyber)" in body[5]
+    assert "end_turn" in body[0] and "max_tokens" in body[4] and "refusal" in body[5]
+    assert "Made-up Book" not in table and "Made-up Book" not in summary  # counts only: pasteable into a public issue
+
+    assert "median 3.1 s" in summary  # of 0.3, 0.8, 2.0, 4.2, 12.5, 19.0
+    assert "slowest 19.0 s" in summary
+    assert "answered within 8 s: 1 of 6" in summary
+    assert "within 12 s: 1 of 6" in summary
+    assert "within 20 s: 2 of 6" in summary
+    measured = sum(money.measured(row.watch) for row in rows)
+    assert f"measured ${measured:.4f}" in summary
+    assert "ledger" in summary
+
+
+def test_a_failed_or_refused_request_is_charged_its_ceiling(applied: object) -> None:
+    clock = FakeClock()
+    money = _money()
+    rows = trial.run_trial(
+        trial.plan_requests(0.3, TODAY),
+        together=1,
+        money=money,
+        make_run=_scripted(clock),
+        out=lambda line: None,
+        clock=clock,
+        grace=0.0,
+    )
+
+    assert money.charged(rows[0]) == pytest.approx(money.measured(rows[0].watch))
+    for row in rows[2:]:
+        assert money.charged(row) == pytest.approx(money.ceiling)
+
+
+# --- the key, and the run on the wire ----------------------------------------------------------------------------------
+
+
+def _http_pair(handler) -> tuple[httpx2.AsyncClient, httpx2.Client]:
+    transport = httpx2.MockTransport(handler)
+    return httpx2.AsyncClient(transport=transport, trust_env=False), httpx2.Client(transport=transport, trust_env=False)
+
+
+class WebWire:
+    """A fake Claude API for the six web requests, answering by the idea's kind of book."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[dict, dict]] = []
+        self.lock = threading.Lock()
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        with self.lock:
+            self.sent.append((dict(request.headers), body))
+        kind = next(line for line in body["messages"][0]["content"].splitlines() if line.startswith("Kind of book: "))
+        if "cozy village" in kind:
+            return httpx2.Response(
+                401, json={"type": "error", "error": {"type": "authentication_error", "message": "x"}}
+            )
+        if "sea adventure" in kind:
+            return httpx2.Response(500, json={"type": "error", "error": {"type": "api_error", "message": "x"}})
+        books = {"books": [_book(1).model_dump(), _book(2).model_dump()]}
+        stop = "refusal" if "nature writing" in kind else "end_turn"
+        served = {
+            "id": "msg_offline",
+            "type": "message",
+            "role": "assistant",
+            "model": body["model"],
+            "stop_sequence": None,
+            "stop_reason": stop,
+            "content": [cw.thinking_block("", "sig"), cw.text_block(json.dumps(books))],
+            "usage": {
+                **cw.usage(1500, 400, cache_read=0, cache_write=2600),
+                "server_tool_use": {"web_search_requests": 2},
+            },
+        }
+        return httpx2.Response(200, json=served, headers={"request-id": "req_offline"})
+
+
+def test_a_run_on_the_wire_keeps_the_key_out_of_every_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    wire = WebWire()
+    monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(wire.handle))
+    caplog.set_level(logging.DEBUG)
+
+    code = trial.main(["--seconds", "10", "--together", "3"])
+    out, err = capsys.readouterr()
+
+    assert code == 0
+    assert cw.FAKE_KEY not in out + err + caplog.text
+    for record in caplog.records:
+        assert cw.FAKE_KEY not in str(record.args) and cw.FAKE_KEY not in record.getMessage()
+    # The key went where it should, and the requests were the cycle's.
+    assert len(wire.sent) == 7  # six, and one more try of the 500
+    for headers, body in wire.sent:
+        assert headers["authorization"] == f"Bearer {cw.FAKE_KEY}"
+        assert body["model"] == MODEL
+        assert body["tools"] == [
+            {"type": "web_search_20260209", "name": "web_search", "max_uses": 2, "allowed_callers": ["direct"]}
+        ]
+        assert body["thinking"] == {"type": "adaptive"}
+        assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "failed (key_invalid 401)" in out
+    assert "failed (provider_error 500)" in out
+    assert "refused (refusal)" in out
+    assert out.count("| data |") == 3
+    assert "Made-up Book" not in out
+
+
+def test_an_error_on_the_way_never_prints_its_message(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
+
+    def broken() -> tuple:
+        raise RuntimeError(f"transport could not start with {cw.FAKE_KEY}")
+
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", broken)
+
+    code = trial.main(["--together", "3"])
+    out, err = capsys.readouterr()
+
+    assert code == 1
+    assert "RuntimeError" in out + err
+    assert cw.FAKE_KEY not in out + err
+
+
+def test_it_refuses_without_the_key(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", _refuse_to_build)
+
+    code = trial.main([])
+    out, err = capsys.readouterr()
+
+    assert code == 1
+    assert trial.KEY_SETTING in out + err
+    assert "Nothing was sent" in out + err
+
+
+def test_it_refuses_while_anthropic_log_is_set(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", _refuse_to_build)
+
+    code = trial.main([])
+    out, err = capsys.readouterr()
+
+    assert code == 1
+    assert "ANTHROPIC_LOG" in out + err
+    assert cw.FAKE_KEY not in out + err
+
+
+def _refuse_to_build() -> tuple:
+    raise AssertionError("a client was built")
+
+
+def test_a_dry_run_sends_nothing_and_prints_the_plan(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(trial, "HTTP_CLIENTS", _refuse_to_build)
+    monkeypatch.setattr(claude_chat, "turn_clients", _refuse_to_build)
+
+    code = trial.main(["--dry-run", "--together", "3"])
+    out, _err = capsys.readouterr()
+
+    assert code == 0
+    assert out.count("| close |") + out.count("| stretch |") == 6
+    assert "2 rounds of 3" in out
+    assert "worst case $0.4187" in out
+    assert "estimate $0.1306" in out  # 6 x (3,000 x $0.125 + 2,800 x $0.50) / 1e6 + 6 x 2 x $0.01 = $0.13065
+    assert "Nothing was sent" in out

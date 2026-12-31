@@ -1,0 +1,627 @@
+"""Operator trial (paid: Claude; operator-run, never CI) for GH #190: how long does Claude's web request per idea take?
+
+The new cycle asks the web once per idea (`ideas/web.py`, `ask_the_web`), with 8 seconds for it (`ideas/cycle.py`,
+`LIMITS.web`). On Gemini that fits. On Claude Haiku 5.5 the smoke run of 31 Dec had 5 of 6 such requests late, 4 of them
+ended by our own client at about 9 seconds, so how long the request really takes is not known. This sends the cycle's
+request for six made-up ideas, unchanged but for its limit (`--seconds`, default 30), and prints how long each took.
+
+What is the cycle's, and how: the configuration is the eval's Claude one (`evals/configs/claude-ideas-critic.toml`), put
+in the environment as the eval puts it (`evals.config.apply_config`); each request is built by `ask_the_web` itself, with
+the instructions, the request text, the model (`web.MODELS["claude"]`), the search limit (`web.CLAUDE_SEARCHES`) and the
+answer's format it gives every idea; the helper is the one the eval's Claude turn hands `find_books`
+(`claude_chat.search_helper`: thinking, caching, continuations), on the turn's pinned clients (`claude_chat.turn_clients`,
+one pair, closed at the end). Two things are swapped, neither in what is sent: the helper's meter sums the usage in
+memory instead of writing a usage row (this needs no database and writes none), and its client is wrapped so that each
+response's stop reason and its number of thinking blocks are noted (never their text); the request goes through the
+pinned client's own `messages.create`. No Gemini model is asked.
+
+    python scripts/claude_web_timing_trial.py --dry-run --together 3     # the requests and the price; sends nothing
+    python scripts/claude_web_timing_trial.py --together 3               # the approved trial: two rounds of three
+
+`--together` is 1 by default (one request at a time). The trial the owner approved runs `--together 3`, three side by
+side, as the cycle sends them: the smoke's requests ran three at once, which may itself slow them.
+
+The key is read from `CLAUDE_CHAT_API_KEY`, where the eval's Claude route reads it (`.env` is loaded first, as
+`librarian-eval` does), and is never printed: an error on the way is printed by its kind alone. The trial refuses to
+start without the key, while `ANTHROPIC_LOG` is set, or with a chat switch or Claude setting in the environment that the
+configuration does not set (`evals.config.refuse_stray_switches`).
+
+**The cap** (`--cap`, dollars, default 0.50) is checked before each round, against what has been charged so far plus
+the worst case of every request of the round: the prices file's short-rate input ceiling (100,000 tokens on Haiku 5.5)
+at the dearer of the input and the cache-write rates, and the request's whole output limit, for the call and each
+continuation it may send, plus every search it may run. A round that could pass the cap is not sent. A request without a
+usable answer is charged its worst case, since it may still be billed after nobody waits for it. What is measured is
+not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it either.
+
+What is printed holds counts and times only, no title from an answer, so that it can be pasted into a public issue.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import os
+import statistics
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from agentic_librarian.agents import claude_chat
+from agentic_librarian.agents.claude_client import LOG_SETTING
+from agentic_librarian.agents.claude_helper import ClaudeHelper, ClaudeUsage
+from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run
+from agentic_librarian.evals.config import (
+    CLAUDE_KEY_SETTING,
+    CLAUDE_THINKING_OUTPUT_FACTOR,
+    EXPLORER_AGENT_NAME,
+    HELPER_TOKENS,
+    EvalConfig,
+    apply_config,
+    load_config,
+    load_prices,
+    price_call,
+    refuse_stray_switches,
+    require_claude_key,
+)
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.records import ModelCall
+from agentic_librarian.ideas import web
+from agentic_librarian.ideas.answer import Idea
+from agentic_librarian.ideas.cycle import LIMITS
+from agentic_librarian.ideas.web import WebFinds, WebRequest
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / "evals" / "configs" / "claude-ideas-critic.toml"
+PRICES = ROOT / "evals" / "prices.toml"
+KEY_SETTING = CLAUDE_KEY_SETTING
+SECONDS = 30.0
+CAP_USD = 0.50
+# The times the summary counts answers within: the cycle's share, and two longer ones a decision might pick.
+BANDS = (LIMITS.web, 12.0, 20.0)
+# After a round, how long to wait for a request our limit stopped waiting for: the helper's own deadline is the limit,
+# with at least a second for its last read (`ClaudeHelper._send`), so its usage arrives within about a second more.
+GRACE_SECONDS = 2.0
+# Builds the turn's two HTTP clients (`claude_chat.HttpClients`); None is the SDK's own. Only tests set it.
+HTTP_CLIENTS: claude_chat.HttpClients | None = None
+
+
+class RefusedError(Exception):
+    """The trial will not start; the message says why, and never holds a value of a setting."""
+
+
+def _idea(reach: str, kind: str, book_like: str, why: str, *tropes: str) -> Idea:
+    return Idea(reach=reach, kind=kind, book_like=book_like, why=why, tropes=list(tropes))
+
+
+@dataclass(frozen=True)
+class Wish:
+    """A made-up reader's wish, read as the ideas Analyst reads one (`ideas.answer.Brainstorm`), and its three ideas."""
+
+    name: str
+    asked_for: tuple[str, ...]
+    avoid: tuple[str, ...]
+    ideas: tuple[Idea, ...]
+
+
+# Two wishes of three ideas each, as two searches of the cycle: three close and three stretch ideas, one wish with a
+# kind of book asked for and one with a refusal. Every word is invented here; no reader's data.
+WISHES = (
+    Wish(
+        "A",
+        asked_for=("a mystery",),
+        avoid=(),
+        ideas=(
+            _idea("close", "cozy village mystery", "An amateur sleuth in a small community solves a crime through gossip,"
+                  " tea and close attention.", "They rated several gentle mysteries highly.",
+                  "Amateur Sleuth", "Small Town", "Closed Circle"),
+            _idea("close", "historical detective novel", "A detective works a case in an earlier century, where the"
+                  " customs of the time shape the clues.", "They often return to historical settings.",
+                  "Historical Setting", "Police Procedural", "Red Herrings"),
+            _idea("stretch", "literary puzzle novel", "A story built like a puzzle, where the way it is told hides the"
+                  " answer.", "They enjoy working things out, and this asks a little more of them.",
+                  "Unreliable Narrator", "Story within a Story", "Twist Ending"),
+        ),
+    ),
+    Wish(
+        "B",
+        asked_for=(),
+        avoid=("graphic violence",),
+        ideas=(
+            _idea("close", "sea adventure novel", "A crew on a long voyage faces weather, scarcity and each other.",
+                  "They liked the survival stories they read.", "Ship Voyage", "Found Family", "Survival"),
+            _idea("stretch", "nature writing", "A true account of a journey through wild country, told with close"
+                  " attention to the land.", "Underneath the adventure they like quiet attention.",
+                  "Journey", "Man against Nature", "Sense of Place"),
+            _idea("stretch", "cozy fantasy", "A gentle fantasy where the stakes are small and the community matters more"
+                  " than battles.", "They asked for adventure without gore.", "Found Family", "Low Stakes",
+                  "Small Town"),
+        ),
+    ),
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Planned:
+    """One web request of the trial: the cycle's `WebRequest`, and the `HelperRequest` that `ask_the_web` makes of it."""
+
+    label: str
+    web: WebRequest
+    request: HelperRequest[WebFinds]
+
+
+def plan_requests(seconds: float, today: date) -> list[Planned]:
+    """The six requests, each built by `ask_the_web` itself (nothing is sent: a recording `Run` answers).
+
+    Call it with the configuration in the environment (`applied`): the model is the one `web.MODELS` reads there.
+    """
+    planned = []
+    for wish in WISHES:
+        for number, idea in enumerate(wish.ideas, start=1):
+            asked = WebRequest(idea=idea, asked_for=wish.asked_for, avoid=wish.avoid, recent=False, today=today)
+            seen: list[HelperRequest[Any]] = []
+
+            def recording(request: HelperRequest[Any], seen: list[HelperRequest[Any]] = seen) -> HelperAnswer[Any]:
+                seen.append(request)
+                return HelperAnswer(data=WebFinds(books=[]))
+
+            answer = web.ask_the_web(asked, seconds=seconds, provider="claude", run=recording)
+            if not seen:
+                raise RefusedError(f"the web request was not built ({answer.problem}: {answer.detail})")
+            planned.append(Planned(f"{wish.name}{number}", asked, seen[0]))
+    return planned
+
+
+@contextlib.contextmanager
+def applied(config: EvalConfig) -> Iterator[EvalConfig]:
+    """The configuration's models and settings in the environment, as the eval runs with them; restored after."""
+    before = dict(os.environ)
+    apply_config(config)
+    try:
+        yield config
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
+
+
+# --- what each request did ---------------------------------------------------------------------------------------------
+
+
+class Watch:
+    """What one request was billed for and how its responses ended, from the helper's meter and the watching client."""
+
+    def __init__(self) -> None:
+        self.usages: list[tuple[str, ClaudeUsage]] = []
+        self.stops: list[str] = []
+        self.thinking_blocks = 0
+        self._busy = 0
+        self._idle = threading.Condition()
+
+    def meter(self, model: str, usage: ClaudeUsage) -> None:
+        """The helper's `Meter`: in memory, in the place of a usage row."""
+        with self._idle:
+            self.usages.append((model, usage))
+
+    def note_stop(self, reason: str | None, *, thinking_blocks: int) -> None:
+        """One response's stop reason and its number of thinking blocks."""
+        with self._idle:
+            self.stops.append(str(reason))
+            self.thinking_blocks += thinking_blocks
+
+    def note(self, response: Any) -> None:
+        """Note a Messages API response by its public fields; a thinking block's text is never read."""
+        content = getattr(response, "content", None) or []
+        thinking = sum(1 for block in content if getattr(block, "type", None) in ("thinking", "redacted_thinking"))
+        self.note_stop(getattr(response, "stop_reason", None), thinking_blocks=thinking)
+
+    @contextlib.contextmanager
+    def sending(self) -> Iterator[None]:
+        """Around one HTTP request, so that the trial can wait for a late one to be metered."""
+        with self._idle:
+            self._busy += 1
+        try:
+            yield
+        finally:
+            with self._idle:
+                self._busy -= 1
+                self._idle.notify_all()
+
+    def wait_idle(self, seconds: float) -> bool:
+        """Wait until no request of this watch is out, at most `seconds`; whether none is."""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._busy == 0, timeout=seconds)
+
+    def total(self) -> ClaudeUsage:
+        """Every response's usage added up."""
+        with self._idle:
+            usages = [usage for _model, usage in self.usages]
+        return ClaudeUsage(
+            input_tokens=sum(u.input_tokens for u in usages),
+            output_tokens=sum(u.output_tokens for u in usages),
+            cache_read_input_tokens=sum(u.cache_read_input_tokens for u in usages),
+            cache_creation_input_tokens=sum(u.cache_creation_input_tokens for u in usages),
+            web_search_requests=sum(u.web_search_requests for u in usages),
+        )
+
+
+class _Watched:
+    """The pinned client's `messages.create`, called unchanged, with each response noted on a `Watch`.
+
+    It holds the pinned client, and so the key: it has no repr of its own content, and nothing logs it.
+    """
+
+    def __init__(self, client: Any, watch: Watch) -> None:
+        self._client = client
+        self._watch = watch
+
+    def __repr__(self) -> str:
+        return "<watched Claude client>"
+
+    @property
+    def messages(self) -> _Watched:
+        return self
+
+    def create(self, **params: Any) -> Any:
+        with self._watch.sending():
+            response = self._client.messages.create(**params)
+        self._watch.note(response)
+        return response
+
+
+def trial_helper(cycle: ClaudeHelper, client: Any, watch: Watch) -> ClaudeHelper:
+    """The cycle's helper (`claude_chat.search_helper`) with the watching client and the in-memory meter."""
+    return replace(cycle, client=_Watched(client, watch), meter=watch.meter)
+
+
+# --- the money -------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Row:
+    """One request as it went."""
+
+    label: str
+    reach: str
+    seconds: float
+    answer: HelperAnswer[WebFinds]
+    watch: Watch = field(repr=False)
+
+    @property
+    def state(self) -> str:
+        if self.answer.problem is None:
+            return "data"
+        return f"{self.answer.problem} ({self.answer.detail})" if self.answer.detail else self.answer.problem
+
+    @property
+    def books(self) -> int:
+        return len(self.answer.data.books) if self.answer.data is not None else 0
+
+
+class Money:
+    """The worst case of a request, what each one cost, and whether a round may be sent."""
+
+    def __init__(self, *, model: str, cap: float, ceiling: float, estimate: float, prices: Any) -> None:
+        self.model = model
+        self.cap = cap
+        self.ceiling = ceiling
+        self.estimate = estimate
+        self._prices = prices
+
+    @classmethod
+    def for_model(cls, model: str, *, cap: float, request: HelperRequest[Any], responses: int | None = None) -> Money:
+        """Prices from `evals/prices.toml`, by the eval's own pricing rule (`evals.config.price_call`).
+
+        Args:
+            model: The request's model.
+            cap: The most the trial may cost, in dollars.
+            request: One of the trial's requests: its output limit and its search limit.
+            responses: The most responses one call may be billed for: the call and its continuations; None is the
+                cycle's helper's (`ClaudeHelper.max_continuations` + 1).
+
+        Raises:
+            RefusedError: When the file gives the model no search price or no input ceiling, so no worst case can be known.
+        """
+        prices = load_prices(PRICES)
+        price = prices.price_of(model)
+        if price.search_per_1000_usd is None or price.long_over_input_tokens is None:
+            raise RefusedError(
+                f"{model} has no search price or no input ceiling in {PRICES.name}: no worst case, no cap"
+            )
+        if responses is None:
+            responses = 1 + cycle_helper().max_continuations
+        searches = request.max_searches or 0
+        search_usd = searches * price.search_per_1000_usd / 1000
+
+        def tokens_usd(input_tokens: int, output_tokens: int) -> float:
+            # Every input token at the dearer of the plain and the cache-write rates: any of them may be written.
+            return max(
+                _cost(prices, model, input_tokens, output_tokens),
+                _cost(prices, model, input_tokens, output_tokens, written=input_tokens),
+            )
+
+        ceiling = responses * tokens_usd(price.long_over_input_tokens, request.max_output_tokens) + search_usd
+        # As the eval estimates one web request (`evals.config._claude_search_usd`): its helper tokens, output times
+        # the thinking allowance (a call with web search always thinks), every search it may run.
+        tokens_in, tokens_out = HELPER_TOKENS[EXPLORER_AGENT_NAME]
+        estimate = tokens_usd(tokens_in, round(tokens_out * CLAUDE_THINKING_OUTPUT_FACTOR)) + search_usd
+        return cls(model=model, cap=cap, ceiling=ceiling, estimate=estimate, prices=prices)
+
+    def measured(self, watch: Watch) -> float:
+        """What a request's responses cost, by the usage the API reported."""
+        total = 0.0
+        for answered_by, usage in list(watch.usages):
+            call = ModelCall(
+                agent=EXPLORER_AGENT_NAME,
+                model=self.model,
+                model_version=answered_by,
+                input_tokens=usage.all_input_tokens,
+                output_tokens=usage.output_tokens,
+                search_queries=usage.web_search_requests,
+                cached_input_tokens=usage.cache_read_input_tokens,
+                cache_write_input_tokens=usage.cache_creation_input_tokens,
+            )
+            cost = price_call(call, self._prices)
+            total += cost.usd + cost.search_usd
+        return total
+
+    def charged(self, row: Row) -> float:
+        """What a request counts against the cap: what it cost, or, without a usable answer, its worst case."""
+        measured = self.measured(row.watch)
+        return measured if row.answer.problem is None else max(measured, self.ceiling)
+
+    def charged_total(self, rows: Sequence[Row]) -> float:
+        return sum(self.charged(row) for row in rows)
+
+    def room_for(self, rows: Sequence[Row], requests: int) -> bool:
+        """Whether `requests` more can be sent even if each costs its worst case."""
+        return self.charged_total(rows) + requests * self.ceiling <= self.cap
+
+
+def _cost(prices: Any, model: str, input_tokens: int, output_tokens: int, *, written: int = 0) -> float:
+    call = ModelCall(
+        agent=EXPLORER_AGENT_NAME,
+        model=model,
+        model_version=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        search_queries=0,
+        cache_write_input_tokens=written,
+    )
+    return price_call(call, prices).usd
+
+
+def cycle_helper(clients: claude_chat.TurnClients | None = None) -> ClaudeHelper:
+    """The helper the eval's Claude turn hands `find_books` (`claude_chat.search_helper`), by the settings in the
+    environment; without clients it holds none (for the plan, which sends nothing)."""
+    thinking = claude_chat.thinking_plan(claude_chat.models())
+    return claude_chat.search_helper(
+        clients or claude_chat.TurnClients(adk=None, helper=None),
+        key_source="app",
+        cache=claude_chat.caching_on(),
+        thinking=thinking,
+    )
+
+
+# --- the trial -------------------------------------------------------------------------------------------------------
+
+
+def run_trial(
+    planned: Sequence[Planned],
+    *,
+    together: int,
+    money: Money,
+    make_run: Callable[[Watch], Run],
+    out: Callable[[str], None] = print,
+    clock: Callable[[], float] = time.monotonic,
+    grace: float = GRACE_SECONDS,
+) -> list[Row]:
+    """Send the requests in rounds of `together`, each round only when the cap has room for its worst case.
+
+    A request without a usable answer stops nothing. After each round the trial waits up to `grace` for requests our
+    limit stopped waiting for, so that their usage is counted before the next check of the cap.
+    """
+    rows: list[Row] = []
+    rounds = [list(planned[start : start + together]) for start in range(0, len(planned), together)]
+    for number, one_round in enumerate(rounds, start=1):
+        if not money.room_for(rows, len(one_round)):
+            out(
+                f"Round {number} not sent: charged so far ${money.charged_total(rows):.4f}, plus its worst case"
+                f" {len(one_round)} x ${money.ceiling:.4f}, could pass the cap of ${money.cap:.2f}."
+            )
+            break
+        with ThreadPoolExecutor(max_workers=len(one_round)) as pool:
+            sent = list(pool.map(lambda one: _send(one, make_run, clock), one_round))
+        for row in sent:
+            if not row.watch.wait_idle(grace):
+                out(f"{row.label}: still out {grace:g} s after the round; charged its worst case.")
+        rows.extend(sent)
+    return rows
+
+
+def _send(one: Planned, make_run: Callable[[Watch], Run], clock: Callable[[], float]) -> Row:
+    watch = Watch()
+    run = make_run(watch)
+    started = clock()
+    answer = web.ask_the_web(one.web, seconds=one.request.timeout_seconds, provider="claude", run=run)
+    return Row(one.label, one.web.idea.reach, clock() - started, answer, watch)
+
+
+# --- what is printed -------------------------------------------------------------------------------------------------
+
+
+def plan_table(planned: Sequence[Planned]) -> str:
+    """The requests' sizes, with nothing of their text."""
+    lines = [
+        "| # | Reach | Instructions (chars) | Request text (chars) | Model | Searches at most | Limit (s) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for one in planned:
+        r = one.request
+        lines.append(
+            f"| {one.label} | {one.web.idea.reach} | {len(r.instructions)} | {len(r.text)} | {r.model}"
+            f" | {r.max_searches} | {r.timeout_seconds:g} |"
+        )
+    return "\n".join(lines)
+
+
+def table(rows: Sequence[Row], money: Money) -> str:
+    """One markdown line per request: times, states and counts, no title."""
+    lines = [
+        "| # | Idea | Seconds | In time at 8 s | State | Books | Searches | Input | Output | Cache read | Cache write"
+        " | Stop | Thinking blocks | Cost (measured) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for number, row in enumerate(rows, start=1):
+        usage = row.watch.total()
+        in_time = "yes" if row.answer.problem is None and row.seconds <= LIMITS.web else "no"
+        lines.append(
+            f"| {number} | {row.label} {row.reach} | {row.seconds:.1f} | {in_time} | {row.state} | {row.books}"
+            f" | {usage.web_search_requests} | {usage.input_tokens} | {usage.output_tokens}"
+            f" | {usage.cache_read_input_tokens} | {usage.cache_creation_input_tokens}"
+            f" | {','.join(row.watch.stops) or '-'} | {row.watch.thinking_blocks} | ${money.measured(row.watch):.4f} |"
+        )
+    return "\n".join(lines)
+
+
+def summary(rows: Sequence[Row], money: Money) -> str:
+    """The times in a few lines, and what the trial cost."""
+    sent = len(rows)
+    if not sent:
+        return "Nothing was sent."
+    seconds = [row.seconds for row in rows]
+    answered = [row.seconds for row in rows if row.answer.problem is None]
+    within = "; ".join(
+        f"{'answered within' if n == 0 else 'within'} {band:g} s: {sum(1 for s in answered if s <= band)} of {sent}"
+        for n, band in enumerate(BANDS)
+    )
+    measured = sum(money.measured(row.watch) for row in rows)
+    return "\n".join(
+        [
+            f"- Seconds over all {sent} sent: median {statistics.median(seconds):.1f} s, slowest {max(seconds):.1f} s"
+            " (a request our limit ended counts at the limit).",
+            f"- Answered with data: {len(answered)} of {sent}; {within}.",
+            f"- Cost: measured ${measured:.4f} by the API's usage and the eval's pricing rule; charged against the cap"
+            f" ${money.charged_total(rows):.4f} of ${money.cap:.2f} (a request without an answer at its worst case).",
+            "- Ledger: not added to the eval's monthly ledger (scripts/critic_trial.py adds nothing to it either).",
+        ]
+    )
+
+
+def _plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list[str]:
+    rounds = -(-len(planned) // together)
+    return [
+        plan_table(planned),
+        "",
+        f"Plan: {len(planned)} requests, {rounds} rounds of {together}, limit {planned[0].request.timeout_seconds:g} s"
+        f" each (the cycle's is {LIMITS.web:g} s).",
+        f"Price: estimate ${money.estimate * len(planned):.4f} (${money.estimate:.4f} a request, the eval's estimate"
+        f" of a web request); worst case ${money.ceiling * len(planned):.4f} (${money.ceiling:.4f} a request);"
+        f" cap ${money.cap:.2f}.",
+    ]
+
+
+# --- the command -----------------------------------------------------------------------------------------------------
+
+
+async def _on_claude(
+    planned: Sequence[Planned], api_key: str, *, money: Money, together: int, out: Callable[[str], None]
+) -> list[Row]:
+    async with claude_chat.turn_clients(api_key, http_clients=HTTP_CLIENTS) as clients:
+        cycle = cycle_helper(clients)
+        return run_trial(
+            planned, together=together, money=money, make_run=lambda w: trial_helper(cycle, clients.helper, w), out=out
+        )
+
+
+def _main(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    refuse_stray_switches(config)
+    with applied(config):
+        planned = plan_requests(args.seconds, date.today())
+        cycle = cycle_helper()
+        money = Money.for_model(
+            planned[0].request.model, cap=args.cap, request=planned[0].request, responses=1 + cycle.max_continuations
+        )
+        for line in _plan_lines(planned, money, args.together):
+            print(line)
+        if args.dry_run:
+            print("Dry run: Nothing was sent.")
+            return 0
+        require_claude_key(config)
+        if os.environ.get(LOG_SETTING):
+            raise RefusedError(f"{LOG_SETTING} is set: the SDK would log the requests; unset it. Nothing was sent.")
+        api_key = os.environ.get(KEY_SETTING) or ""
+        rows = asyncio.run(_on_claude(planned, api_key, money=money, together=args.together, out=print))
+        print()
+        print(table(rows, money))
+        print()
+        print(summary(rows, money))
+    return 0
+
+
+def _positive(text: str) -> float:
+    value = float(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be above 0")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--dry-run", action="store_true", help="build the six requests, print sizes and price, send nothing"
+    )
+    parser.add_argument(
+        "--seconds", type=_positive, default=SECONDS, help=f"each request's limit in seconds (default {SECONDS:g})"
+    )
+    parser.add_argument(
+        "--together",
+        type=int,
+        choices=range(1, 7),
+        default=1,
+        metavar="N",
+        help="how many requests are sent side by side, 1 to 6 (default 1: one at a time). The approved trial is"
+        " --together 3: six requests in two rounds of three, as the cycle sends them",
+    )
+    parser.add_argument(
+        "--cap",
+        type=_positive,
+        default=CAP_USD,
+        help=f"the most the trial may cost, in dollars (default {CAP_USD:.2f})",
+    )
+    parser.add_argument("--config", type=Path, default=CONFIG, help="the eval's Claude configuration")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the trial, or with `--dry-run` only print its plan.
+
+    Args:
+        argv: The arguments; None is the process's own, and then `.env` is loaded first, as `librarian-eval` does.
+
+    Returns:
+        0 when it ran (or planned), 1 when it refused or stopped.
+    """
+    if argv is None:
+        from dotenv import load_dotenv  # noqa: PLC0415
+
+        load_dotenv()
+    args = build_parser().parse_args(argv)
+    try:
+        return _main(args)
+    except (RefusedError, EvalInputError) as refused:
+        print(f"Refused: {refused}")
+        return 1
+    except Exception as error:  # noqa: BLE001 - its message could quote a request or a client's settings
+        print(f"Stopped: {type(error).__name__} (its message is not printed).")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
