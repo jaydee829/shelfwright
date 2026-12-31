@@ -1,0 +1,28 @@
+/* ---- a stopped turn's offer (#190): what failed and two buttons, on the Librarian's side ---- */
+.chat-offer {
+  align-self: flex-start;
+  max-width: 80%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+}
+.chat-offer p { margin: 0; overflow-wrap: anywhere; }
+.chat-offer__what { color: var(--text); font-size: var(--fs-body); line-height: 1.45; }
+.chat-offer__hint { color: var(--text-muted); }
+.chat-offer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+/* Long button names wrap inside the button instead of pushing it past a 360px screen. */
+.chat-offer__actions .btn { white-space: normal; text-align: left; line-height: 1.3; }
+
+@media (max-width: 767px) {
+  .chat-offer { max-width: 100%; }
+}

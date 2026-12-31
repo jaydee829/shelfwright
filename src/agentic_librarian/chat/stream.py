@@ -5,7 +5,9 @@ transcript writes) is chat/turn.py's `run_turn`, shared with the eval runner (GH
 Every stream opens with a `conversation` event naming the conversation that took the message
 (GH #264). Beta scope: agent-activity streams live; on success the reply is one `text` event, then
 a `recommendations` event when the Librarian presented books (GH #163), then `done`; on
-failure a single `error` event ends the stream (never a false `done`).
+failure a single `error` event ends the stream (never a false `done`). On a turn of an account on the Claude
+allow-list the error carries its kind, and before any tool ran the offer of the standard model (ADR-148); such a turn
+also writes one `chat_route` line (core/search_log.py).
 Token-level streaming is future work (the mesh runs in ADK's default non-streaming mode)."""
 
 from __future__ import annotations
@@ -17,14 +19,17 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from uuid import UUID
 
-from agentic_librarian.chat import turn
-from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError
+from agentic_librarian.chat import routing, turn
+from agentic_librarian.chat.backend import ChatBackendError
 from agentic_librarian.chat.turn import TurnPlan, TurnResult
+from agentic_librarian.core import search_log
 
 logger = logging.getLogger(__name__)
 
 _DONE = object()  # sentinel marking the end of the live activity stream
 _FAILED = "The Librarian hit a problem. Please try again."
+# The one value of an error event's `offer`: the client may offer to answer this message with the standard model.
+OFFER_STANDARD_MODEL = "standard_model"
 
 
 def _sse(event: str, data: dict) -> str:
@@ -61,12 +66,6 @@ async def sse_turn(
     queue: asyncio.Queue = asyncio.Queue()  # carries live activity events only
 
     def on_event(kind: str, detail: str) -> None:
-        if kind == turn.NOTICE:
-            # GH #190 slice 7: the turn fell back; it says only that the standard model is answering. An event type of
-            # its own, which a web client that does not know it skips (frontend/src/api/client.ts reads only the
-            # types it knows).
-            queue.put_nowait(_sse("notice", {"answered_by": "standard_model"}))
-            return
         queue.put_nowait(_sse("activity", {"kind": kind, "detail": detail}))
 
     async def drive() -> TurnResult:
@@ -76,6 +75,9 @@ async def sse_turn(
         finally:
             queue.put_nowait(_DONE)
 
+    why = turn.route_why(plan)
+    # What the turn's `chat_route` line says happened: set once the turn's end is known; None means the reader left.
+    outcome: tuple[str, str | None, bool | None] | None = None
     task = asyncio.create_task(drive())
     try:
         # GH #264: first, which conversation took the message. The client needs it to keep
@@ -98,12 +100,16 @@ async def sse_turn(
         except Exception as error:  # noqa: BLE001 - one bad turn ends the stream cleanly, not crash it
             logger.warning("chat turn failed", exc_info=True)
             failed = {"detail": _FAILED}
-            # GH #190 slice 7: on a turn that did not start on Gemini's route a typed failure says its kind; a Gemini
-            # turn's event is what it has always been.
-            if plan.route != GEMINI_APP_ROUTE and isinstance(error, ChatBackendError):
+            # GH #190: on a turn of an allow-listed account a typed failure says its kind, and before any tool ran it
+            # offers the standard model (ADR-148); a Gemini turn's event is what it has always been.
+            if turn.typed_failures(plan) and isinstance(error, ChatBackendError):
                 failed["kind"] = error.kind
+                if turn.offers_standard_model(error):
+                    failed["offer"] = OFFER_STANDARD_MODEL
+            outcome = _stopped(plan, error)
             yield _sse("error", failed)
             return
+        outcome = ("answered", None, None)
         yield _sse("text", {"text": result.reply})
         if result.answered_by is not None:
             # GH #190 slice 7 (S4): who answered, in the one shape a stored reply gives (transcript.AnsweredBy); only
@@ -116,7 +122,33 @@ async def sse_turn(
         # If the consumer went away (client disconnect -> GeneratorExit) while the turn
         # was still in flight, cancel the mesh instead of leaking a running task that
         # keeps burning tokens. No-op on the normal/error paths (task already done).
-        if not task.done():
+        left = not task.done()
+        if left:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        if why is not None:
+            # A turn that finished while the stream was paused at a frame, before the reader went away, is logged as it
+            # ended: `left` means only that the turn itself did not end.
+            if outcome is None and not left and not task.cancelled():
+                error = task.exception()
+                outcome = ("answered", None, None) if error is None else _stopped(plan, error)
+            _log_route(plan, why, outcome)
+
+
+def _stopped(plan: TurnPlan, error: BaseException) -> tuple[str, str | None, bool | None]:
+    """The `chat_route` outcome of a turn that raised: its kind (`untyped` without one) and whether the stream offers
+    the standard model for it."""
+    typed = isinstance(error, ChatBackendError)
+    offered = typed and turn.typed_failures(plan) and turn.offers_standard_model(error)
+    return ("stopped", error.kind if typed else "untyped", offered)
+
+
+def _log_route(plan: TurnPlan, why: str, outcome: tuple[str, str | None, bool | None] | None) -> None:
+    """The turn's one `chat_route` line: which vendor was asked, why, and how the turn ended."""
+    provider = "none" if plan.unavailable is not None else routing.vendor_of(plan.route.provider)
+    if outcome is None:
+        search_log.log_chat_route(provider=provider, why=why, outcome="left")
+        return
+    name, kind, offered = outcome
+    search_log.log_chat_route(provider=provider, why=why, outcome=name, kind=kind, offered=offered)

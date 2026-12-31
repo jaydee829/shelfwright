@@ -10,14 +10,6 @@ const MODEL_NAMES: Record<string, string> = {
   'claude-opus-5': 'Claude Opus 5',
 }
 
-// The routing reasons an allow-listed reader is answered on Gemini without trying Claude
-// (chat/routing.py); every other reason is a failure of Claude on this very turn.
-const NOT_SET_UP: Record<string, string> = {
-  no_key: 'no key',
-  settings: 'its settings are incomplete',
-  warm_failed: 'it could not start',
-}
-
 // A tidied id longer than this is cut: the label is one quiet line, not a place for a long string.
 const MAX_TIDIED = 40
 
@@ -57,10 +49,10 @@ export function replyModelText(answeredBy: unknown): string | null {
     return answeredBy.key_source === 'reader' ? `${name}, your key` : name
   }
   // A Gemini answer is labelled only as the standard model; any other provider, which the server
-  // never sends, gets no label rather than a model id.
+  // never sends, gets no label rather than a model id. A reason means the reader chose the standard
+  // model after Claude stopped (ADR-148); whichever kind it was, the label says the same.
   if (answeredBy.provider !== 'gemini') return null
   const reason = answeredBy.fallback_reason
   if (typeof reason !== 'string' || !reason) return 'Standard model'
-  const why = own(NOT_SET_UP, reason)
-  return why ? `Standard model: Claude is not set up (${why})` : 'Standard model: Claude was not available for this reply'
+  return 'Standard model: Claude was not available for this reply'
 }

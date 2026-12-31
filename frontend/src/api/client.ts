@@ -1,3 +1,4 @@
+import { chatOfferSentence } from '../lib/chatOffer'
 import { getIdToken } from '../auth/firebase'
 import type { ActivityStep } from './activityLabels'
 
@@ -204,8 +205,8 @@ export interface ChatMessage {
   answered_by?: AnsweredBy
 }
 
-/** Who answered a reply (ADR-146). `fallback_reason` is a failure kind when Claude failed on the
- *  turn, or a routing reason (`no_key`, `settings`, `warm_failed`) when Claude was not set up. */
+/** Who answered a reply (ADR-146). `fallback_reason` is set on a reply the reader chose the standard
+ *  model for after Claude stopped (ADR-148): the kind of that failure, or `unknown`. */
 export interface AnsweredBy {
   provider: string
   model: string
@@ -525,20 +526,29 @@ export interface ChatHandlers {
   onConversation?: (event: ChatConversationEvent) => void
   onActivity: (kind: string, detail: string) => void
   onText: (text: string) => void
-  onError: (detail: string) => void
+  /** The turn failed. `offer` is set when the reader may have the standard model answer the same
+   *  message instead (#190, ADR-148: Claude stopped before any tool ran). */
+  onError: (detail: string, offer?: ChatOffer) => void
   /** The books the reply presented, sent after its text (GH #163). Absent for a turn with none. */
   onRecommendations?: (items: ChatRec[]) => void
-  /** Claude failed before any tool ran and the standard model is answering this reply (#190). */
-  onNotice?: () => void
   /** Who answered, sent after the text, only for a reply that was not a plain Gemini turn (#190). */
   onAnsweredBy?: (answeredBy: AnsweredBy) => void
+  /** Send this message to the standard model, because the turn before stopped with `reason` (the
+   *  offer's kind). The server ignores it for an account that is not on the Claude allow-list. */
+  standardModel?: { reason: string }
   signal?: AbortSignal
+}
+
+/** What a stopped turn offers (#190): the reader may send the same message to the standard model. */
+export interface ChatOffer {
+  /** The failure's kind, sent back with the request so the stored reply can say why. */
+  kind: string
 }
 
 const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
 
-// A key failure reaches the error event only after a tool has run (before that the turn falls
-// back to the standard model), hence "partway through".
+// A failure without the offer of the standard model came after a tool had run (ADR-148), hence
+// "partway through". A refusal never carries the offer, before or after a tool.
 const STOPPED = 'so the Librarian had to stop partway through this reply.'
 const CHAT_ERROR_SENTENCES: Record<string, string> = {
   key_invalid: `Anthropic did not accept the Claude key, ${STOPPED}`,
@@ -572,7 +582,7 @@ function timeZone(): string | undefined {
 
 /** POST a chat turn and consume the SSE stream (EventSource cannot POST or set headers,
  *  so we use fetch + a streaming reader). Parses event frames split on a blank line and
- *  buffers across network chunk boundaries. Events: conversation (first), activity, notice, text,
+ *  buffers across network chunk boundaries. Events: conversation (first), activity, text,
  *  answered_by, recommendations, error, done. */
 export async function streamChat(message: string, handlers: ChatHandlers): Promise<void> {
   let res: Response
@@ -585,6 +595,7 @@ export async function streamChat(message: string, handlers: ChatHandlers): Promi
         message,
         conversation_id: handlers.conversationId || undefined,
         time_zone: timeZone(),
+        ...(handlers.standardModel && { standard_model: true, standard_model_reason: handlers.standardModel.reason }),
       }),
       signal: handlers.signal,
     })
@@ -805,8 +816,11 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
     }
   } else if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
   else if (event === 'text') handlers.onText(text('text'))
-  else if (event === 'error') handlers.onError(chatErrorSentence(payload.kind) ?? text('detail', GENERIC_CHAT_ERROR))
-  else if (event === 'notice') handlers.onNotice?.()
+  else if (event === 'error') {
+    if (payload.offer === 'standard_model' && typeof payload.kind === 'string')
+      handlers.onError(chatOfferSentence(payload.kind), { kind: payload.kind })
+    else handlers.onError(chatErrorSentence(payload.kind) ?? text('detail', GENERIC_CHAT_ERROR))
+  }
   else if (event === 'answered_by') {
     if (typeof payload.provider === 'string' && typeof payload.model === 'string') {
       handlers.onAnsweredBy?.({

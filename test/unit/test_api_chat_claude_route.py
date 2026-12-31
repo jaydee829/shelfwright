@@ -190,7 +190,7 @@ def _gemini_turn(client: TestClient, mesh: GeminiHarness, opened: Opened, caplog
             (r.name, r.levelno, r.getMessage().replace(str(turn_id), "<turn>").replace(turn_id.hex, "<turn>"))
             for r in caplog.records
         ),
-        "plan": (opened.plans[-1].route, opened.plans[-1].fallback, opened.plans[-1].unavailable),
+        "plan": (opened.plans[-1].route, opened.plans[-1].unavailable, opened.plans[-1].chosen_standard),
     }
 
 
@@ -314,7 +314,7 @@ def test_an_allow_listed_turn_runs_on_claude_with_its_presets_models_not_the_age
     assert "event: done" in frames and json.dumps({"text": REPLY}) in frames
     (route,) = opened.routes
     assert route.provider == "claude" and route.key_source == "app" and dict(route.models) == models
-    assert opened.plans[-1].fallback == GEMINI_APP_ROUTE and opened.plans[-1].unavailable is None
+    assert opened.plans[-1].unavailable is None and opened.plans[-1].chosen_standard is None
     assert not wire.leftovers()
     librarian = wire.bodies("Librarian")
     assert len(librarian) == 2 and {body["model"] for body in librarian} == {models["librarian"]}
@@ -410,7 +410,6 @@ def test_two_allow_listed_web_turns_at_once_share_no_client_and_close_every_one(
             note="",
             turn_id=uuid4(),
             route=choice.route,
-            fallback=choice.fallback,
         )
         for c in conversations
     ]
@@ -559,8 +558,8 @@ def test_the_key_is_in_no_log_error_span_row_frame_or_repr_of_a_web_turn(
     if path == "success":
         _claude_script(wire)
     else:
-        # After a tool, so that no fallback answers it (slice 2): the turn stops with its kind. The API's message
-        # quotes the key, as a 401's can.
+        # After a tool, so that the turn stops with its kind and no offer (ADR-148). The API's message quotes the
+        # key, as a 401's can.
         wire.scripts["Librarian"] = [
             cw.message(cw.tool_use_block("toolu_1", "recall_pitches", {"description": "o"}), usage=cw.usage(10, 1)),
             cw.error(401, "authentication_error", f"invalid x-api-key {KEY}"),

@@ -13,13 +13,11 @@ function StepRow({ step }: { step: ActivityStep }) {
   )
 }
 
-/** In-flight trail: a live checklist that also serves as the pending indicator. `notice` is a
- *  line about the turn itself (#190: the standard model is answering), above the steps. */
-export function LiveActivityTrail({ steps, notice }: { steps: ActivityStep[]; notice?: string }) {
-  if (steps.length === 0 && !notice) return null
+/** In-flight trail: a live checklist that also serves as the pending indicator. */
+export function LiveActivityTrail({ steps }: { steps: ActivityStep[] }) {
+  if (steps.length === 0) return null
   return (
     <div className="activity-trail live" role="status" aria-live="polite">
-      {notice && <p className="trail-notice">{notice}</p>}
       {steps.map((s) => (
         <StepRow key={s.id} step={s} />
       ))}

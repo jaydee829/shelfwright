@@ -1,8 +1,10 @@
 """The web chat's routing (GH #190 slice 7): Gemini for every reader, Claude only for an account on the allow-list.
 
 `chat.routing.web_route` is pure over the settings it is handed, so each rule is measured here on a plain mapping:
-who is admitted, what voids the list, what is never read for a reader who is not on it, and that every fault is
-Gemini. What a turn on either route then does is `test_api_chat_claude_route.py`'s.
+who is admitted, what voids the list, what is never read for a reader who is not on it, that a fault before the reader
+is known to be listed is Gemini, and that a listed account whose route cannot be used is told why (the turn stops and
+asks, ADR-148). What a turn on either route then does is `test_api_chat_claude_route.py`'s and
+`test_api_chat_claude_fallback.py`'s.
 """
 
 from __future__ import annotations
@@ -91,10 +93,10 @@ def _settings(allowed: str | None, **more: str) -> dict[str, str]:
     ],
     ids=["one", "upper", "spaces", "two", "two_spaced", "twice"],
 )
-def test_an_account_on_the_list_runs_on_claude_with_gemini_as_its_fallback(allowed: str) -> None:
+def test_an_account_on_the_list_runs_on_claude_with_no_other_route_named(allowed: str) -> None:
     choice = routing.web_route(OWNER, _settings(allowed))
 
-    assert choice == routing.RouteChoice(route=CLAUDE_ROUTE, fallback=GEMINI_APP_ROUTE)
+    assert choice == routing.RouteChoice(route=CLAUDE_ROUTE) and choice.listed
 
 
 @pytest.mark.parametrize(
@@ -104,7 +106,9 @@ def test_an_account_on_the_list_runs_on_claude_with_gemini_as_its_fallback(allow
 )
 def test_without_the_account_on_the_list_the_turn_is_geminis_exactly(allowed: str | None) -> None:
     assert routing.web_route(OWNER, _settings(allowed)) is routing.GEMINI_CHOICE
-    assert routing.RouteChoice(route=GEMINI_APP_ROUTE, fallback=None, unavailable=None) == routing.GEMINI_CHOICE
+    assert routing.chosen_standard(routing.web_route(OWNER, _settings(allowed))) is routing.GEMINI_CHOICE
+    assert routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable=None, standard=False) == routing.GEMINI_CHOICE
+    assert not routing.GEMINI_CHOICE.listed
 
 
 # A list with one entry that is not exactly an account id in its canonical form is ignored as a whole: the owner's
@@ -196,7 +200,7 @@ def test_for_an_account_on_the_list_the_key_is_read_for_its_presence_only() -> N
 
 
 @pytest.mark.parametrize("key", [None, "", "   "], ids=["unset", "empty", "spaces"])
-def test_no_key_is_gemini_saying_why(key: str | None, caplog) -> None:
+def test_no_key_stops_the_turn_saying_why(key: str | None, caplog) -> None:
     caplog.set_level(logging.DEBUG)
     settings = {routing.ALLOW_SETTING: str(OWNER)}
     if key is not None:
@@ -232,7 +236,7 @@ def test_no_key_is_gemini_saying_why(key: str | None, caplog) -> None:
     ],
     ids=lambda more: ",".join(f"{k}={v}" for k, v in more.items()),
 )
-def test_a_setting_the_route_would_refuse_is_gemini_saying_why_without_its_value(more: dict, caplog) -> None:
+def test_a_setting_the_route_would_refuse_stops_the_turn_saying_why_without_its_value(more: dict, caplog) -> None:
     caplog.set_level(logging.DEBUG)
 
     choice = routing.web_route(OWNER, _settings(str(OWNER), **more))
@@ -305,7 +309,7 @@ def test_the_claude_path_logs_no_account_id(caplog) -> None:
         assert leaked not in text
 
 
-def test_a_failed_warm_up_is_tried_once_more_on_the_first_listed_turn_then_gemini_saying_why(monkeypatch) -> None:
+def test_a_failed_warm_up_is_tried_once_more_on_the_first_listed_turn_then_stops_saying_why(monkeypatch) -> None:
     routing._Warm.failed = True
     tried: list[str] = []
 
@@ -358,7 +362,7 @@ def test_listed_turns_that_overlap_the_second_try_wait_for_it_and_take_its_answe
 
     assert imports[:1] == [routing._WARM_MODULES[0]] and len(imports) == (len(routing._WARM_MODULES) if loads else 1)
     expected = (
-        routing.RouteChoice(route=CLAUDE_ROUTE, fallback=GEMINI_APP_ROUTE)
+        routing.RouteChoice(route=CLAUDE_ROUTE)
         if loads
         else routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable="warm_failed")
     )
@@ -374,7 +378,7 @@ def test_a_second_try_that_loads_the_route_puts_the_listed_account_back_on_claud
     assert loaded == list(routing._WARM_MODULES) and routing._Warm.failed is False
 
 
-def test_anything_raised_while_routing_is_gemini(monkeypatch, caplog) -> None:
+def test_anything_raised_before_the_reader_is_known_to_be_listed_is_gemini(monkeypatch, caplog) -> None:
     def broken(_raw: str) -> frozenset:
         raise RuntimeError(f"parse fault holding {OWNER}")
 
@@ -382,7 +386,41 @@ def test_anything_raised_while_routing_is_gemini(monkeypatch, caplog) -> None:
     caplog.set_level(logging.DEBUG)
 
     assert routing.web_route(OWNER, _settings(str(OWNER))) is routing.GEMINI_CHOICE
+    assert routing.chosen_standard(routing.web_route(OWNER, _settings(str(OWNER)))) is routing.GEMINI_CHOICE
     assert "RuntimeError" in caplog.text and str(OWNER) not in caplog.text
+
+
+def test_anything_raised_after_the_reader_is_known_to_be_listed_stops_the_turn(monkeypatch, caplog) -> None:
+    """ADR-148: an allow-listed account is never answered on Gemini without being asked, a routing fault included."""
+
+    def broken(_env):
+        raise RuntimeError(f"preset fault holding {OWNER} {KEY}")
+
+    monkeypatch.setattr(claude_models, "web_models", broken)
+    caplog.set_level(logging.DEBUG)
+
+    choice = routing.web_route(OWNER, _settings(str(OWNER)))
+
+    assert choice == routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable="routing_failed") and choice.listed
+    assert routing.web_route(OTHER, _settings(str(OWNER))) is routing.GEMINI_CHOICE
+    assert "RuntimeError" in caplog.text and str(OWNER) not in caplog.text and KEY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "more",
+    [{}, {routing.KEY_SETTING: ""}, {"CLAUDE_WEB_PRESET": "Best"}],
+    ids=["claude_ready", "no_key", "bad_preset"],
+)
+def test_asking_for_the_standard_model_moves_a_listed_account_to_gemini_whatever_its_route(more: dict) -> None:
+    choice = routing.chosen_standard(routing.web_route(OWNER, _settings(str(OWNER), **more)))
+
+    assert choice is routing.STANDARD_CHOICE and choice.route == GEMINI_APP_ROUTE and choice.listed
+    assert choice.unavailable is None and choice.standard
+
+
+def test_asking_for_the_standard_model_changes_nothing_for_an_account_not_listed() -> None:
+    assert routing.chosen_standard(routing.GEMINI_CHOICE) is routing.GEMINI_CHOICE
+    assert routing.chosen_standard(routing.web_route(OTHER, _settings(str(OWNER)))) is routing.GEMINI_CHOICE
 
 
 # --- One rule with the route's own refusals ------------------------------------------------------------------------

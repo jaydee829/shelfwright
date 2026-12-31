@@ -34,6 +34,11 @@ Where this section and a later one differ, this section is the decision.
 Questions:
 1. **A key rejected on this very turn: (a).** Answer on the standard model with a notice,
    only within the reader's free turns for the day.
+   *Note, 31 Dec 2026: replaced for the web chat by ADR-148. The owner: "190 web: a failed first call stops and asks
+   including your advice to stop mid-turn." A failure before any tool now stops the turn and offers "Try again" and
+   "Answer with the standard model"; no other model answers until the reader presses the second, which sends the
+   message again as a turn of its own. A failure after a tool still stops, with no offer. Where sections 5, appendix C
+   and appendix J describe an automatic fallback with a notice, the web chat follows ADR-148.*
 2. **Lift the key store out of #157 now: yes,** with `google-cloud-kms` (approach 4a).
 3. **Spend protection: yes.** A daily cap in turns, default 30, which the reader can change
    on the settings screen, and the fixed ceilings inside a turn.

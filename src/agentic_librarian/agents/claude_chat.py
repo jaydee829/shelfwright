@@ -559,7 +559,7 @@ class ClaudeWebChatBackend(ClaudeChatBackend):
 
     async def open(self, request: TurnRequest) -> ClaudeConversation:
         """As `ClaudeChatBackend.open`, but a refusal of the route's settings, key or models is
-        `ChatBackendError("unavailable")`: nothing was sent, so the turn may be answered on its fallback route.
+        `ChatBackendError("unavailable")`: nothing was sent, so the web chat may offer the standard model (ADR-148).
 
         Raises:
             ChatBackendError: Kind `unavailable`, with a fixed message, linked to nothing.
