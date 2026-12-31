@@ -100,15 +100,13 @@ async def sse_turn(
         except Exception as error:  # noqa: BLE001 - one bad turn ends the stream cleanly, not crash it
             logger.warning("chat turn failed", exc_info=True)
             failed = {"detail": _FAILED}
-            offered = False
             # GH #190: on a turn of an allow-listed account a typed failure says its kind, and before any tool ran it
             # offers the standard model (ADR-148); a Gemini turn's event is what it has always been.
             if turn.typed_failures(plan) and isinstance(error, ChatBackendError):
                 failed["kind"] = error.kind
                 if turn.offers_standard_model(error):
                     failed["offer"] = OFFER_STANDARD_MODEL
-                    offered = True
-            outcome = ("stopped", error.kind if isinstance(error, ChatBackendError) else "untyped", offered)
+            outcome = _stopped(plan, error)
             yield _sse("error", failed)
             return
         outcome = ("answered", None, None)
@@ -124,12 +122,26 @@ async def sse_turn(
         # If the consumer went away (client disconnect -> GeneratorExit) while the turn
         # was still in flight, cancel the mesh instead of leaking a running task that
         # keeps burning tokens. No-op on the normal/error paths (task already done).
-        if not task.done():
+        left = not task.done()
+        if left:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         if why is not None:
+            # A turn that finished while the stream was paused at a frame, before the reader went away, is logged as it
+            # ended: `left` means only that the turn itself did not end.
+            if outcome is None and not left and not task.cancelled():
+                error = task.exception()
+                outcome = ("answered", None, None) if error is None else _stopped(plan, error)
             _log_route(plan, why, outcome)
+
+
+def _stopped(plan: TurnPlan, error: BaseException) -> tuple[str, str | None, bool | None]:
+    """The `chat_route` outcome of a turn that raised: its kind (`untyped` without one) and whether the stream offers
+    the standard model for it."""
+    typed = isinstance(error, ChatBackendError)
+    offered = typed and turn.typed_failures(plan) and turn.offers_standard_model(error)
+    return ("stopped", error.kind if typed else "untyped", offered)
 
 
 def _log_route(plan: TurnPlan, why: str, outcome: tuple[str, str | None, bool | None] | None) -> None:

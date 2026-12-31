@@ -738,18 +738,67 @@ def test_the_thirty_first_model_call_ends_the_turn_as_call_ceiling_with_no_offer
     assert clients.open_after() == [] and len(clients.adk) == 1
 
 
+class TurnDeadline:
+    """The web turn's deadline (`asyncio.timeout(WebLimits.turn_seconds)` in `ClaudeConversation.asend`), set far
+    beyond any test's run and tripped on purpose: `trip()` ends it now, from any thread. A test then says WHEN the
+    deadline passes (after the tool has begun, or while the first model call is out) with events, not a race between a
+    short limit and how fast the machine builds the runner."""
+
+    SECONDS = 600.0
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.made: list[tuple[asyncio.Timeout, asyncio.AbstractEventLoop]] = []
+        # Set once the turn has left the deadline's block, expired: what a held tool or call waits for.
+        self.passed = threading.Event()
+        real = asyncio.timeout
+        monkeypatch.setattr(
+            claude_chat.ClaudeWebChatBackend, "limits", claude_chat.WebLimits(turn_seconds=self.SECONDS)
+        )
+        passed = self.passed
+
+        class Recorded:
+            def __init__(self, made: asyncio.Timeout) -> None:
+                self.made = made
+
+            def expired(self) -> bool:
+                return self.made.expired()
+
+            async def __aenter__(self):
+                return await self.made.__aenter__()
+
+            async def __aexit__(self, *exc):
+                try:
+                    return await self.made.__aexit__(*exc)
+                finally:
+                    if self.made.expired():
+                        passed.set()
+
+        def recording(delay):
+            made = real(delay)
+            if delay != self.SECONDS:
+                return made
+            self.made.append((made, asyncio.get_running_loop()))
+            return Recorded(made)
+
+        monkeypatch.setattr(asyncio, "timeout", recording)
+
+    def trip(self) -> None:
+        ((deadline, loop),) = self.made
+        loop.call_soon_threadsafe(lambda: deadline.reschedule(loop.time()))
+
+
 @pytest.mark.parametrize("tool_first", [True, False], ids=["after_a_tool", "before_any_tool"])
 def test_the_turns_deadline_ends_it_as_call_ceiling_offering_only_before_any_tool(
     client, mesh, opened, wire: Wire, monkeypatch, request: pytest.FixtureRequest, tool_first: bool
 ) -> None:
     clients = request.getfixturevalue("built")
-    monkeypatch.setattr(claude_chat.ClaudeWebChatBackend, "limits", claude_chat.WebLimits(turn_seconds=0.5))
+    deadline = TurnDeadline(monkeypatch)
     if tool_first:
-        release = threading.Event()
 
         @functools.wraps(services.check_reading_history)
-        def slow_tool(*args, **kwargs):  # the tool outlasts the turn's time
-            release.wait(5)
+        def slow_tool(*args, **kwargs):  # the deadline passes once the tool has begun, and the tool outlasts it
+            deadline.trip()
+            deadline.passed.wait(10)
             return {"read": False}
 
         monkeypatch.setattr(services, "check_reading_history", slow_tool)
@@ -761,17 +810,22 @@ def test_the_turns_deadline_ends_it_as_call_ceiling_offering_only_before_any_too
             cw.message(cw.text_block(REPLY), usage=cw.usage(12, 2)),
         ]
     else:
-        wire.slow_seconds = 5.0  # the first model call outlasts the turn's time
+        handle = wire.handle_async
+
+        async def first_call_outlasts_the_turn(http_request):  # the deadline passes while the first call is out
+            deadline.trip()
+            await asyncio.to_thread(deadline.passed.wait, 10)
+            return await handle(http_request)
+
+        wire.handle_async = first_call_outlasts_the_turn  # type: ignore[method-assign]
+        wire.seat(monkeypatch)
         wire.claude.scripts["Librarian"] = [cw.message(cw.text_block(REPLY), usage=cw.usage(12, 2))]
     _gemini_answers(mesh)
 
-    try:
-        frames = frames_of(_post(client))
-    finally:
-        if tool_first:
-            release.set()
+    frames = frames_of(_post(client))
 
     _stopped(frames, "call_ceiling", offer=not tool_first)
+    assert len(deadline.made) == 1 and deadline.passed.is_set()
     assert [route.provider for route in opened.routes] == ["claude"] and mesh.received() == []
     assert mesh.stored == [] and clients.open_after() == []
 
@@ -834,6 +888,72 @@ def test_the_reader_leaving_opens_nothing_else_stores_nothing_and_closes_the_cli
     assert not any("event: error" in f or "event: notice" in f for f in frames)
     (line,) = route_lines(capsys)
     assert line["outcome"] == "left" and line["why"] == "allow_listed" and "kind" not in line
+
+
+@pytest.mark.parametrize("ending", ["answered", "stopped"])
+def test_a_turn_that_ended_while_the_stream_was_paused_is_logged_as_it_ended_not_as_left(
+    mesh, capsys, ending: str
+) -> None:
+    """The stream is paused at an activity frame; the turn then finishes (and, answered, stores its reply) before the
+    reader goes away. The line says what the turn did, never `left`, which the runbook reads as "closed before the
+    turn ended"."""
+    from agentic_librarian.chat.backend import Route
+
+    go = asyncio.Event()
+
+    class Held:
+        def __init__(self, request) -> None:
+            self.request = request
+
+        async def asend(self, message: str) -> str:
+            self.request.on_event("agent", "Librarian")
+            await go.wait()
+            if ending == "stopped":
+                raise ChatBackendError("provider_busy", "scripted", tools_ran=False)
+            return REPLY
+
+        def close(self) -> None:
+            return None
+
+    async def opener(request):
+        return Held(request)
+
+    route = Route("claude", "app", models=(("librarian", "claude-haiku-5-5"),))
+    plan = chat_turn.TurnPlan(
+        ctx=TurnContext(conversation_id=CONVERSATION, history=[]), note="", turn_id=uuid4(), route=route
+    )
+    capsys.readouterr()
+
+    async def pause_then_leave() -> list[str]:
+        gen = stream.sse_turn(plan, MESSAGE, USER, open_conversation=opener)
+        frames = [await gen.__anext__(), await gen.__anext__()]  # the opening event, then the activity frame
+        go.set()  # the turn finishes while the stream waits at that frame
+        # The only other task is the stream's driver of the turn: wait until it has finished.
+        for _ in range(1000):
+            if not [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the turn did not finish")
+        await gen.aclose()  # the reader goes away before reading the end
+        return frames
+
+    frames = asyncio.run(pause_then_leave())
+
+    assert "event: activity" in frames[1]
+    (line,) = route_lines(capsys)
+    if ending == "answered":
+        assert [(role, content) for _c, role, content, _t in mesh.stored] == [("user", MESSAGE), ("assistant", REPLY)]
+        assert line == {
+            "severity": "INFO",
+            "message": "chat_route",
+            "provider": "anthropic",
+            "why": "allow_listed",
+            "outcome": "answered",
+        }
+    else:
+        assert mesh.stored == []
+        assert line["outcome"] == "stopped" and line["kind"] == "provider_busy" and line["offered"] is True
 
 
 async def _drain(gen, frames: list[str]) -> None:

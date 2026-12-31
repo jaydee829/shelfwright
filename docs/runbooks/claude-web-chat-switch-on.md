@@ -32,7 +32,7 @@ export PROJECT=<the project id: repo Variable GCP_PROJECT_ID>
   deploy add `CLAUDE_WEB_PRESET=<it>` to `--set-env-vars`. Anything else (unset, a typo, a pasted newline, a comma, a
   space, an `=`) is not passed at all, and the app uses its default, economy. The one exception is the case: the
   workflow's check ignores it, so `Best` is passed, and the app refuses it by name: every turn of a listed account
-  then stops with "Claude could not be started" and the two buttons (reason `settings` in the `chat_route` line). The preset is printed in the public Actions log (the deploy
+  then stops with "Claude could not be started" and only the button "Answer with the standard model" (reason `settings` in the `chat_route` line). The preset is printed in the public Actions log (the deploy
   action prints its gcloud command); it is not secret. The list and the key are never in a Variable or the log: only
   their secrets' names are.
 - **Values are read when an instance starts** (`:latest` is resolved then). A new secret version reaches an instance
@@ -120,7 +120,7 @@ access at deploy time and an instance whose secret cannot be fetched does not st
 ready and never gets traffic. The revision before keeps serving. The job's rollback step does not run (it is only for a
 deploy that succeeded and then failed its smoke). Fix the secret or the binding and re-run the workflow.
 
-Never set `ANTHROPIC_LOG` (the route refuses it: a listed account's turns stop as `unavailable` with the two buttons).
+Never set `ANTHROPIC_LOG` (the route refuses it: a listed account's turns stop as `unavailable` with only the button "Answer with the standard model").
 
 ## 6. Check (WSL)
 
@@ -148,8 +148,8 @@ gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.re
 
   **The proof that Claude answered** is a line with `provider anthropic`, `why allow_listed`, `outcome answered`. The
   others:
-  - `anthropic allow_listed stopped <kind> True`: Claude failed before any tool; you were shown the sentence and the two
-    buttons. `... stopped <kind> False`: it failed after a tool ran (or Claude refused); no buttons.
+  - `anthropic allow_listed stopped <kind> True`: Claude failed before any tool; you were shown the sentence and the
+    buttons (only "Answer with the standard model" for `unavailable`, which a second try cannot change). `... stopped <kind> False`: it failed after a tool ran (or Claude refused); no buttons.
   - `none unavailable:<reason> stopped unavailable True`: the route could not be used at all, and why: `no_key`
     (`CLAUDE_CHAT_API_KEY` not set), `settings` (a preset or setting the route refuses), `warm_failed` (the route did
     not load), `routing_failed` (routing raised after it found you on the list).
@@ -173,6 +173,11 @@ gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.re
   `could not load the Claude route at start-up (...)`, `could not load the Claude route on a second try (...)`,
   `chat routing failed (...); the allow-listed account's turn stops`, `chat routing failed (...); the turn runs on
   Gemini` (before the list was read).
+
+  **On a "standard model" turn routing has already run.** When you press "Answer with the standard model" while your
+  route is unavailable, the request is routed first, so the plain-text warning
+  `chat turn of an allow-listed account stopped: ...` is written although the turn then answers on Gemini. Believe the
+  `chat_route` line (`gemini chosen_standard answered`) for that turn, not the warning.
 - **Usage rows** (read-only, through the proxy as in section 3): a count, not their contents.
   `select count(*), min(created_at), max(created_at) from usage where vendor = 'anthropic' and key_source = 'app' and created_at > now() - interval '1 hour'`
   should be above zero after your turn.

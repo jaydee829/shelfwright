@@ -11349,7 +11349,7 @@ the reader took back. That changes the tool's declaration and the Librarian's in
 warm-up, or a routing fault after the list check) is no longer answered on Gemini: the turn stops and asks. A fault
 before the list is read, and every account not on it, stay Gemini.
 
-Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbours` and `fix/409-refusal-also-wished`.
+Numbering: ADR-142 and ADR-143 were merged as PRs #439 and #446.
 
 **Context:**
 - Stage 4 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`, planned in
@@ -11453,7 +11453,7 @@ skips its bad entries (a typo could change who is admitted); routing inside `pla
 failure before any tool stops and offers the standard model. The typed kinds, `unavailable`, the ceilings and the
 eval's backend below stand.
 
-Numbering: ADR-143 is held by `fix/409-refusal-also-wished`, ADR-144 by slice 1 (PR #448), on which this branch is stacked.
+Numbering: ADR-143 was merged as PR #446, ADR-144 as PR #448.
 
 **Context:**
 - Slice 2 of `docs/superpowers/plans/2026-12-31-claude-web-chat.md`. Slice 1 routes an allow-listed account's web turn to
@@ -11547,8 +11547,7 @@ fake) keeps today's frame, so the rule is the route's and not an accident of wha
 **Amended by ADR-148 (31 Dec 2026):** the Gemini-answered rows are now only turns the reader chose the standard model
 for (`fallback_reason` = the stopped turn's kind, or `unknown`); no fallback or "not set up" row is written any more.
 
-Numbering: ADR-143 is held by `fix/409-refusal-also-wished`; ADR-144 and ADR-145 by slices 1 and 2 (PRs #448, #455), on
-which this branch is stacked.
+Numbering: ADR-144 and ADR-145 were merged as PRs #448 and #455.
 
 **Context:**
 - Slice 4 of `docs/superpowers/plans/2026-12-31-claude-web-chat.md`; appendix J of the design lists the message columns
@@ -11701,7 +11700,7 @@ addition made after the review, beyond his questions, which he can reverse):
 
 ### ADR-148: In the web chat a failure before any tool stops the turn and asks; no model but the route's answers unless the reader presses "Answer with the standard model" (GH #190, 2026-12-31)
 
-Numbering: ADR-147 is held by open PR #459.
+Numbering: ADR-147 was merged first, as PR #459.
 
 **Context:**
 - Claude in the web chat merged switched off in five slices (PRs #448, #455, #456, #457, #458): an allow-listed
@@ -11761,7 +11760,7 @@ Numbering: ADR-147 is held by open PR #459.
 | `key_invalid`, `key_no_permission`, `no_credit`, `spend_limit` | stops, offer | stops, no offer |
 | `rate_limited` (after the client's one retry) | stops, offer | stops, no offer |
 | `provider_busy`, `provider_error` | stops, offer (newly offered: nothing was written, Gemini shares neither key nor provider) | stops, no offer |
-| `unavailable` (the route could not start, or routing could not use it) | stops, offer | not reachable |
+| `unavailable` (the route could not start, or routing could not use it) | stops, offer of the standard model only: no "Try again", which cannot help until a redeploy (the client's table, `chatOfferRetries`) | not reachable |
 | `call_ceiling` (the 240 s deadline; the 30-call ceiling needs tools) | stops, offer (Claude did not answer in time; nothing written) | stops, no offer |
 | `refused` (Claude's own refusal) | stops, no offer (offering another model would route around the refusal) | stops, no offer |
 | an error without a kind on the Claude route | today's sentence, no offer | same |
@@ -11789,11 +11788,24 @@ naming the button's reason with free text from the client.
   failed turn does today); the retry continues that conversation.
 - On a stop after Claude's deadline or a cancellation, ADR-145's residual stands: tool threads may run on and write
   pitch rows with the stopped turn's id; before any tool there are none.
-- "Try again" after a routing stop (`no_key`, `settings`, `warm_failed`) will stop again until a redeploy; the
-  standard-model button is the way on.
+- An `unavailable` stop is persistent until a redeploy, whether routing found the route unusable (`no_key`,
+  `settings`, `warm_failed`, `routing_failed`) or the backend refused at open time (a setting `open` refuses, a client
+  that will not build): so the client shows only "Answer with the standard model" for it, with the line "Claude is not
+  set up right now. Shelfwright's standard model can answer instead."; the server still sends the offer, and which
+  buttons show is the client's per-kind table beside the sentences.
+- A junk type in the new fields (`standard_model: null`, `"claude"`, `[true]`; `standard_model_reason` as a list or a
+  number) is a 422 for any account, where main answered 200 because it ignored unknown fields; no real reader sends
+  them (the frontend sends the fields only after an offer; cached older frontends send nothing), and the 422 comes
+  before the daily-limit check.
+- An allow-listed account can retry a stopped turn without the daily limit counting it, and a stop at the deadline of
+  the first call is billed each time (main had the same exposure for the kinds it did not fall back on).
+- A stop followed by the reader typing something new leaves the stopped message on the screen but not in the stored
+  history, so the model does not have it, and a reload drops it.
 - The sentences say "the Claude key", which is the app's today and may be the reader's with #192; the error event does
   not say whose key failed, so a "your key" wording would need the key source on the event.
 - The column keeps its name `fallback_reason` (no migration); it now means "the kind the reader chose the standard model
   after". Rows written under ADR-145/146 with routing words (`no_key`, `settings`, `warm_failed`) cannot exist in
   production (the list was empty), and the label reads any reason the same way.
-- The `chat_route` line is written when the stream ends; a process killed mid-turn writes none.
+- The `chat_route` line is written when the stream ends; a process killed mid-turn writes none. A turn that finished
+  while the stream was paused at a frame, before the reader went away, is logged as it ended (`answered` or
+  `stopped`), not as `left`.

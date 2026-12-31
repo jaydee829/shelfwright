@@ -1848,7 +1848,7 @@ source and the API documentation of 2026-12-29:
 - **No silent fallback (ADR-148).** A listed account's turn that Claude cannot start (any failure before a tool ran,
   except Claude's own refusal; or a route that cannot be used at all: no key, a refused setting, a failed load, a
   routing fault) STOPS: the error event carries its `kind` and `"offer": "standard_model"`, and the reader gets
-  "Try again" and "Answer with the standard model". Pressing the second sends the same message with
+  "Try again" (not for `unavailable`, which lasts until a redeploy) and "Answer with the standard model". Pressing the second sends the same message with
   `standard_model: true` and the kind; that turn is Gemini's from the start. After a tool ran: stops, no offer. No
   model but the route's ever answers without that press; one request never runs two models. Every listed turn writes
   one `chat_route` line (stdout JSON: `provider`, `why`, `outcome`, `kind`, `offered`); an ordinary turn writes none.
@@ -1859,7 +1859,7 @@ source and the API documentation of 2026-12-29:
   list: one warning (a count, no id), and every turn, the listed account's included, is Gemini with no reason shown.
 - **Settings** (names only; none exists in production yet): `CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_CHAT_API_KEY`, to
   come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_PRESET`:
-  `economy` (the default when unset or blank), `balanced` or `best`: surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; a refused value stops every turn of the listed account as `unavailable` (`settings`) with the two buttons (`core.claude_models.PRESETS`). A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
+  `economy` (the default when unset or blank), `balanced` or `best`: surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; a refused value stops every turn of the listed account as `unavailable` (`settings`) with only the standard-model button (`core.claude_models.PRESETS`). A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
   Never an `ANTHROPIC_*` name; never set `ANTHROPIC_LOG` (the route then refuses and the listed account's turns stop as `unavailable`).
 - **A change to the list or the key needs a redeploy**: Secret Manager values are read when an instance starts.
 - **Memory:** with a list and a key set, every instance loads the Anthropic SDK and ADK's Anthropic module at start-up;

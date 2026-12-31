@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnsweredBy, ChatHandlers, ChatMessage, ChatOffer, Conversation } from '../api/client'
 import { deferred } from '../test/deferred'
 
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async (importOriginal) => ({
+  // which kinds offer "Try again" is the client's own table (#190): the real one, not a copy
+  chatOfferRetries: (await importOriginal<typeof import('../api/client')>()).chatOfferRetries,
   getCurrentConversation: vi.fn(),
   newConversation: vi.fn(),
   streamChat: vi.fn(),
@@ -986,6 +988,24 @@ describe('ChatView', () => {
       await stopped()
       await userEvent.click(newChatButton())
       await waitFor(() => expect(offerBlock()).toBeNull())
+    })
+
+    it('when Claude could not be started, offers only the standard model, says why, and focus returns to it', async () => {
+      const UNAVAILABLE = 'Claude could not be started for this message.'
+      await stopped(UNAVAILABLE, 'unavailable')
+      expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE)
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "Claude is not set up right now. Shelfwright's standard model can answer instead.",
+      )
+      expect(screen.getByRole('alert')).not.toHaveTextContent(/try again/i)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      expect(within(offerBlock() as HTMLElement).getAllByRole('button')).toEqual([standard()])
+      const chosen = openStream()
+      await userEvent.click(standard())
+      expect(chosen.standardModel()).toEqual({ reason: 'unavailable' })
+      await chosen.error(UNAVAILABLE, { kind: 'unavailable' }) // (not what the server does: a check of focus only)
+      await chosen.finish()
+      expect(document.activeElement).toBe(standard())
     })
 
     it('a failure after a tool, with no offer, is a sentence and no buttons, as before', async () => {

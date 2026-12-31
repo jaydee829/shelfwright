@@ -9,6 +9,7 @@ import {
   ApiError,
   addBook,
   chatErrorSentence,
+  chatOfferRetries,
   chatOfferSentence,
   getAnalysis,
   getAvailability,
@@ -215,6 +216,13 @@ describe('api client', () => {
       expect(seen).toEqual([[sentence, { kind }]])
       expect(chatOfferSentence(kind)).toBe(sentence)
       expect(sentence).not.toMatch(/partway|_/)
+    })
+
+    it('offers Try again for every offered kind but unavailable, which a second try cannot change', () => {
+      const kinds = ['key_invalid', 'key_no_permission', 'no_credit', 'spend_limit', 'rate_limited', 'provider_busy',
+        'provider_error', 'call_ceiling', 'a_kind_from_the_future', '__proto__']
+      for (const kind of kinds) expect(chatOfferRetries(kind)).toBe(true)
+      expect(chatOfferRetries('unavailable')).toBe(false)
     })
 
     it.each([

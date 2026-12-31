@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   getCurrentConversation,
   newConversation,
+  chatOfferRetries,
   streamChat,
   type AnsweredBy,
   type ChatMessage,
@@ -248,6 +249,8 @@ export default function ChatView() {
         setMessages((m) => [...m.slice(0, -1), inFlight()])
       },
       onError: (detail, offered) => {
+        // `!reply`: the server sends no text before an offer today; were it to stream text one day, a turn
+        // that had begun to answer must end as a failed reply, not vanish under the offer.
         if (offered && !reply) stoppedWith = { kind: offered.kind, sentence: detail }
         else fail(detail)
       },
@@ -333,6 +336,7 @@ export default function ChatView() {
           <ChatOffer
             key={offer.id}
             sentence={offer.sentence}
+            canRetry={chatOfferRetries(offer.kind)}
             disabled={busy}
             onRetry={() => answerAgain(false)}
             onStandard={() => answerAgain(true)}
