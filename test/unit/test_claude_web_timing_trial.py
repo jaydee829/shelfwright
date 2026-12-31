@@ -70,7 +70,7 @@ def _usage(
     )
 
 
-def _money(cap: float = 100.0) -> object:  # room for rounds at the hard worst case (about $1.96 a request)
+def _money(cap: float = 0.5) -> object:
     config = trial.load_config(trial.CONFIG)
     with trial.applied(config):
         return trial.Money.for_model(MODEL, cap=cap, request=trial.plan_requests(30.0, TODAY)[0].request)
@@ -194,22 +194,80 @@ def test_the_cap_stops_between_rounds_when_failures_are_charged_their_ceiling(ap
     assert any("cap" in line for line in said)
 
 
-def test_the_worst_case_is_bounded_by_the_context_window_not_the_price_breakpoint(applied: object) -> None:
-    """The review of #445: 100,000 tokens is where Haiku 5.5's dearer rates begin, not a limit on the input. What bounds
-    a response's input is the model's context window, which the API enforces (1M on Haiku 5.5): that many tokens at the
-    long cache-write rate, the dearest, and 8,192 output tokens at the long output rate, for each of three responses (a
-    call and its two continuations), plus two searches."""
+def test_the_estimated_worst_case_assumes_the_price_breakpoint_as_the_input(applied: object) -> None:
+    """Haiku 5.5: 100,000 input tokens (where its dearer rates begin; nothing enforces it) at the cache-write rate, the
+    dearer one, and 8,192 output tokens, for each of three responses (a call and its two continuations), plus two
+    searches."""
     money = _money()
-    per_response = 1_000_000 * 0.625 / 1e6 + 8192 * 2.50 / 1e6
-    assert money.ceiling == pytest.approx(3 * per_response + 2 * 10.0 / 1000)
-    # So the default cap holds the hard bound for no request at all: the operator raises --cap, or nothing is sent.
-    assert money.ceiling > trial.CAP_USD
+    per_response = 100_000 * 0.125 / 1e6 + 8192 * 0.50 / 1e6
+    assert money.ceiling == pytest.approx(3 * per_response + 2 * 10.0 / 1000) == pytest.approx(0.069788)
+    assert money.assumed_input == 100_000
+    assert 6 * money.ceiling <= trial.CAP_USD < 8 * money.ceiling  # the six of 31 Dec fit; seven by the estimate
 
 
-def test_a_model_without_a_known_context_window_has_no_worst_case(applied: object, monkeypatch) -> None:
-    monkeypatch.setattr(trial, "CONTEXT_WINDOW_TOKENS", {})
-    with pytest.raises(trial.RefusedError, match="context window"):
-        _money()
+def test_a_metered_response_above_the_breakpoint_is_priced_at_the_dearer_rates(applied: object) -> None:
+    money = _money()
+    watch = trial.Watch()
+    watch.meter(MODEL, _usage(input_tokens=150_000, output=1_000, searches=0))
+    assert money.measured(watch) == pytest.approx((150_000 * 0.50 + 1_000 * 2.50) / 1e6)
+    assert watch.largest_input() == 150_000
+
+
+def _reads(inputs: list[int]):
+    """A fake helper whose n-th request meters a response that read inputs[n] tokens."""
+    asked = iter(inputs)
+    lock = threading.Lock()
+
+    def make_run(watch: object):
+        def run(request: HelperRequest) -> HelperAnswer:
+            with lock:
+                tokens = next(asked)
+            watch.meter(MODEL, _usage(input_tokens=tokens, output=500))
+            return HelperAnswer(data=WebFinds(books=[]))
+
+        return run
+
+    return make_run
+
+
+def test_a_response_that_reads_more_than_the_estimate_assumes_stops_the_trial(applied: object) -> None:
+    """The estimate assumes no response reads more than 100,000 tokens, and nothing enforces it: a round that shows it
+    false is the last one, whatever is left of the cap."""
+    money = _money(cap=50.0)
+    said: list[str] = []
+
+    rows = trial.run_trial(
+        trial.plan_requests(30.0, TODAY),
+        together=3,
+        money=money,
+        make_run=_reads([2_000, 150_000, 2_000, 2_000, 2_000, 2_000]),
+        out=said.append,
+    )
+
+    assert len(rows) == 3
+    assert any(
+        "a response read 150,000 input tokens, more than the estimate assumes (100,000); no further round is sent"
+        in line
+        for line in said
+    )
+    (big,) = [row for row in rows if row.watch.largest_input() == 150_000]
+    assert money.measured(big.watch) == pytest.approx((150_000 * 0.50 + 500 * 2.50) / 1e6 + 2 * 10.0 / 1000)
+    summary = trial.summary(rows, money)
+    assert "Largest input one response read: 150,000 tokens" in summary
+    assert "the estimate assumes at most 100,000" in summary
+
+
+def test_a_run_that_stays_under_the_assumed_input_sends_every_round(applied: object) -> None:
+    said: list[str] = []
+    rows = trial.run_trial(
+        trial.plan_requests(30.0, TODAY),
+        together=3,
+        money=_money(),
+        make_run=_reads([2_000, 99_000, 2_000, 2_000, 100_000, 2_000]),
+        out=said.append,
+    )
+    assert len(rows) == 6 and not any("no further round" in line for line in said)
+    assert "Largest input one response read: 100,000 tokens" in trial.summary(rows, _money())
 
 
 # --- the report ------------------------------------------------------------------------------------------------------
@@ -409,7 +467,7 @@ def test_a_run_on_the_wire_keeps_the_key_out_of_every_output(
     monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(wire.handle))
     caplog.set_level(logging.DEBUG)
 
-    code = trial.main(["--seconds", "10", "--together", "3", "--cap", "20"])
+    code = trial.main(["--seconds", "10", "--together", "3"])
     out, err = capsys.readouterr()
 
     assert code == 0
@@ -487,8 +545,12 @@ def test_a_dry_run_sends_nothing_and_prints_the_plan(monkeypatch: pytest.MonkeyP
     assert code == 0
     assert out.count("| close |") + out.count("| stretch |") == 6
     assert "2 rounds of 3" in out
-    assert "worst case $11.7386 ($1.9564 a request)" in out  # 6 x (3 x (1M x $0.625 + 8,192 x $2.50) / 1e6 + $0.02)
-    assert "allows none of them" in out  # the default cap of 0.50 holds the hard bound for no request
+    assert "worst case $0.4187" in out
+    assert "estimated worst case of $0.0698 a request" in out
+    assert "assumes that no response reads more than 100,000 input tokens" in out
+    assert "nothing enforces that" in out
+    assert "by one round at most" in out
+    assert "hard" not in out.lower()
     assert "estimate $0.1306" in out  # 6 x (3,000 x $0.125 + 2,800 x $0.50) / 1e6 + 6 x 2 x $0.01 = $0.13065
     assert "Nothing was sent" in out
 
@@ -499,7 +561,7 @@ def test_a_run_prints_each_round_as_it_ends_and_a_summary(
     monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
     monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(WebWire().handle))
 
-    assert trial.main(["--seconds", "10", "--together", "3", "--cap", "20"]) == 0
+    assert trial.main(["--seconds", "10", "--together", "3"]) == 0
     out = capsys.readouterr().out
 
     assert out.index("Round 1:") < out.index("Round 2:") < out.index("Summary of the 6 requests measured:")
@@ -586,7 +648,7 @@ def test_a_key_failure_sends_no_further_round(applied: object) -> None:
         return run
 
     rows = trial.run_trial(
-        trial.plan_requests(30.0, TODAY), together=3, money=_money(cap=100.0), make_run=make_run, out=said.append
+        trial.plan_requests(30.0, TODAY), together=3, money=_money(cap=5.0), make_run=make_run, out=said.append
     )
 
     assert len(rows) == 3 and len(sent) == 3
@@ -619,7 +681,7 @@ def test_a_second_ctrl_c_keeps_every_dispatched_request_in_the_rows(applied: obj
         raise KeyboardInterrupt
 
     monkeypatch.setattr(trial, "wait_all", interrupted)
-    money = _money(cap=100.0)
+    money = _money()
     rows: list = []
     said: list[str] = []
     planned = trial.plan_requests(30.0, TODAY)[:3]
@@ -651,7 +713,7 @@ def test_a_request_ask_never_sent_is_not_waited_for_nor_charged(applied: object,
         return HelperAnswer(problem="failed", detail="TimeoutError")
 
     planned = trial.plan_requests(30.0, TODAY)[:1]  # built by the real `ask_the_web`, before it is replaced
-    money = _money(cap=100.0)
+    money = _money()
     monkeypatch.setattr(trial.web, "ask_the_web", gives_up_at_once)
     said: list[str] = []
     started = time.monotonic()

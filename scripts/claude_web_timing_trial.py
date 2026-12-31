@@ -27,17 +27,17 @@ The key is read from `CLAUDE_CHAT_API_KEY`, where the eval's Claude route reads 
 start without the key, while `ANTHROPIC_LOG` is set, or with a chat switch or Claude setting in the environment that the
 configuration does not set (`evals.config.refuse_stray_switches`).
 
-**The cap** (`--cap`, dollars, default 0.50) is checked before each round, against what has been charged so far plus
-the worst case of every request of the round. A response's input is bounded only by the model's context window, which
-the API enforces (`CONTEXT_WINDOW_TOKENS`: 1M on Haiku 5.5); the prices file's 100,000 is where the dearer rates begin,
-not a limit. So the worst case is a full context window at the dearest input rate that applies to it (the long
-cache-write rate), and the request's whole output limit at the long output rate, for the call and each continuation it
-may send, plus every search it may run: about $1.96 a request on Haiku 5.5, so the default cap of 0.50 allows no request
-at all and a trial needs `--cap` raised for the guarantee to hold (the trial of 31 Dec measured $0.116 for six). It
-assumes a request that fails is not billed, as the API does for an error; a request that answers is billed by its usage.
-A round that could pass the cap is not sent. A request without a
-usable answer is charged its worst case, since it may still be billed after nobody waits for it. What is measured is
-not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it either.
+**The cap** (`--cap`, dollars, default 0.50) is held against an estimate before each round and against what was
+metered after it. Before a round, what was metered so far (a request without an answer at its estimated worst case)
+plus the estimated worst case of every request of the round must fit. The estimate assumes that no response reads more
+than the pricing breakpoint (`long_over_input_tokens`: 100,000 input tokens on Haiku 5.5) at the rates below it, with
+the limits the helper does enforce: three responses (a call and two continuations), its output limit each, and its
+searches. Nothing enforces that assumption: the input includes what the web search returns, and no setting bounds it
+short of the model's context window. So the trial checks it: when any response's metered input passes the breakpoint,
+no further round is sent, whatever is left of the cap. The cost can therefore pass the cap by one round at most, in the
+case that its responses read far more than 100,000 tokens. A request that fails is assumed not billed, as the API does
+for an error. What is measured is not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it
+either.
 
 What is printed holds counts and times only, no title from an answer, so that it can be pasted into a public issue:
 the plan, then each round's lines as soon as the round has ended, then a summary of what was measured, which is printed
@@ -102,9 +102,6 @@ CAP_USD = 0.50
 # The times the summary counts answers within, besides the cycle's share (`bands`): the share when the trial ran, and two
 # longer ones a decision might pick.
 FIXED_BANDS = (8.0, 12.0, 20.0)
-# The most input tokens one response can be billed for: the model's context window, which the API enforces (a longer
-# prompt is refused). Claude API models table, read 2026-12-31. The prices file has no such column.
-CONTEXT_WINDOW_TOKENS = {"claude-haiku-5-5": 1_000_000}
 # After a round, how long to wait for a request our limit stopped waiting for: the helper's own deadline is the limit,
 # with at least a second for its last read (`ClaudeHelper._send`), so its usage arrives within about a second more.
 GRACE_SECONDS = 2.0
@@ -311,6 +308,11 @@ class Watch:
         with self._idle:
             return self._idle.wait_for(lambda: self._busy <= 0, timeout=seconds)
 
+    def largest_input(self) -> int:
+        """The most input tokens one response of this request read, every kind counted; 0 before any."""
+        with self._idle:
+            return max((usage.all_input_tokens for _model, usage in self.usages), default=0)
+
     def total(self) -> ClaudeUsage:
         """Every response's usage added up."""
         with self._idle:
@@ -396,10 +398,13 @@ class Row:
 class Money:
     """The worst case of a request, what each one cost, and whether a round may be sent."""
 
-    def __init__(self, *, model: str, cap: float, ceiling: float, estimate: float, prices: Any) -> None:
+    def __init__(
+        self, *, model: str, cap: float, ceiling: float, estimate: float, prices: Any, assumed_input: int
+    ) -> None:
         self.model = model
         self.cap = cap
-        self.ceiling = ceiling
+        self.ceiling = ceiling  # the estimated worst case of a request: it assumes `assumed_input` (see the docstring)
+        self.assumed_input = assumed_input
         self.estimate = estimate
         self._prices = prices
 
@@ -415,16 +420,15 @@ class Money:
                 cycle's helper's (`ClaudeHelper.max_continuations` + 1).
 
         Raises:
-            RefusedError: When the file gives the model no search price, or no context window is known for it
-                (`CONTEXT_WINDOW_TOKENS`), so no worst case can be known.
+            RefusedError: When the file gives the model no search price or no pricing breakpoint, so no estimate of
+                its worst case can be made.
         """
         prices = load_prices(PRICES)
         price = prices.price_of(model)
-        if price.search_per_1000_usd is None:
-            raise RefusedError(f"{model} has no search price in {PRICES.name}: no worst case, no cap")
-        window = CONTEXT_WINDOW_TOKENS.get(model)
-        if window is None:
-            raise RefusedError(f"no context window is known for {model}: no worst case, no cap")
+        if price.search_per_1000_usd is None or price.long_over_input_tokens is None:
+            raise RefusedError(
+                f"{model} has no search price or no pricing breakpoint in {PRICES.name}: no estimate, no cap"
+            )
         if responses is None:
             responses = 1 + cycle_helper().max_continuations
         searches = request.max_searches or 0
@@ -437,13 +441,20 @@ class Money:
                 _cost(prices, model, input_tokens, output_tokens, written=input_tokens),
             )
 
-        # The prices file's rule picks the rates that apply to a prompt of that size (the long ones above its breakpoint).
-        ceiling = responses * tokens_usd(window, request.max_output_tokens) + search_usd
+        # An estimate, not a bound: it assumes no response reads more than the breakpoint (`run_trial` checks it).
+        ceiling = responses * tokens_usd(price.long_over_input_tokens, request.max_output_tokens) + search_usd
         # As the eval estimates one web request (`evals.config._claude_search_usd`): its helper tokens, output times
         # the thinking allowance (a call with web search always thinks), every search it may run.
         tokens_in, tokens_out = HELPER_TOKENS[EXPLORER_AGENT_NAME]
         estimate = tokens_usd(tokens_in, round(tokens_out * CLAUDE_THINKING_OUTPUT_FACTOR)) + search_usd
-        return cls(model=model, cap=cap, ceiling=ceiling, estimate=estimate, prices=prices)
+        return cls(
+            model=model,
+            cap=cap,
+            ceiling=ceiling,
+            estimate=estimate,
+            prices=prices,
+            assumed_input=price.long_over_input_tokens,
+        )
 
     def measured(self, watch: Watch) -> float:
         """What a request's responses cost, by the usage the API reported."""
@@ -464,7 +475,7 @@ class Money:
         return total
 
     def charged(self, row: Row) -> float:
-        """What a request counts against the cap: what it cost, or, without a usable answer, its worst case."""
+        """What a request counts against the cap: what it cost, or, without a usable answer, its estimated worst case."""
         measured = self.measured(row.watch)
         if row.answer.problem is None or not row.watch.sent:
             return measured
@@ -533,7 +544,7 @@ def run_trial(
             break
         if not money.room_for(rows, len(one_round)):
             out(
-                f"Round {number} not sent: charged so far ${money.charged_total(rows):.4f}, plus its worst case"
+                f"Round {number} not sent: charged so far ${money.charged_total(rows):.4f}, plus its estimated worst case"
                 f" {len(one_round)} x ${money.ceiling:.4f}, could pass the cap of ${money.cap:.2f}."
             )
             break
@@ -558,8 +569,15 @@ def run_trial(
         rows.extend(sent)
         for row in sent:
             if not row.watch.wait_idle(grace):
-                out(f"{row.label}: still out {grace:g} s after the round; charged its worst case.")
+                out(f"{row.label}: still out {grace:g} s after the round; charged its estimated worst case.")
         out(f"\nRound {number}:\n{table(sent, money, first=first)}")
+        largest = max((row.watch.largest_input() for row in sent), default=0)
+        if largest > money.assumed_input and number < len(rounds):
+            out(
+                f"Round {number + 1} not sent: a response read {largest:,} input tokens, more than the estimate assumes"
+                f" ({money.assumed_input:,}); no further round is sent."
+            )
+            break
         failed = sorted({row.state for row in sent if row.key_failure})
         if failed and number < len(rounds):
             out(f"Round {number + 1} not sent: {', '.join(failed)}; every further request would fail the same way.")
@@ -585,7 +603,7 @@ def _collected(
     one_round: Sequence[Planned], futures: Sequence[Future[Row]], watches: Sequence[Watch], seconds: float
 ) -> list[Row]:
     """What a round dispatched, when it was interrupted: a finished request as it went, one still out as interrupted
-    (charged its worst case, with whatever usage it has metered); one that never started is left out."""
+    (charged its estimated worst case, with whatever usage it has metered); one that never started is left out."""
     rows = []
     for one, future, watch in zip(one_round, futures, watches, strict=True):
         if future.cancelled():
@@ -670,12 +688,17 @@ def summary(rows: Sequence[Row], money: Money) -> str:
     if others:
         kinds = "; ".join(f"{state}: {count}" for state, count in sorted(others.items()))
         lines.append(f"- Without a usable answer, by kind (not in the timing figures): {kinds}.")
+    largest = max((row.watch.largest_input() for row in rows), default=0)
+    lines.append(
+        f"- Largest input one response read: {largest:,} tokens; the estimate assumes at most {money.assumed_input:,}."
+    )
     measured = sum(money.measured(row.watch) for row in rows)
     return "\n".join(
         [
             *lines,
             f"- Cost: measured ${measured:.4f} by the API's usage and the eval's pricing rule; charged against the cap"
-            f" ${money.charged_total(rows):.4f} of ${money.cap:.2f} (a request without an answer at its worst case).",
+            f" ${money.charged_total(rows):.4f} of ${money.cap:.2f} (metered, and a request without an answer at its"
+            " estimated worst case).",
             "- Ledger: not added to the eval's monthly ledger (scripts/critic_trial.py adds nothing to it either).",
         ]
     )
@@ -689,17 +712,16 @@ def _plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list
         f"Plan: {len(planned)} requests, {rounds} rounds of {together}, limit {planned[0].request.timeout_seconds:g} s"
         f" each (the cycle's is {LIMITS.web:g} s).",
         f"Price: estimate ${money.estimate * len(planned):.4f} (${money.estimate:.4f} a request, the eval's estimate"
-        f" of a web request); worst case ${money.ceiling * len(planned):.4f} (${money.ceiling:.4f} a request);"
+        f" of a web request); estimated worst case ${money.ceiling * len(planned):.4f} (${money.ceiling:.4f} a request);"
         f" cap ${money.cap:.2f}.",
     ]
-    allowed = int(money.cap // money.ceiling)
-    if allowed < len(planned):
-        held = "none of them" if allowed == 0 else f"only {allowed} of them"
-        lines.append(
-            f"The cap allows {held} at the worst case, which a full context window sets (the API's own limit on a"
-            f" request's input): a round of {together} needs --cap ${together * money.ceiling:.2f} at least,"
-            f" all {len(planned)} ${len(planned) * money.ceiling:.2f}."
-        )
+    lines.append(
+        f"Cap: ${money.cap:.2f}, held before each round against the metered cost so far plus an estimated worst case of"
+        f" ${money.ceiling:.4f} a request, which assumes that no response reads more than {money.assumed_input:,} input"
+        " tokens (the price breakpoint); nothing enforces that, since the input includes what the web search returns."
+        " A response that reads more stops the trial before the next round, so the cost can pass the cap by one round"
+        " at most."
+    )
     return lines
 
 
@@ -825,7 +847,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--cap",
         type=_positive,
         default=CAP_USD,
-        help=f"the most the trial may cost, in dollars (default {CAP_USD:.2f})",
+        help=f"the most the trial may cost, in dollars (default {CAP_USD:.2f}); held against an estimate before each"
+        " round and what was metered after it, so a round whose responses read more than the estimate assumes can pass"
+        " it (see the cap in the script's docstring)",
     )
     parser.add_argument("--config", type=Path, default=CONFIG, help="the eval's Claude configuration")
     return parser
