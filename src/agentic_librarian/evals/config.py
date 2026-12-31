@@ -270,6 +270,15 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
     claude = CLAUDE_BEHAVIOUR_SETTINGS if claude_route(config) else ()
     named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING, CLAUDE_PROVIDER_SETTING, *claude)
     stray = [name for name in named if name in environ and name not in config.settings]
+    gemini_helpers = [name for name in stray if name in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING)]
+    if claude_route(config) and gemini_helpers:
+        # A Claude configuration refuses these two on load (its helpers take the roles' models), so the only cure is
+        # to unset them.
+        raise EvalInputError(
+            f"{', '.join(gemini_helpers)} set in the environment: configuration {config.name!r} runs on Claude, where"
+            " these settings name Gemini's helper models, which a Claude run does not call, and its [settings] may not"
+            " hold them. Unset them (and remove them from .env)"
+        )
     if stray:
         raise EvalInputError(
             f"{', '.join(stray)} {'is' if len(stray) == 1 else 'are'} set in the environment but not in configuration"

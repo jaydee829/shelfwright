@@ -720,3 +720,31 @@ def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, 
     # A turn may search twice: the cap holds that too.
     assert 2 * estimate < config.max_usd
     cfg.check_budget(estimate, config, cfg.SpendLedger(tmp_path / "ledger.json"), date(2026, 12, 30))
+
+
+@pytest.mark.parametrize(
+    ("ambient", "named"),
+    [
+        ({"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "ANALYST_IDEAS_MODEL"),
+        ({"CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "CRITIC_IDEAS_MODEL"),
+        (
+            {"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite", "CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"},
+            "ANALYST_IDEAS_MODEL, CRITIC_IDEAS_MODEL",
+        ),
+    ],
+)
+def test_the_ideas_models_in_the_environment_are_refused_on_claude_with_the_one_cure_there_is(
+    ambient: dict, named: str
+) -> None:
+    """A Claude configuration may not set these two, so the refusal does not offer [settings] (review of PR #443)."""
+    config = load_config(NEW_CYCLE)
+
+    with pytest.raises(EvalInputError) as refused:
+        cfg.refuse_stray_switches(config, ambient)
+
+    assert str(refused.value) == (
+        f"{named} set in the environment: configuration 'claude-ideas-critic' runs on Claude, where these settings name"
+        " Gemini's helper models, which a Claude run does not call, and its [settings] may not hold them. Unset them"
+        " (and remove them from .env)"
+    )
+    assert "gemini-3.5-flash-lite" not in str(refused.value)

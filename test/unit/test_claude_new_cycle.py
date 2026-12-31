@@ -335,15 +335,23 @@ def test_the_find_books_log_line_of_a_claude_turn_says_how_long_each_helper_took
 def test_a_cancelled_turn_closes_its_client_and_leaves_no_helper_behind(
     world: World, request: pytest.FixtureRequest, gemini_calls
 ) -> None:
-    """The reader leaves while the web requests are out. The clients close, the turn's helper is gone from the
-    context, and a web request answered afterwards finds its client closed."""
+    """The reader leaves while the web requests are out. The clients close and the turn's helper is gone from the
+    turn's context. (A request already in flight is not stopped: it is paid for and ends at its own deadline.)"""
     clients: Built = request.getfixturevalue("built")
     wire = CycleWire(world, _librarian_script())
     wire.hold_web = threading.Event()
     backend = ClaudeChatBackend(api_key=cw.FAKE_KEY, http_clients=lambda: _http_pair(wire.handle))
+    left_in_the_turn: list = []
+
+    async def the_turn() -> None:
+        # Read inside the turn's own task: asyncio.run copies the context, so the test's thread never sees it set.
+        try:
+            await chat_turn.run_turn(_plan(), MESSAGE, READER, open_conversation=backend.open)
+        finally:
+            left_in_the_turn.append(claude_helper._turn_helper.get())
 
     async def leave_mid_search() -> None:
-        task = asyncio.create_task(chat_turn.run_turn(_plan(), MESSAGE, READER, open_conversation=backend.open))
+        task = asyncio.create_task(the_turn())
         await asyncio.to_thread(wire.web_arrived.wait, 30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -355,7 +363,7 @@ def test_a_cancelled_turn_closes_its_client_and_leaves_no_helper_behind(
         wire.hold_web.set()
 
     assert len(clients.helper) == 1 and clients.open_after() == []
-    assert claude_helper._turn_helper.get() is None
+    assert left_in_the_turn == [None]  # set while the turn ran (the whole-search test), reset when it ended
     assert gemini_calls == []
 
 

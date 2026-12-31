@@ -156,8 +156,10 @@ async def turn_clients(
     try:
         yield TurnClients(adk=adk, helper=helper)
     finally:
-        # The sync one first: closing it cannot be interrupted, and a helper thread still running past its time limit
-        # then fails at once instead of paying for an answer nobody reads.
+        # The sync one first: closing it cannot be interrupted. A helper request already in flight is not stopped by
+        # this: it is paid for, ends at its own deadline (its share plus about a second) and may still write its usage
+        # row after the turn ended. Only a NEW send on it (a retry, a `pause_turn` continuation) fails on the closed
+        # client.
         helper.close()
         await asyncio.shield(adk.close())
 
