@@ -376,6 +376,18 @@ the Librarian's; the ContextVars of the failed Claude open still set when Gemini
 
 **Owner action in production:** none.
 
+**As built (31 Dec, ADR-145), where it differs from the above:**
+- The registry names `ClaudeWebChatBackend`, a subclass of the eval's `ClaudeChatBackend` that carries the limits and
+  the `unavailable` wrapping; the eval's backend is unchanged.
+- The notice event is `{"answered_by": "standard_model"}`. The error event's `kind` is added only for a
+  `ChatBackendError` on a turn that did not start on Gemini; a raw exception (a failure of the Gemini fallback itself)
+  keeps today's frame.
+- Item 12 for Claude runs `test/data/evals/claude_trace_probe.py` in a process of its own (the eval's Claude route),
+  with a search of the record and the trace store for the key.
+- Item 1 on Claude found the Claude Explorer declaring its own docstring instead of the registry's description; mended
+  in `claude_explorer.py` (bugs.md, 31 Dec).
+- A refusal ends as `refused` only when it was the Librarian's and left `(no response)`.
+
 ### S3. Deploy wiring, opt-in (workflow only)
 
 **Ships:** `deploy.yml:249-250`: `${{ vars.CLAUDE_WEB_SECRETS == 'enabled' &&
