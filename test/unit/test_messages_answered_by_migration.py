@@ -99,6 +99,11 @@ class _Capture:
             def query(self, *args):
                 return _Query()
 
+            def begin_nested(self):
+                import contextlib
+
+                return contextlib.nullcontext()
+
             def add(self, row):
                 capture.rows.append(row)
 
@@ -139,3 +144,123 @@ def test_a_reply_that_says_who_answered_sets_exactly_the_four(capture) -> None:
         "app",
         None,
     )
+
+
+class _UndefinedColumnError(Exception):
+    pgcode = "42703"
+
+
+class _UniqueViolationError(Exception):
+    pgcode = "23505"
+
+
+class _Savepointing:
+    """A database manager whose session raises, on a labelled INSERT, the error Postgres raises for a missing column
+    (or another one), inside the savepoint it opens; and keeps every row that was flushed."""
+
+    def __init__(self, raised: type[Exception]) -> None:
+        self.raised = raised
+        self.flushed: list = []
+        self.savepoints = 0
+
+    def get_session(self):
+        manager = self
+
+        class _Query:
+            def filter(self, *args):
+                return self
+
+            def first(self):
+                return object()
+
+        class _Nested:
+            def __enter__(self):
+                manager.savepoints += 1
+                return self
+
+            def __exit__(self, *exc):
+                if exc[0] is not None:
+                    session.pending.clear()  # a rolled-back savepoint takes its rows with it
+                return False
+
+        class _Session:
+            def __init__(self):
+                self.pending: list = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def query(self, *args):
+                return _Query()
+
+            def begin_nested(self):
+                return _Nested()
+
+            def add(self, row):
+                self.pending.append(row)
+
+            def flush(self):
+                from sqlalchemy.exc import ProgrammingError
+
+                for row in self.pending:
+                    if set(COLUMNS) & set(inspect(row).dict):
+                        raise ProgrammingError("INSERT INTO messages ...", {}, manager.raised())
+                manager.flushed.extend(self.pending)
+                self.pending.clear()
+
+        session = _Session()
+        return session
+
+
+def test_a_labelled_reply_on_a_schema_without_the_columns_is_stored_plain_with_one_warning(monkeypatch, caplog) -> None:
+    """Only if this code ever meets the schema before the migration (the start-up guard skipped): the paid reply is not
+    lost. The labelled INSERT fails in its savepoint; the plain one, exactly a Gemini turn's, is stored."""
+    import logging
+
+    made = _Savepointing(_UndefinedColumnError)
+    monkeypatch.setattr(transcript, "db_manager", made)
+    monkeypatch.setattr(transcript, "get_required_user_id", lambda: uuid4())
+    caplog.set_level(logging.DEBUG)
+    turn = uuid4()
+
+    transcript.append_message(
+        uuid4(),
+        "assistant",
+        "a reply about my divorce",
+        turn_id=turn,
+        answered_by=transcript.AnsweredBy("anthropic", "claude-haiku-5-5", "app"),
+    )
+
+    (row,) = made.flushed
+    assert (row.role, row.content, row.turn_id) == ("assistant", "a reply about my divorce", turn)
+    assert not set(COLUMNS) & set(inspect(row).dict)  # exactly the plain INSERT
+    assert made.savepoints == 1
+    warnings = [r for r in caplog.records if r.name == transcript.__name__ and r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "divorce" not in caplog.text and str(turn) not in caplog.text
+
+
+def test_any_other_database_error_on_a_labelled_reply_is_raised_as_before(monkeypatch) -> None:
+    from sqlalchemy.exc import ProgrammingError
+
+    made = _Savepointing(_UniqueViolationError)
+    monkeypatch.setattr(transcript, "db_manager", made)
+    monkeypatch.setattr(transcript, "get_required_user_id", lambda: uuid4())
+
+    with pytest.raises(ProgrammingError):
+        transcript.append_message(
+            uuid4(), "assistant", "hi", turn_id=uuid4(), answered_by=transcript.AnsweredBy("gemini", "g", "app", "x")
+        )
+    assert made.flushed == []
+
+
+def test_a_plain_reply_opens_no_savepoint(monkeypatch) -> None:
+    made = _Savepointing(_UndefinedColumnError)
+    monkeypatch.setattr(transcript, "db_manager", made)
+    monkeypatch.setattr(transcript, "get_required_user_id", lambda: uuid4())
+
+    transcript.append_message(uuid4(), "assistant", "hi", turn_id=uuid4())
+
+    assert made.savepoints == 0 and len(made.flushed) == 1

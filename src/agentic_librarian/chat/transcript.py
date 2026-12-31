@@ -355,9 +355,12 @@ def append_message(
         )
         if conv is None:
             raise PermissionError(f"conversation {conversation_id} not found for this user")
-        who = {} if answered_by is None else _columns(answered_by)
-        session.add(Message(conversation_id=conversation_id, role=role, content=content, turn_id=turn_id, **who))
-        session.flush()
+        if answered_by is None or not _stored_with_labels(
+            session, conversation_id, role, content, turn_id, answered_by
+        ):
+            # The plain INSERT: every plain Gemini turn's, and a labelled reply's when its columns are missing.
+            session.add(Message(conversation_id=conversation_id, role=role, content=content, turn_id=turn_id))
+            session.flush()
         moves = _moves_owed(role, turn_id)
         if moves:
             try:
@@ -396,6 +399,43 @@ def turn_recommendations(turn_id: UUID) -> list[BookRow]:
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
         return _book_rows(session, user_id, [turn_id]).get(turn_id, [])
+
+
+# Postgres's SQLSTATE for a column that does not exist (UndefinedColumn).
+_UNDEFINED_COLUMN = "42703"
+
+
+def _stored_with_labels(
+    session: Session, conversation_id: UUID, role: str, content: str, turn_id: UUID | None, answered_by: AnsweredBy
+) -> bool:
+    """Store the reply with who answered it, in a savepoint; False when the four columns are missing.
+
+    Only before migration e8f9a0b1c2d3 can they be missing, and the start-up guard keeps this code off such a database,
+    unless the guard was skipped (an unreachable database at a cold start, or `MIGRATION_GUARD=off`). Then the paid
+    reply must not be lost: the labelled INSERT fails in its savepoint (a failed statement would otherwise abort the
+    whole transaction), and the caller stores the plain one. Only that failure, by its SQLSTATE, is caught."""
+    from sqlalchemy.exc import ProgrammingError  # noqa: PLC0415
+
+    try:
+        with session.begin_nested():
+            session.add(
+                Message(
+                    conversation_id=conversation_id,
+                    role=role,
+                    content=content,
+                    turn_id=turn_id,
+                    **_columns(answered_by),
+                )
+            )
+            session.flush()
+    except ProgrammingError as error:
+        if getattr(error.orig, "pgcode", None) != _UNDEFINED_COLUMN:
+            raise
+        logger.warning(
+            "who answered a reply could not be stored (its columns are missing); the reply is stored without"
+        )
+        return False
+    return True
 
 
 def _columns(answered_by: AnsweredBy) -> dict[str, str | None]:

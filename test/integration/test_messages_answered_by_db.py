@@ -12,6 +12,7 @@ CI only (db_integration): never run on the build host.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -96,9 +97,10 @@ def test_upgrade_adds_the_columns_and_downgrade_takes_them_away(db_url, pre_migr
 
 
 def test_a_plain_gemini_turn_and_every_read_of_its_conversation_work_before_the_migration(
-    db_url, manager, pre_migration
+    db_url, manager, pre_migration, caplog
 ) -> None:
     assert not COLUMNS & _columns(db_url)  # the schema before the migration
+    caplog.set_level(logging.WARNING)
 
     ctx, turn = _plain_turn()
     again = transcript.get_or_create_active_conversation()
@@ -115,9 +117,42 @@ def test_a_plain_gemini_turn_and_every_read_of_its_conversation_work_before_the_
     assert messages == [
         {"role": "user", "content": "something gentle"},
         {"role": "assistant", "content": "Try The Quiet Orchard."},
-    ]  # no `answered_by`: its read gave up quietly on the missing columns
+    ]  # no `answered_by`: its read gave up quietly on the missing columns...
+    # ...and it did run (the list is in use, `manager`), rather than being skipped by the gate.
+    assert "could not read who answered the replies" in caplog.text
     assert isinstance(note, str) and items == []
     assert len(history) == 2 and today == 1
+
+
+def test_a_labelled_reply_before_the_migration_is_stored_plain_and_nothing_is_lost(
+    db_url, manager, pre_migration, caplog
+) -> None:
+    """Only if this code met the schema before the migration (the start-up guard skipped): a Claude turn's reply and a
+    fallback turn's reply are each stored, without who answered; the daily count is one per turn."""
+    caplog.set_level(logging.WARNING)
+    ctx = transcript.get_or_create_active_conversation()
+    for content, who in (
+        ("on claude", AnsweredBy("anthropic", "claude-haiku-5-5", "app")),
+        ("fell back", AnsweredBy("gemini", "gemini-3.5-flash-lite", "app", "key_invalid")),
+    ):
+        transcript.append_message(ctx.conversation_id, "user", f"asked {content}")
+        transcript.append_message(ctx.conversation_id, "assistant", content, turn_id=uuid4(), answered_by=who)
+
+    engine = create_engine(db_url)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT role, content FROM messages")).all()
+    finally:
+        engine.dispose()
+    assert sorted(tuple(r) for r in rows) == [
+        ("assistant", "fell back"),
+        ("assistant", "on claude"),
+        ("user", "asked fell back"),
+        ("user", "asked on claude"),
+    ]
+    with manager.get_session() as session:
+        assert budgets.chat_turns_today(session, DEFAULT_USER_ID) == 2
+    assert caplog.text.count("who answered a reply could not be stored") == 2
 
 
 def test_the_previous_image_writes_its_messages_on_the_new_schema(db_url, manager) -> None:

@@ -11446,11 +11446,16 @@ which this branch is stacked.
 **Decision:**
 - **Migration `e8f9a0b1c2d3`** (parent `d7e8f9a0b1c2`): four nullable `VARCHAR` columns on `messages`, no default, no
   index, no backfill, no constraint; `lock_timeout` 5 s. On Postgres 16 (production, key_facts) ADD COLUMN of a nullable
-  column without a default is a catalog change: no rewrite, no scan. Rollout: back up, migrate, merge, deploy.
+  column without a default is a catalog change: no rewrite, no scan. While it waits for its lock (at most 5 s), chat
+  statements on `messages` queue behind it; a lock timeout rolls all four ADD COLUMNs back together, and the upgrade
+  can simply be run again. Rollout: back up, migrate, read back, health of the previous image, merge, deploy
+  (`docs/runbooks/messages-answered-by-migration.md`, with a pre-check script that refuses on any other state).
 - **The model** maps them as `Usage`'s counts (d7e8f9a0b1c2): `deferred`, `server_default=FetchedValue()`, the mapper's
   `eager_defaults` off. An entity load names none of them; an INSERT that does not set them names none of them.
 - **Written only for a turn that was not a plain Gemini turn** (`chat.turn.answered_by`), on the assistant message:
-  a turn on the web's Claude route (`anthropic`, the route's Librarian model, the route's key source, no reason); a
+  a turn on the web's Claude route (`anthropic`, the route's Librarian model, the route's key source, no reason); an
+  eval turn on the Claude route (`anthropic`, the Librarian model the eval's backend chose by the same rule,
+  `core.claude_models.resolve` over the environment: never an empty name; `routing.librarian_model_of`); a
   fallback (the fallback route's provider, Gemini's Librarian model from `services.model_for`, its key source, the
   kind); an allow-listed account answered on Gemini because Claude was not set up (`gemini`, Gemini's Librarian model,
   `app`, the routing reason `no_key`, `settings` or `warm_failed`). A plain Gemini turn calls `append_message` exactly
@@ -11467,6 +11472,12 @@ which this branch is stacked.
 - **The read** (`transcript._answered_by`) is column-explicit, scoped to the reader, in a session of its own, quiet on any
   failure (the warning names the error's class), and runs only while `routing.claude_in_use()`: with the allow-list
   empty a conversation loads with exactly the statements it always did (`test_chat_rows_series.py` counts them).
+
+**If the code ever meets the schema before the migration** (the start-up guard skipped: an unreachable database at a
+cold start, or `MIGRATION_GUARD=off`) while the list is in use: the labelled INSERT runs in a savepoint and, when it
+fails with SQLSTATE 42703 (UndefinedColumn, read from `pgcode`, nothing else), the reply is stored by exactly the plain
+INSERT a Gemini turn makes, with one warning naming no reader text and no id; any other error is raised as before. The
+paid reply is not lost and the daily count stays one per turn; labels written in that window are simply absent.
 
 **Rule 11 invariant (stated in the migration and the model):** code on the schema before `e8f9a0b1c2d3` never names the
 four columns unless it is storing who answered, which only a non-plain turn does, and that turn runs only on the new

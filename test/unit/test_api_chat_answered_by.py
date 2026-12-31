@@ -289,3 +289,25 @@ def test_the_read_of_who_answered_gives_up_quietly_when_it_cannot(monkeypatch, c
 
     assert transcript._answered_by(uuid4(), [TURN_A]) == {}
     assert "RuntimeError" in caplog.text and str(USER) not in caplog.text and "UndefinedColumn" not in caplog.text
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, HAIKU), ("claude-sonnet-5-5", "claude-sonnet-5-5")])
+def test_an_eval_claude_turn_stores_the_model_its_backend_chose_never_an_empty_name(
+    monkeypatch, setting: str | None, expected: str
+) -> None:
+    """The eval's route names no models: its backend picks them by `core.claude_models.resolve` over the environment,
+    and the stored reply names that same Librarian model."""
+    from agentic_librarian.agents.claude_chat import CLAUDE_APP_ROUTE, models
+    from agentic_librarian.chat import turn as chat_turn
+
+    monkeypatch.delenv("LIBRARIAN_MODEL", raising=False)
+    monkeypatch.delenv(claude_models.DEFAULT_MODEL_SETTING, raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LIBRARIAN_MODEL", setting)
+    plan = chat_turn.TurnPlan(ctx=TurnContext(conversation_id=uuid4(), history=[]), note="", turn_id=uuid4())
+    plan = chat_turn.TurnPlan(ctx=plan.ctx, note="", turn_id=plan.turn_id, route=CLAUDE_APP_ROUTE)
+
+    who = chat_turn.answered_by(plan, None)
+
+    assert who == AnsweredBy("anthropic", expected, "app", None)
+    assert who.model == models()["librarian"] and who.model != ""

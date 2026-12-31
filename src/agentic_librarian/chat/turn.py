@@ -15,7 +15,7 @@ from datetime import date
 from uuid import UUID, uuid4
 
 from agentic_librarian.agents import switches
-from agentic_librarian.chat import transcript
+from agentic_librarian.chat import routing, transcript
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, Opener, Route, TurnRequest
 from agentic_librarian.chat.brief import Brief
 from agentic_librarian.chat.reply_text import without_links
@@ -163,17 +163,6 @@ class _OnceLibrarian:
         self._on_event(kind, detail)
 
 
-# The vendor a route's provider bills as (the usage rows' word): the chat provider `claude` is Anthropic's.
-_VENDORS = {"claude": "anthropic", "gemini": "gemini"}
-
-
-def _gemini_librarian_model() -> str:
-    """The model Gemini's Librarian is built on (`services.model_for`), imported only for a turn that needs saying."""
-    from agentic_librarian.agents.services import model_for  # noqa: PLC0415 - not on a plain turn's path
-
-    return model_for("librarian")
-
-
 def answered_by(plan: TurnPlan, fallback_reason: str | None) -> transcript.AnsweredBy | None:
     """Who answered the turn, when it was not a plain Gemini turn (GH #190 slice 7, S4; ADR-146); None when it was.
 
@@ -182,22 +171,24 @@ def answered_by(plan: TurnPlan, fallback_reason: str | None) -> transcript.Answe
         fallback_reason: The kind the turn fell back to its fallback route for, or None.
 
     Returns:
-        On a fallback: the fallback route's provider and model, and the kind. On a non-Gemini route: its provider (as
-        the vendor it bills as), its Librarian's model and whose key paid. For an allow-listed account answered on
-        Gemini because Claude was not set up: Gemini, and the reason. Otherwise None.
+        On a fallback: the fallback route's vendor and Librarian model, and the kind. On a non-Gemini route: its vendor,
+        its Librarian's model (`routing.librarian_model_of`) and whose key paid. For an allow-listed account answered on
+        Gemini because its route was not set up: Gemini, and the reason. Otherwise None.
     """
     if fallback_reason is not None and plan.fallback is not None:
         route = plan.fallback
         return transcript.AnsweredBy(
-            _VENDORS.get(route.provider, route.provider), _gemini_librarian_model(), route.key_source, fallback_reason
+            routing.vendor_of(route.provider), routing.librarian_model_of(route), route.key_source, fallback_reason
         )
     if plan.route != GEMINI_APP_ROUTE:
-        model = dict(plan.route.models).get("librarian", "")
+        route = plan.route
         return transcript.AnsweredBy(
-            _VENDORS.get(plan.route.provider, plan.route.provider), model, plan.route.key_source
+            routing.vendor_of(route.provider), routing.librarian_model_of(route), route.key_source
         )
     if plan.unavailable is not None:
-        return transcript.AnsweredBy("gemini", _gemini_librarian_model(), plan.route.key_source, plan.unavailable)
+        return transcript.AnsweredBy(
+            "gemini", routing.librarian_model_of(GEMINI_APP_ROUTE), plan.route.key_source, plan.unavailable
+        )
     return None
 
 
