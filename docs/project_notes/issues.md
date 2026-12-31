@@ -1541,6 +1541,13 @@ This file tracks work history and ticket references.
   for cache counts and searches (step 6, a migration on the owner's word); Claude prices and an eval configuration
   (slice 5); the paid smoke turn (slice 6, the owner's word).
 
+### 2026-12-30 - GH #190: the new cycle on the Claude route (eval only)
+- **Status**: In review (branch `feat/190-claude-new-cycle`); nothing a reader sees changes, nothing was run.
+- **Description**: `find_books`'s helpers ask Claude on a Claude eval run through the turn's own client (ADR-141); both
+  refusals lifted; the search in the Claude estimate; `evals/configs/claude-ideas-critic.toml` (smoke estimate $0.15).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Next: its smoke run on the owner's word, then the comparison of Claude against Gemini on the new cycle.
+
 ### 2026-12-30 - GH #190: the ADK route's pinned async Claude client (slice 3, first part)
 - **Status**: In review (branch `feat/190-claude-via-adk`); nothing builds the client, production unchanged.
 - **Description**: `agents/claude_client.py`: `make_async_client` (pinned like the helper's client, no copy, one guarded

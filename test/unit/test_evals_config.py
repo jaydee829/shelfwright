@@ -411,6 +411,7 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "ideas-critic.toml",
         "ideas-critic-scouts.toml",
         "claude.toml",
+        "claude-ideas-critic.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -876,6 +877,8 @@ _COMPARED_WITH = {
     "ideas-critic-scouts.toml": "ideas-critic.toml",
     # Production's chat with every agent on Claude (GH #190 slice 5).
     "claude.toml": "series-order.toml",
+    # Production's new cycle with every agent and every helper behind find_books on Claude (GH #190).
+    "claude-ideas-critic.toml": "ideas-critic.toml",
 }
 # The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
 # And the two of that comparison run one case at a time, which the series rule's own, now done, did not.
@@ -894,6 +897,20 @@ _ONE_CHANGE = {
         "settings.CLAUDE_EXPLORER_MODEL",
         "settings.CLAUDE_PROMPT_CACHE",
         "settings.CLAUDE_THINKING",
+    ],
+    # The same one change on the new cycle; the ideas models of Gemini's helpers go, since Claude's helpers take the
+    # roles' models and a Claude configuration refuses those two settings (ADR-141).
+    "claude-ideas-critic.toml": [
+        "models.librarian",
+        "models.analyst",
+        "models.critic",
+        "settings.ANALYST_IDEAS_MODEL",
+        "settings.CHAT_PROVIDER",
+        "settings.CLAUDE_DEFAULT_MODEL",
+        "settings.CLAUDE_EXPLORER_MODEL",
+        "settings.CLAUDE_PROMPT_CACHE",
+        "settings.CLAUDE_THINKING",
+        "settings.CRITIC_IDEAS_MODEL",
     ],
 }
 
@@ -918,6 +935,7 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "ideas-critic.toml",
         "ideas-critic-scouts.toml",
         "claude.toml",
+        "claude-ideas-critic.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))

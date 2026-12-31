@@ -22,6 +22,7 @@ from typing import Any
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import analyst_ideas_instruction
 from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field
+from agentic_librarian.core import claude_models
 from agentic_librarian.ideas.answer import Brainstorm, ScoutedBrainstorm
 from agentic_librarian.ideas.names import CatalogNames
 
@@ -33,6 +34,11 @@ PROMPT_WITH_WORDS = "analyst_ideas_words"
 # provider that runs it. Gemini's is the owner's choice after the trial of 2026-12-28, at the model's own default
 # thinking level. ANALYST_MODEL and GEMINI_MODEL do not apply: they name the model of the Analyst in today's chat.
 MODELS = {"gemini": ("ANALYST_IDEAS_MODEL", "gemini-3.5-flash-lite")}
+# On Claude (eval only, GH #190) the model of the role whose job this is, by the route's one rule
+# (`core.claude_models.model_of`): `ANALYST_MODEL`, else `CLAUDE_DEFAULT_MODEL`, else Haiku 5.5. ADK's Analyst is
+# built but not called when this helper runs in its place.
+CLAUDE = "claude"
+CLAUDE_ROLE = "analyst"
 
 MAX_MESSAGE_CHARS = 2000
 MAX_READING_CHARS = 1000
@@ -65,6 +71,8 @@ class IdeasRequest:
 
 def model_name(provider: str) -> str | None:
     """The Analyst's model at a provider, read at every call. None: no model has been chosen for that provider."""
+    if provider == CLAUDE:
+        return claude_models.model_of(CLAUDE_ROLE, os.environ)
     if provider not in MODELS:
         return None
     setting, default = MODELS[provider]

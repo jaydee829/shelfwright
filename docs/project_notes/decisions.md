@@ -11151,3 +11151,30 @@ turn-id column (for #192's daily cap).
   step's wanted books as its count or 3.
 - Executed locally: the touched unit test files, one at a time, with the house's fake judge on a throwaway MLflow
   store. No judge call, model call or eval run was made.
+
+### ADR-141: On the Claude route the search for books asks Claude: the turn's helper in the turn's context, the roles' models, two searches a web request (GH #190, 2026-12-30)
+
+**Context:**
+- Production runs the new cycle since 30 Dec (`CHAT_IDEAS`, `CHAT_CYCLE_CRITIC`); the Claude route (eval only) refused it,
+  because `find_books`'s helpers asked the provider of the turn plan, always Gemini's, and only Gemini was registered.
+  A comparison of Claude against Gemini must run both on the same cycle.
+
+**Decision** (the owner's word of 30 Dec on the plan):
+- `helpers._PROVIDERS["claude"]` is `claude_helper.run`, which answers with the turn's own `ClaudeHelper`, put in the
+  turn's context by the Claude backend (`claude_helper.serving`) while its clients are open. With none there it answers
+  `failed`: it never builds a client and never reads a key. `cycle.py` and the Gemini path are untouched.
+- The eval's plan carries Claude's route on a Claude run (`evals.runner.eval_plan`), so `TurnState.provider` is Claude.
+- Models by role (`core.claude_models.model_of`): the ideas Analyst takes the Analyst's, the cycle's Critic the
+  Critic's, the web requests the Explorer's; `ANALYST_IDEAS_MODEL` / `CRITIC_IDEAS_MODEL` are refused on a Claude
+  configuration. A web request runs at most 2 searches on Claude (`IDEAS_WEB_SEARCHES`, read by the request and the
+  estimate); the Explorer tool keeps 3.
+- `cycle.Limits` stay as tuned on Gemini; lateness is read from the smoke run.
+
+**Rejected:** the run on `TurnState` passed through `cycle.py` (touches the Gemini path); reusing the ideas model
+settings for Claude ids (one setting holding either vendor's id); three searches a request (deeper than Gemini's, and
+up to $0.09 a search for books in searches alone).
+
+**Consequences:**
+- The vectors of the catalog's search and the grounded look-up scouts stay on Gemini on a Claude run; a pasted link is
+  `unreadable` (no Claude page reader yet).
+- The helper calls always think adaptively (`ClaudeHelper`); whether that fits a 7-8 s share is unmeasured.

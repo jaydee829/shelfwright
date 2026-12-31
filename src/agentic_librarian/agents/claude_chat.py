@@ -36,7 +36,14 @@ What a turn on it is:
   instruction and the end of its conversation; the instructions and tools are the same bytes for every reader and
   date (the date, the app note and the brief are in the messages), so the head is cached across turns and readers.
 
-Not yet: the ideas search (`CHAT_IDEAS`, refused here: its helpers ask Gemini) and the reader's own key (#192).
+- **The search for books** (`CHAT_IDEAS`, with or without `CHAT_CYCLE_CRITIC`): `find_books`'s helpers (the ideas
+  Analyst, one web request for each idea, the cycle's Critic) ask the provider the turn plan names, which on an eval
+  run of this route is Claude (`evals.runner.run_case`). They reach this turn's sync client through
+  `claude_helper.serving`, set for the length of `asend` and reset before the clients close, with the Explorer's meter;
+  their models are the roles' (`core.claude_models.model_of`: the Analyst's, the Critic's, the Explorer's). What stays
+  on Gemini: the vectors of the catalog's search, and the grounded scouts that look up the titles the web named.
+
+Not yet: the reader's own key (#192).
 """
 
 from __future__ import annotations
@@ -56,7 +63,6 @@ from agentic_librarian.agents import (
     runtime,
     services,
     style_tags,
-    switches,
 )
 from agentic_librarian.agents.claude_client import ClaudeCallError
 from agentic_librarian.agents.claude_explorer import make_explorer_tool
@@ -86,6 +92,9 @@ VENDOR = claude_helper.VENDOR
 
 CALL_SECONDS = 60.0
 EXPLORER_SECONDS = 45.0
+# The most searches of one Claude Explorer call; a web request of the search for books names its own
+# (`ideas.web.CLAUDE_SEARCHES`).
+EXPLORER_SEARCHES = 3
 
 # Thinking (the API's thinking pages, 2026-12-30). On the 5.x models a request with no `thinking` field thinks.
 # `disabled` is accepted by these models (Haiku 5.5 and Opus 5 only at effort high or lower, which no agent sets
@@ -278,6 +287,15 @@ def _meter(key_source: str) -> claude_helper.Meter:
     return meter
 
 
+def search_helper(clients: TurnClients, *, key_source: str, cache: bool) -> ClaudeHelper:
+    """The helper the search for books asks on this turn (the ideas Analyst, the web requests, the cycle's Critic).
+
+    The turn's sync client and the Explorer's meter; each web request names its own search limit
+    (`ideas.web.CLAUDE_SEARCHES`), and the Analyst and the Critic search nothing.
+    """
+    return ClaudeHelper(clients.helper, _meter(key_source), cache_instructions=cache)
+
+
 def build_runner(
     clients: TurnClients,
     *,
@@ -312,7 +330,7 @@ def build_runner(
         raise ValueError("the Claude route runs only on the guarded client of claude_client.make_async_client")
     marked = caching_on() if cache is None else cache
     explorer = make_explorer_tool(
-        ClaudeHelper(clients.helper, _meter(key_source), cache_instructions=marked),
+        ClaudeHelper(clients.helper, _meter(key_source), cache_instructions=marked, max_searches=EXPLORER_SEARCHES),
         model=chosen["explorer"],
         seconds=EXPLORER_SECONDS,
     )
@@ -360,6 +378,14 @@ def _refuse_thinking_text(role: str, agent: Any) -> None:
         raise ValueError(f"the {role} has a planner that sets thinking: the Claude route runs none")
 
 
+@contextlib.asynccontextmanager
+async def _serving(helper: ClaudeHelper) -> AsyncIterator[None]:
+    """`claude_helper.serving` around the turn: set before the runner is built, so every task and thread it starts
+    copies it, and reset before the clients close."""
+    with claude_helper.serving(helper):
+        yield
+
+
 class ClaudeChatBackend:
     """Opens a Librarian conversation on the mesh with every agent on Claude, for the eval (see the module)."""
 
@@ -396,13 +422,11 @@ class ClaudeChatBackend:
             The conversation, whose one `asend` runs the turn.
 
         Raises:
-            ValueError: For another route, no key, a model that is not Claude's, `CHAT_IDEAS` on, an unknown
-                `CLAUDE_THINKING` or `CLAUDE_PROMPT_CACHE`, or an output limit under its floor.
+            ValueError: For another route, no key, a model that is not Claude's, an unknown `CLAUDE_THINKING` or
+                `CLAUDE_PROMPT_CACHE`, or an output limit under its floor.
         """
         if request.route != CLAUDE_APP_ROUTE:
             raise ValueError(f"the claude backend cannot serve route {request.route!r}")
-        if switches.ideas_on():
-            raise ValueError("the Claude route does not run the ideas search (CHAT_IDEAS) yet: its helpers ask Gemini")
         api_key = self._api_key or os.environ.get(KEY_SETTING)
         if not api_key:
             raise ValueError(
@@ -471,7 +495,10 @@ class ClaudeConversation:
         await asyncio.gather(style_tags.awarm(), genre_list.awarm())
         failure: ChatBackendError | None = None
         try:
-            async with turn_clients(self._api_key, http_clients=self._http_clients) as clients:
+            async with (
+                turn_clients(self._api_key, http_clients=self._http_clients) as clients,
+                _serving(search_helper(clients, key_source=self._request.route.key_source, cache=self._cache)),
+            ):
                 runner = build_runner(
                     clients,
                     chosen=self._chosen,

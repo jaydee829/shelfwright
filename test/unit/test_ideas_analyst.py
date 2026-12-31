@@ -222,11 +222,14 @@ def test_the_model_is_the_trials_unless_its_own_setting_names_another(monkeypatc
 
 def test_no_provider_is_asked_for_a_model_of_another(monkeypatch) -> None:
     monkeypatch.setenv("ANALYST_IDEAS_MODEL", "gemini-other")
+    monkeypatch.setenv("ANALYST_MODEL", "gemini-3.1-flash-lite")  # a Gemini id is no Claude model (GH #190)
     asked: list[HelperRequest] = []
 
     answer = analyst.think_up_ideas(IdeasRequest(message="Next?"), NAMES, provider="claude", run=asked.append)
+    nobody = analyst.think_up_ideas(IdeasRequest(message="Next?"), NAMES, provider="nobody", run=asked.append)
 
     assert asked == [] and (answer.problem, answer.detail) == ("failed", "no model for provider 'claude'")
+    assert (nobody.problem, nobody.detail) == ("failed", "no model for provider 'nobody'")
 
 
 def test_without_names_to_copy_nothing_is_asked() -> None:

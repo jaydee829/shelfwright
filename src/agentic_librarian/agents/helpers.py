@@ -3,9 +3,9 @@
 A helper that needs none of our tools (the Analyst, the Explorer that looks for books for an idea, later the
 Critic) is one model call: fixed instructions, a text, and an answer in a format. That needs no agent framework,
 and code decides when it is made. So a provider supplies ONE function, a `Run`: it sends a `HelperRequest` and
-returns a `HelperAnswer`. Gemini's is `agents/gemini_helper.py`; another provider's is one more line in
-`_PROVIDERS`. The web is the provider's own search, switched on by the request (`HelperRequest.web_search`): each
-provider searches in its own way, and no tool of ours is involved.
+returns a `HelperAnswer`. Gemini's is `agents/gemini_helper.py`, Claude's `agents/claude_helper.py` (eval only);
+another provider's is one more line in `_PROVIDERS`. The web is the provider's own search, switched on by the request
+(`HelperRequest.web_search`): each provider searches in its own way, and no tool of ours is involved.
 
 What a `Run` promises:
 
@@ -77,6 +77,8 @@ class HelperRequest(Generic[T]):
             whoever builds the request. It must appear in `text`, where the provider's reader looks for it. Never with
             `web_search`: a search beside the reader could fill a page it did not read from elsewhere. Out of `repr`:
             the address may be private to the reader.
+        max_searches: With `web_search`, the most searches this request may run, where the provider's search takes
+            such a limit (Claude's `max_uses`); None leaves the provider's own. Gemini's grounding takes none.
     """
 
     helper: str
@@ -88,6 +90,7 @@ class HelperRequest(Generic[T]):
     max_output_tokens: int = 8192
     web_search: bool = False
     read_url: str | None = field(default=None, repr=False)
+    max_searches: int | None = None
 
     def __post_init__(self) -> None:
         if self.read_url is None:
@@ -128,7 +131,12 @@ def observe_explicit(run: Run) -> Run:
 
 
 # Named, not imported, so that asking one provider never loads another's SDK.
-_PROVIDERS: dict[str, tuple[str, str]] = {"gemini": ("agentic_librarian.agents.gemini_helper", "run")}
+# Claude's (eval only, GH #190) answers with the turn's own client, which the Claude chat backend puts in the turn's
+# context (`claude_helper.serving`); with none there it answers `failed` and sends nothing.
+_PROVIDERS: dict[str, tuple[str, str]] = {
+    "gemini": ("agentic_librarian.agents.gemini_helper", "run"),
+    "claude": ("agentic_librarian.agents.claude_helper", "run"),
+}
 
 
 def ask(request: HelperRequest[T], *, provider: str = "gemini", run: Run | None = None) -> HelperAnswer[T]:

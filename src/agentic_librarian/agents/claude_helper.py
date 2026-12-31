@@ -1,9 +1,11 @@
 """A helper's one call on Claude (`agents/helpers.py`, ADR-122; GH #190 slice 4): the Messages API with the answer's
 JSON schema enforced, and Claude's own web search when the request asks for it.
 
-Not wired: nothing selects this yet. `helpers._PROVIDERS` names Gemini alone and every route is Gemini's
-(`chat.backend.GEMINI_APP_ROUTE`), so a `ClaudeHelper` runs only when code builds one with a client and hands it to
-`helpers.ask(..., run=helper)`. Which key pays, which model answers and where the client lives for a turn is slice 3.
+Where it runs, for the eval only (the web app has no Claude route): the Claude Explorer tool hands its `ClaudeHelper`
+to `helpers.ask(..., run=helper)`, and the helpers of the search for books (the ideas Analyst, the web requests, the
+cycle's Critic) reach the turn's own through `helpers._PROVIDERS["claude"]`, which is `run` below: the Claude chat
+backend puts the turn's helper in the turn's context (`serving`) while its clients are open, and with none there `run`
+answers `failed` without sending anything. It never builds a client, so it never reads a key from the environment.
 
 Why a helper call and not ADK: web search is a server tool of the Messages API. ADK's `AnthropicLlm` passes only
 function tools and raises on the search's result blocks, so on Claude everything that searches is this call.
@@ -46,10 +48,12 @@ writes the `grounded_search` line with the API's own count of searches (complete
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -252,7 +256,8 @@ class ClaudeHelper:
     Attributes:
         client: From `make_client`. Out of `repr`: it holds the key.
         meter: Called with each response's model and usage (rule 3 of `helpers`). No default: see `Meter`.
-        max_searches: The most searches one call may run (`max_uses`), each billed. The owner's decision.
+        max_searches: The most searches one call may run (`max_uses`), each billed, unless the request names its own
+            (`HelperRequest.max_searches`). The owner's decision.
         effort: `output_config.effort`; None leaves the model's default (medium on Opus and Haiku 5.5, high on Sonnet
             5.5). The owner's decision.
         dynamic_filtering: Let the model filter the search results in code before it reads them (the tool's default).
@@ -277,11 +282,12 @@ class ClaudeHelper:
             return HelperAnswer(problem="unreadable", detail="unreadable:not_on_this_provider")
         over = time.monotonic() + request.timeout_seconds
         messages: list[dict[str, Any]] = [{"role": "user", "content": request.text}]
+        most = request.max_searches or self.max_searches
         try:
-            response = self._send(request, messages, over, searches=self.max_searches)
+            response = self._send(request, messages, over, searches=most)
             searched = ClaudeUsage.of(response).web_search_requests
             for _ in range(self.max_continuations):
-                left = self.max_searches - searched
+                left = most - searched
                 if response.stop_reason != "pause_turn" or not _time_for_another(over):
                     break
                 if request.web_search and left <= 0:
@@ -289,9 +295,7 @@ class ClaudeHelper:
                 # The paused turn goes back as it came (thinking and encrypted search results included), with nothing
                 # after it. A continuation holds only new content, so every paused response stays, in order.
                 messages = [*messages, {"role": "assistant", "content": response.content}]
-                response = self._send(
-                    request, messages, over, searches=left if self.dynamic_filtering else self.max_searches
-                )
+                response = self._send(request, messages, over, searches=left if self.dynamic_filtering else most)
                 searched += ClaudeUsage.of(response).web_search_requests
         except Exception as error:  # noqa: BLE001 - rule 4 of `helpers`: a problem, not an exception
             return HelperAnswer(problem="failed", detail=_error_detail(error))
@@ -400,3 +404,29 @@ def _answer_text(request: HelperRequest[T], content: Sequence[Any]) -> HelperAns
         if last.problem is None:
             return last
     return read_answer("".join(tail), request)
+
+
+# The turn's helper, while the Claude chat backend's clients are open (`agents/claude_chat.py`). A context variable, so
+# that it reaches the threads the turn's tools and helpers run in (they copy the context) and no other turn's.
+_turn_helper: ContextVar[ClaudeHelper | None] = ContextVar("claude_turn_helper", default=None)
+
+
+@contextlib.contextmanager
+def serving(helper: ClaudeHelper) -> Iterator[None]:
+    """Let the helpers of the search for books ask Claude with `helper` for the length of the block (one turn)."""
+    token = _turn_helper.set(helper)
+    try:
+        yield
+    finally:
+        _turn_helper.reset(token)
+
+
+def run(request: HelperRequest[T]) -> HelperAnswer[T]:
+    """Claude's `helpers.Run` for `helpers._PROVIDERS`: the turn's own helper, or `failed` when the turn has none.
+
+    Never raises (`ClaudeHelper.__call__` does not), and never builds a client.
+    """
+    helper = _turn_helper.get()
+    if helper is None:
+        return HelperAnswer(problem="failed", detail="no Claude client in this turn")
+    return helper(request)
