@@ -1296,3 +1296,24 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   it was made.
 - **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
   query on the table and its links and say what each does with the new status.
+
+### 2026-12-31 - The style cache's thread-count test failed by chance on a slow runner (#449)
+- **Issue**: `test_many_turns_waiting_on_a_hung_first_load_share_one_load_and_one_thread` got `[0]` for
+  `assert peak == [1]` in one CI job (run 52898432976); it passes almost always.
+- **Root Cause**: it counted `threading.active_count() - threads_before` after a fixed 0.1 s sleep. The loader
+  cannot still be unstarted then (the turns run before the sleep's timer, and `Thread.start()` returns only once the
+  thread runs), so `[0]` means some OTHER thread counted in `threads_before` ended in the window, most likely a daemon
+  loader of an earlier test in the file finishing. A process-wide count measures every thread, not the cache's.
+- **Solution**: the loader sets a `started` event; the test polls it on the loop (no helper thread, which would be one
+  more thread) with a 30 s bound that only stops a broken test, then counts only NEW threads named
+  `<logger>-refresh`, once at that moment and once after all twenty turns gave up waiting, while the load still holds
+  on `release`: `counts == [1, 1]`, plus `calls == 1`. Mutation check: with the in-flight sharing in
+  `LoadedCache.start_refresh` disabled, the test fails with `[20, 20]` (note `calls` stays 1 there: the other loaders
+  queue on the cache lock, so the thread count is the assertion that guards the sharing).
+- **Not mended, found while measuring the second test of #449**: `test_a_pathological_message_is_cheap_to_read` keeps
+  its 2 s wall bound. Its input `"book 7 of cradle cradle " * 2000` costs 0.36-0.66 s here and grows by the square
+  (×~3-4 per doubling): `names_volume` checks each find against every span of a longer series name
+  (`volume_match.py`, the `any(...)` over `inside`), O(finds × spans). Loosening the bound would hide a real cost;
+  that needs a product change first.
+- **Prevention**: count what the test is about (the cache's own threads by name and identity), and wait on a signal
+  the code under test gives, never a fixed sleep.
