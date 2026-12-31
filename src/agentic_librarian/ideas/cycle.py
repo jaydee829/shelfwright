@@ -22,8 +22,9 @@ The design's two rounds are not built: a new version of an idea that found nothi
 **Time.** One limit for the search, and a share of it for each part (`Limits`), so that a part that does not answer is
 left behind at its share. The shares of the parts that follow each other add up to the whole, so a part that uses all
 of its share takes nothing from the next. A search that starts with less than the whole (the second of a reply) holds
-the web to main's 8 s when its longer share would leave the look-up too little (`web_seconds`). The Critic's share
-comes on top, so that it is there however slow the others were. What is late is left out, and the answer says so.
+the web to the 8 s it had before ADR-147 when its longer share would leave the look-up too little (`web_seconds`). The
+Critic's share comes on top, so that it is there however slow the others were. What is late is left out, and the
+answer says so.
 
 **Failure.** Every part can fail by itself, and the others go on. Without ideas it is today's search of the
 catalog with the Librarian's words, its books held against the same rules. Without the Critic it is code's own order,
@@ -141,15 +142,17 @@ class Limits:
     of their own in the sum.
 
     A search that starts with less than the whole is the second of a reply (`turn`). There the web is given its time by
-    `web_seconds`: with W s left when it is asked, min(W, max(8, min(15, W - 7))), so more than main's 8 s only while
-    `look_up_kept` stays after it. W of 22 or more: the web 15; W between 15 and 22: W - 7 (13 for 20), the look-up at
-    least 7; W of 15 or less: 8, or W if less, as on main, and the look-up what is left, which can be little or nothing,
-    as on main. In a first search W is at least 37 - 3 - 7 = 27, so the rule never acts there.
+    `web_seconds`: with W s left when it is asked, min(W, max(8, min(15, W - 7))), so more than the 8 s it had before
+    ADR-147 only while `look_up_kept` stays after it. W of 22 or more: the web 15; W between 15 and 22: W - 7 (13 for
+    20), the look-up at least 7; W of 15 or less: 8, or W if less, as before, and the look-up what is left, which can be
+    little or nothing, as before. In a first search W is at least 37 - 3 - 7 = 27, so the rule never acts there.
 
     The worst cases: a search 37 s, 44 with the Critic's 7 on top; the two searches of a reply 49, 63 with two Critic
     steps (were 30, 37, 42 and 56). A part that is ready sooner is used at once, so an ordinary reply is as quick as
     before. What the higher limits cost: a web request that does not answer at all holds its idea up to 15 s in a first
-    search, 7 more than on main, with nothing gained, and the search can run 7 s longer when the parts are slow.
+    search, 7 more than before, with nothing gained; and for the same slow parts a search can end up to 19 s later than
+    before (names and profile 3, Analyst 7, a web answer at 14.9 and a look-up of its full 12 end at 37, where the web
+    was cut at 8 and the search ended at about 18), usually with a web book for it, with none if the sources hang.
 
     Attributes:
         whole: One search, from the Librarian's call to its answer, but for the Critic.
@@ -163,30 +166,34 @@ class Limits:
             the cycle sends them (31 Dec 2026, #190) took 5.3, 7.4, 7.9, 8.7, 9.6 and 12.0 s; at 8 s, 5 of 6 in the
             smoke run before were late. 15 s leaves 3 over the slowest of six. Given only as `web_seconds` allows. A
             provider's second try after an error that may pass starts only with 3.5 s of the request's time left
-            (`gemini_helper`, `claude_helper`): within 11.5 s of a first try given 15, within 4.5 of one given 8.
-        web_at_least: What the web had before the longer share (main's 8 s), which it never has less of (`web_seconds`).
+            (`gemini_helper`, `claude_helper`): within 11.5 s of a first try given 15, within 4.5 of one given 8. On the
+            live path for Gemini, and for Claude in the web chat for accounts on its allow-list (empty by default,
+            ADR-144) and in the eval.
+        web_at_least: The 8 s the web had before ADR-147, which it never has less of (`web_seconds`).
         look_up_kept: What stays for the look-up when the web is given more than ``web_at_least``. A new book took
-            5.0 s to look up in the first look (#347), 7.2 at most, and 4.6 (6.9 at most) in the second, its write and
-            check included; the tail after the sources answered is 1 to 1.5 s (`finds.SECOND_FIND_GRACE`). 7 s hold one
-            look-up of a new book at its usual time with room, and nearly the slowest seen; not a second after a first
-            that fell, which needs the whole ``look_up``.
+            5.0 s to look up in the first look of #347, 7.2 at most; in the second look 4.6 (median) and 6.9 at most,
+            with the sources still asked one after another (ADR-124's note of 2026-12-29 in decisions.md). The tail
+            after the sources answered, the write and the check, is 1 to 1.5 s (`finds.SECOND_FIND_GRACE`); whether
+            the figures above include it is not recorded. 7 s hold one look-up of a new book at its usual time, and
+            nearly the slowest seen; not a second after a first that fell, which needs the whole ``look_up``.
         look_up: Looking up what the web named for one idea. A book new to the catalog took 5.0 s to look up in the
             first look (#347), 7.2 at most, and the sources are asked one after another: this is room for a second
             look-up after a first that fell, which 7 s were not (17 of 18 ideas had a find, 13 kept one).
         scouts: Hardcover and Open Library for one idea, beside the web and counted from the same moment
             (``CHAT_FINDING_SCOUTS``). In the trial Hardcover took half a second and Open Library up to 2.3. Their finds
             are looked up after the web's answer, so they cost time only when the web answers sooner than this, and a
-            web request that hangs holds them back until its own time is up: up to 15 s in a first search, 8 on main.
+            web request that hangs holds them back until its own time is up: up to 15 s in a first search, 8 before
+            ADR-147.
         critic: The Critic, beside the whole: about 700 tokens of answer, three seconds at the Analyst's pace, and room
             for a second try. Not measured. With it a search takes 44 seconds at most, and the two searches of a turn 63:
             far below the 300 after which Cloud Run ends a request, and the eval's timeout of a turn.
         turn: All searches of a turn together, so that a second one after a slow first is a short one: it has 12
             seconds after a first that used all of its 37. With so little left the web gets 8 at most (`web_seconds`,
-            as on main), and the look-up what the Analyst and the web leave.
+            as before ADR-147), and the look-up what the Analyst and the web leave.
         worth_asking: No model and no web search is asked with less than this left of the whole: it is paid for, and
             an answer would rarely come in time. A web request asked with a little more gets all that is left
-            (`web_seconds`, as on main), so what it names may have no time to be looked up. (`gemini_helper` holds a
-            second try to as much.)
+            (`web_seconds`, as before ADR-147), so what it names may have no time to be looked up. (`gemini_helper`
+            holds a second try to as much.)
     """
 
     whole: float = 37.0
@@ -209,9 +216,9 @@ LIMITS = Limits()
 def web_seconds(left: float, limits: Limits) -> float:
     """The time one idea's web request may take, from what is left of the whole when it is asked (ADR-147).
 
-    Up to `Limits.web` while that still leaves `Limits.look_up_kept` for looking up what it names; otherwise main's
-    `Limits.web_at_least`; never more than is left. So the web never has less than it had before the longer share
-    (8 s, or what is left), and has more only when the look-up keeps its time.
+    Up to `Limits.web` while that still leaves `Limits.look_up_kept` for looking up what it names; otherwise the
+    `Limits.web_at_least` it had before ADR-147; never more than is left, and never negative. So the web never has less
+    than it had before the longer share (8 s, or what is left), and has more only when the look-up keeps its time.
 
     Args:
         left: Seconds left of the whole.
@@ -1158,7 +1165,7 @@ class _Search:
         self.missing.append(why)
         self.state.at_step("get_recommendation_candidates")
         came = self._start(lambda: self._search_plainly(reading, names), "plain", asks_a_model=True)
-        # Main's wait: this search asks no web, so the web's longer share is no reason to wait longer for a stuck one.
+        # The wait of before ADR-147: this search asks no web, so the web's longer share is no reason to wait longer.
         TimeLeft(LIMITS.web_at_least + LIMITS.look_up, within=self.whole).wait(came)
         found = self._came(came, "catalog")
         if found is None:

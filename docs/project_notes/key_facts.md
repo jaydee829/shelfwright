@@ -1349,8 +1349,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   the Critic 37 and 56 (32, 51): in the first look 7 s left no time for a second look-up (#347). *2026-12-31
   (ADR-147):* an idea's web request 15 s (was 8) on every provider, a search 37 (30), a turn's searches 49 (42), with the
   Critic 44 and 63 (37, 56): the shares add up to the whole again. In a search that starts with less (the second of a
-  reply) the web gets more than main's 8 only while 7 s stay for the look-up (`cycle.web_seconds`). A web request that
-  hangs in a first search holds its idea up to 7 s longer than on main. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
+  reply) the web gets more than its old 8 only while 7 s stay for the look-up (`cycle.web_seconds`). A web request that
+  hangs in a first search holds its idea up to 7 s longer than before, and for the same slow parts a reply can end up
+  to 19 s later. Live for Gemini, and for Claude in the web chat for allow-listed accounts (empty by default, ADR-144). The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.
