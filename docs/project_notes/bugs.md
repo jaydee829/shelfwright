@@ -1328,7 +1328,11 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   per input, least-of-three thread CPU time at 1x and 4x the size, `4x < 8 * 1x + 0.25 s` (linear is about 4x, square
   16x; 4x and not 2x because at 15-50 ms the Windows clock step of ~16 ms is a large part of a doubling), plus a 30 s
   wall backstop only for a hung test. Mutation check: with the old `any()` back, the quadratic input fails
-  (0.203 s at 1x, 3.078 s at 4x) and the other ten pass.
+  (0.203 s at 1x, 3.078 s at 4x) and the others pass. A twelfth shape from review, `"i gave cradle 7 "` repeated (every
+  find refused by what precedes it), catches a look-behind searched from 0: 1.6 s at 1x, 25.9 s at 4x. The bound lets
+  through a square-time part under about 40-47 ms at 1x (under about 0.5 ms a message at the 4,000 cap), and growth by
+  n^1.5 is not caught. `_within_one`'s running maximum starts at -inf (review: -1 gave a wrong True for spans ending
+  below -1, which `re` never yields); the equivalence test now draws negative spans.
 - **Prevention**: count what the test is about (the cache's own threads by name and identity) and wait on a signal the
   code gives, never a fixed sleep. Bound the growth of a cost, not its wall time; and when a wall bound fails, measure
   before loosening it, since the bound may be all that stands between a quadratic term and the event loop.

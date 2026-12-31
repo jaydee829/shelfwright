@@ -217,7 +217,8 @@ def _within_one(spans: Iterable[tuple[int, int]]) -> Callable[[int, int], bool]:
     lies within one exactly when the furthest end of those starting at or before it reaches its own end."""
     ordered = sorted(spans)
     starts = [left for left, _right in ordered]
-    furthest, reach = [], -1
+    furthest: list[float] = []
+    reach = float("-inf")
     for _left, right in ordered:
         reach = max(reach, right)
         furthest.append(reach)

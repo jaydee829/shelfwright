@@ -366,6 +366,8 @@ _PATHOLOGICAL = {
     "ordinal and name, quotes, book": lambda k: "the seventh cradle " + '"' * (20000 * k) + " book",
     "name, quotes, number": lambda k: "cradle " + '"' * (20000 * k) + " 7",
     "name, parentheses, number": lambda k: "cradle " + " (" * (10000 * k) + "7",
+    # Every find is refused by what stands before it: the look before a find must stay a few characters long.
+    "refused by what precedes it, repeated": lambda k: "i gave cradle 7 " * (2500 * k),
 }
 
 
@@ -408,12 +410,12 @@ def test_within_one_span_answers_as_every_span_checked_in_turn() -> None:
     for _case in range(3000):
         spans = []
         for _span in range(rng.choice([0, 1, 2, 3, 5, 8])):
-            left = rng.randrange(0, 40)
+            left = rng.randrange(-20, 40)  # below zero too: no starting value may stand in for a span
             spans.append((left, left + rng.randrange(0, 12)))  # empty, touching, overlapping and nested ones
         rng.shuffle(spans)
         within = _within_one(spans)
         for _find in range(8):
-            start = rng.randrange(0, 50)
+            start = rng.randrange(-25, 50)
             end = start + rng.randrange(0, 10)
             assert within(start, end) == _reference_inside(spans, start, end), (spans, start, end)
             compared += 1
