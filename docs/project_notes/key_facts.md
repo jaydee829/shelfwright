@@ -197,15 +197,17 @@ This file tracks important project configuration, constants, and environment det
   `CLAUDE_WEB_SECRETS`, the same pattern as `ACCESS_REQUEST_SECRETS`. Only `enabled` (GitHub's `==` ignores case, so
   `Enabled` counts) appends `CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest` and
   `CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest` to `--set-secrets`, and `CLAUDE_WEB_PRESET=<Variable>` to
-  `--set-env-vars` when the repo Variable `CLAUDE_WEB_PRESET` is non-empty. Unset or any other value: the flags are
+  `--set-env-vars` only when the repo Variable `CLAUDE_WEB_PRESET` is one of `economy`, `balanced`, `best`
+  (`contains(fromJSON(...))`, which ignores case: `Best` passes and the app refuses it by name). Any other value is not
+  passed, so a comma, space or `=` in it cannot inject a setting or a gcloud flag; the app then uses economy. Unset or any other value: the flags are
   exactly the earlier ones (`test_claude_web_deploy_wiring.py` renders the expressions as GitHub does). The list and
   the key never pass through a Variable (public repo, public logs; the deploy action prints its gcloud command).
   Turning the Variable off and redeploying unmounts both: gcloud's `run deploy` reference says of `--set-secrets` "All
   existing secrets will be removed first" and of `--set-env-vars` "All existing environment variables will be removed
   first". A missing or unreadable secret fails the deploy before any traffic moves (Cloud Run checks access at deploy;
   an instance whose secret cannot be fetched does not start), so the old revision keeps serving; for the same reason,
-  never disable the `latest` version of either secret while the Variable is on. The key is used as stored (not
-  stripped): put it in with `printf '%s'`, never with a trailing newline. Owner's steps:
+  never disable the `latest` version of either secret while the Variable is on. A switch-off deploy whose smoke fails
+  is rolled back to the revision before, which still has Claude on: check the serving revision after. Owner's steps:
   `docs/runbooks/claude-web-chat-switch-on.md`; not before S4 and S5 are merged.
 
 ## Frontend Theming (light/dark)

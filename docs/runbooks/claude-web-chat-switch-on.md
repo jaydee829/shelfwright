@@ -10,6 +10,10 @@ is what this rollout must never do.
 Nothing here was run when it was written: the commands are standard `gcloud`, `gh` and SQLAlchemy ones, written
 without a rehearsal. Read each before running it and stop at the first output that is not what the step expects.
 
+**Two shells.** `gcloud` and `gh` live in **WSL** (Ubuntu); every step runs there except section 3, which runs in the
+**host clone's Git Bash** because it needs the repo's `.venv` (the WSL clone has none) and reaches `gcloud` through
+`wsl -d Ubuntu bash -lc`. Export these in **both** shells before you start:
+
 ```bash
 export REPO=jaydee829/shelfwright SERVICE=librarian-api REGION=us-central1
 export PROJECT=<the project id: repo Variable GCP_PROJECT_ID>
@@ -19,15 +23,17 @@ export PROJECT=<the project id: repo Variable GCP_PROJECT_ID>
 
 - **Off (today):** with the repo Variable `CLAUDE_WEB_SECRETS` unset, or any value but `enabled`, the deploy's flags
   are exactly what they were before S3 (`test/unit/test_claude_web_deploy_wiring.py` renders them both ways).
-- **On:** with `CLAUDE_WEB_SECRETS=enabled` (GitHub compares it ignoring case), the deploy adds to `--set-secrets`
+- **On:** with `CLAUDE_WEB_SECRETS=enabled` the deploy adds to `--set-secrets`
   `CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest` and
-  `CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest`, and, only when the repo Variable `CLAUDE_WEB_PRESET` is set,
-  `CLAUDE_WEB_PRESET=<its value>` to `--set-env-vars`.
-- **The preset** is `economy` (the default, when the Variable is unset), `balanced` or `best`, lower case
-  (`core.claude_models.PRESETS`). A name the app does not know still deploys; a listed account then gets Gemini with a
-  reason ("settings") and nobody else notices. A comma or a space inside it breaks gcloud's flag parsing and fails the
-  deploy (nothing is deployed). The preset is printed in the public Actions log (the deploy action prints its gcloud
-  command); it is not secret. The list and the key are never in a Variable or the log: only their secrets' names are.
+  `CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest`. GitHub compares without regard to case, so `Enabled` or
+  `ENABLED` turns it on too; a space around the word or any other word does not.
+- **The preset** must be exactly `economy`, `balanced` or `best` (`core.claude_models.PRESETS`). Only then does the
+  deploy add `CLAUDE_WEB_PRESET=<it>` to `--set-env-vars`. Anything else (unset, a typo, a pasted newline, a comma, a
+  space, an `=`) is not passed at all, and the app uses its default, economy. The one exception is the case: the
+  workflow's check ignores it, so `Best` is passed, and the app refuses it by name: a listed account then gets Gemini
+  with a reason ("settings") and nobody else notices. The preset is printed in the public Actions log (the deploy
+  action prints its gcloud command); it is not secret. The list and the key are never in a Variable or the log: only
+  their secrets' names are.
 - **Values are read when an instance starts** (`:latest` is resolved then). A new secret version reaches an instance
   started after it; a redeploy makes every instance pick it up.
 
@@ -36,11 +42,10 @@ export PROJECT=<the project id: repo Variable GCP_PROJECT_ID>
 1. Create a workspace of its own for Shelfwright's web chat and set the workspace's **spend limit**.
 2. Create an API key in that workspace. Keep the Console tab open; the key is shown once.
 
-## 2. The key into Secret Manager, by hand
+## 2. The key into Secret Manager, by hand (WSL)
 
-In your own terminal (WSL), never through an assistant and never as a command-line argument. `read -s` takes the
-pasted key without showing it or keeping it in shell history; `printf '%s'` passes it on **without a trailing
-newline**:
+Never through an assistant and never as a command-line argument. `read -s` takes the pasted key without showing it or
+keeping it in shell history, and `printf '%s'` passes it on as it is:
 
 ```bash
 read -rs -p "Paste the key, then Enter: " KEY; echo
@@ -48,11 +53,9 @@ printf '%s' "$KEY" | gcloud secrets create librarian-claude-chat-key --replicati
 unset KEY
 ```
 
-The newline matters: unlike the allow-list, the key is used exactly as stored (`claude_chat.py` does not strip it), so
-a key pasted with `--data-file=-` and Enter, Ctrl-D would carry a newline into the request header and, by reading
-of the code (not tried), every Claude turn would fail and fall back to Gemini with a notice. For the same reason use `printf`, never `echo`.
+Use `printf`, never `echo` with the key on the command line: shell history keeps it.
 
-## 3. The allow-list into Secret Manager, never printed
+## 3. The allow-list into Secret Manager, never printed (host Git Bash)
 
 **The format:** exactly `id` or `id1,id2`, each a `users.id` in its canonical form
 (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; upper case is read as lower). A trailing newline or CRLF, and spaces around
@@ -60,8 +63,9 @@ the whole value or an entry, are fine. A trailing, leading or doubled comma, `;`
 separator, quotes, a JSON list, braces or `urn:uuid:`, a BOM or a zero-width character **void the whole list**: one
 warning in the log (a count, no id), and every turn, yours included, is Gemini with no reason shown.
 
-The id comes from a read-only query piped straight into `gcloud`, so it is never on screen. From the host clone (Git
-Bash), with the Cloud SQL proxy listening on 5433 in WSL as in the user-invite recipe:
+The id comes from a read-only query piped straight into `gcloud`, so it is never on screen. In the host clone's Git
+Bash (with `PROJECT` exported there too), with the Cloud SQL proxy listening on 5433 in WSL as in the user-invite
+recipe:
 
 ```bash
 read -r -p "Your sign-in email: " EMAIL
@@ -83,10 +87,10 @@ unset ID EMAIL
 ```
 
 The `[ -n "$ID" ]` guard stops an empty or failed query from creating the secret. To add an account later, write the
-whole new list as a new version (`gcloud secrets versions add librarian-claude-web-allow --data-file=-`), ids joined by
-a comma and nothing else.
+whole new list as a new version (`gcloud secrets versions add librarian-claude-web-allow --data-file=- --project=...`),
+ids joined by a comma and nothing else.
 
-## 4. Access for the runtime service account
+## 4. Access for the runtime service account (WSL)
 
 For each of the two secrets:
 
@@ -98,11 +102,11 @@ for secret in librarian-claude-chat-key librarian-claude-web-allow; do
 done
 ```
 
-## 5. Set the Variables and deploy
+## 5. Set the Variables and deploy (WSL)
 
 ```bash
 gh variable set CLAUDE_WEB_SECRETS --body enabled --repo "$REPO"
-# Only for a preset other than economy:
+# Only for a preset other than economy (exactly balanced or best, lower case):
 gh variable set CLAUDE_WEB_PRESET --body balanced --repo "$REPO"
 gh workflow run deploy.yml --ref main --repo "$REPO"
 gh run list --workflow deploy.yml --repo "$REPO" --limit 1
@@ -116,22 +120,26 @@ deploy that succeeded and then failed its smoke). Fix the secret or the binding 
 
 Never set `ANTHROPIC_LOG` (the route refuses to build and the turn is Gemini's).
 
-## 6. Check
+## 6. Check (WSL)
+
+Read the revision that **serves** traffic, not merely the newest one (after a rolled-back deploy they differ):
 
 ```bash
-REV=$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.latestReadyRevisionName)')
-gcloud run revisions describe "$REV" --region "$REGION" --format json \
+SERVING=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format json \
+  | jq -r '[.status.traffic[]? | select(.percent == 100) | .revisionName] | first // empty')
+echo "serving: ${SERVING:-<traffic split or lookup failed>}"
+gcloud run revisions describe "$SERVING" --region "$REGION" --project "$PROJECT" --format json \
   | jq -r '.spec.containers[0].env[] | select(.name | startswith("CLAUDE_")) | "\(.name) \(.valueFrom.secretKeyRef.name // .value)"'
 # expect: CLAUDE_WEB_ALLOWED_USERS librarian-claude-web-allow, CLAUDE_CHAT_API_KEY librarian-claude-chat-key,
-# and CLAUDE_WEB_PRESET <preset> only if you set that Variable. A secret shows its name, never its value.
+# and CLAUDE_WEB_PRESET <preset> only if that Variable is one of the three names. A secret shows its name, never its value.
 ```
 
 - **Health:** the run's step "Live smoke test (/health + auth enforcement)" is green.
 - **One chat turn of your own**, then the routing lines of the revision (they name a reason and a count, never an id):
 
 ```bash
-gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$REV\" AND (jsonPayload.message:\"chat turn\" OR jsonPayload.message:\"Claude route\" OR jsonPayload.message:\"CLAUDE_WEB_ALLOWED_USERS\")" \
-  --freshness=1h --limit=20 --format 'value(timestamp,severity,jsonPayload.message)'
+gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$SERVING\" AND (jsonPayload.message:\"chat turn\" OR jsonPayload.message:\"Claude route\" OR jsonPayload.message:\"CLAUDE_WEB_ALLOWED_USERS\")" \
+  --project "$PROJECT" --freshness=1h --limit=20 --format 'value(timestamp,severity,jsonPayload.message)'
 ```
 
   Expect `chat turn on claude (allow-listed)` for your turn. Any of these means Claude was not used, and why:
@@ -146,12 +154,16 @@ gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.re
   over the first day: production has had out-of-memory kills at 2Gi.
 - **Spend:** the Anthropic workspace's usage page against its limit.
 
-## 7. Switch off
+## 7. Switch off (WSL)
 
 - **The ordinary way:** `gh variable delete CLAUDE_WEB_SECRETS --repo "$REPO"`, then run the deploy workflow. The new
   revision mounts neither secret (`--set-secrets` and `--set-env-vars` replace the whole set; gcloud's reference for
   `run deploy`: "All existing secrets will be removed first", "All existing environment variables will be removed
-  first"). Every turn is Gemini's. Read back as in section 6: no `CLAUDE_` line.
+  first"). Every turn is Gemini's.
+- **Then check the serving revision** as in section 6: no `CLAUDE_` line. If the switch-off deploy's live smoke
+  failed, the job rolled traffic back to the revision before it, **which still has Claude on**: the serving revision
+  then still shows the two secrets. Stop spending at once by revoking the key (below) and fix forward; or route
+  traffic by hand to a revision without them (`rollback.md`, section 2).
 - **The list alone, keeping the wiring:** add a version holding only a newline (a blank list: everyone on Gemini, no
   warning), then redeploy so every instance reads it:
   `printf '\n' | gcloud secrets versions add librarian-claude-web-allow --data-file=- --project="$PROJECT"`
@@ -159,6 +171,8 @@ gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.re
   fail at Claude and fall back to Gemini with a notice. Follow with one of the two above.
 - **Never disable or destroy the `latest` version of either secret while `CLAUDE_WEB_SECRETS` is `enabled`:** a new
   instance whose secret cannot be fetched does not start, so the next cold start would take the site down. Switch off
-  first, deploy, then clean up.
+  first, deploy, check the serving revision, then clean up.
+- **After a clean-up**, the older revisions that mounted a secret you destroyed stay listed as rollback targets but
+  will not start: never route traffic back to one of them.
 - A traffic rollback to a revision before the switch-on (`rollback.md`, section 2) also stops it; the next deploy
   brings it back unless the Variable is gone.

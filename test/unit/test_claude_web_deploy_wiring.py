@@ -9,11 +9,13 @@ What this pins, which no runtime test can see:
   public): only the secrets' names are in the workflow.
 
 The flags are rendered the way GitHub evaluates `${{ }}` (`_render`): an unset Variable is `''`, `&&` and `||` give one
-of their operands, `==` ignores case, `format` fills `{0}`.
+of their operands, `==` ignores case, `format` fills `{0}`, `fromJSON` reads JSON, and `contains` on an array is true
+when an element equals the item, ignoring case.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -49,7 +51,8 @@ SECRETS_BLOCK = (
     "CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest' || '' }}"
 )
 PRESET_BLOCK = (
-    "${{ vars.CLAUDE_WEB_SECRETS == 'enabled' && vars.CLAUDE_WEB_PRESET"
+    "${{ vars.CLAUDE_WEB_SECRETS == 'enabled'"
+    """ && contains(fromJSON('["economy","balanced","best"]'), vars.CLAUDE_WEB_PRESET)"""
     " && format(',CLAUDE_WEB_PRESET={0}', vars.CLAUDE_WEB_PRESET) || '' }}"
 )
 NEW_SECRETS = [
@@ -84,7 +87,8 @@ def _tokens(expression: str) -> list[tuple[str, str]]:
 
 
 def _truthy(value: object) -> bool:
-    return bool(value)
+    # GitHub's falsy values are false, 0, '' and null; an array or object is truthy, even an empty one.
+    return bool(value) if isinstance(value, (bool, int, str)) or value is None else True
 
 
 def _evaluate(expression: str, variables: dict[str, str]) -> str:
@@ -110,13 +114,21 @@ def _evaluate(expression: str, variables: dict[str, str]) -> str:
             value = either()
             take(")")
             return value
-        if text == "format":
+        if text in ("format", "contains", "fromJSON"):
             take("(")
             args = [either()]
             while peek() == ",":
                 take(",")
                 args.append(either())
             take(")")
+            if text == "fromJSON":
+                (value,) = args
+                return json.loads(value)
+            if text == "contains":
+                search, item = args
+                if isinstance(search, list):
+                    return any(str(element).casefold() == str(item).casefold() for element in search)
+                return str(item).casefold() in str(search).casefold()
             template, *values = args
             return re.sub(r"\{(\d+)\}", lambda m: str(values[int(m.group(1))]), template)
         assert kind == "name" and text.startswith("vars."), f"unexpected {text!r} in a deploy flag"
@@ -206,17 +218,41 @@ def test_enabled_mounts_the_two_secrets_and_no_preset_when_its_variable_is_unset
     assert strip.sub("", rendered) == strip.sub("", today)
 
 
-@pytest.mark.parametrize("preset", ["economy", "balanced", "best", "Best"])
-def test_enabled_passes_the_preset_variable_as_it_is_set(preset):
-    # The app checks the name (core.claude_models): a wrong one deploys, and a listed account gets Gemini with a reason.
-    variables = _vars(CLAUDE_WEB_SECRETS="enabled", CLAUDE_WEB_PRESET=preset)
-    rendered, today = _render(_flags(), variables), _render(TODAY, variables)
+PRESETS = ("economy", "balanced", "best")
 
-    assert (
-        _rendered_flag(rendered, "set-env-vars")
-        == f"{_rendered_flag(today, 'set-env-vars')},CLAUDE_WEB_PRESET={preset}"
-    )
-    assert _rendered_flag(rendered, "set-secrets").endswith("," + ",".join(NEW_SECRETS))
+
+@pytest.mark.parametrize(
+    "preset",
+    [
+        *PRESETS,
+        "Best",  # contains() ignores case: passed, and the app refuses it by name (a listed account gets Gemini)
+        "economy,FOO=bar",
+        "economy,CHAT_IDEAS=off",
+        "economy --no-allow-unauthenticated",
+        "economy best",
+        "economy\n",
+        " best",
+        "FOO=bar",
+        "'economy'",
+        '"economy"',
+        '["economy"]',
+        "   ",
+        "",
+        None,
+    ],
+)
+def test_enabled_passes_the_preset_only_when_it_is_one_of_the_three_names(preset):
+    # Anything else renders nothing, so a pasted or mistyped value cannot add a setting or a gcloud flag.
+    variables = _vars(CLAUDE_WEB_SECRETS="enabled", CLAUDE_WEB_PRESET=preset)
+    today = _render(TODAY, variables)
+    secrets, env = _rendered_flag(today, "set-secrets"), _rendered_flag(today, "set-env-vars")
+    passed = preset is not None and preset.casefold() in PRESETS
+    expected = today.replace(
+        f"--set-secrets={secrets} ", f"--set-secrets={secrets},{','.join(NEW_SECRETS)} ", 1
+    ).replace(f"--set-env-vars={env} ", f"--set-env-vars={env}{f',CLAUDE_WEB_PRESET={preset}' if passed else ''} ", 1)
+    assert expected != today
+
+    assert _render(_flags(), variables) == expected
 
 
 def test_the_list_and_the_key_are_secrets_named_with_latest_and_never_a_plain_setting():
@@ -240,6 +276,7 @@ def test_the_new_blocks_hold_no_value_only_names():
         "''",
         "',CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest,CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest'",
         "',CLAUDE_WEB_PRESET={0}'",
+        """'["economy","balanced","best"]'""",
     }
     assert set(re.findall(r"vars\.\w+", SECRETS_BLOCK + PRESET_BLOCK)) == {
         "vars.CLAUDE_WEB_SECRETS",
