@@ -235,10 +235,16 @@ def test_a_place_left_held_lapses_after_the_longest_turn(rows, counts, monkeypat
     assert _route().unavailable is None
 
 
-def test_two_messages_at_once_at_the_cap_minus_one_do_not_both_run(rows, counts) -> None:
+def test_two_messages_at_once_at_the_cap_minus_one_do_not_both_run(rows, counts, monkeypatch) -> None:
     _row(rows, daily_cap=3)
     counts.done = {uuid4(), uuid4()}
-    counts.pause = threading.Event()  # never set: each count read waits 0.2 s, holding the reader's lock
+    take = routing._Holds.take.__func__
+
+    def slow_take(cls, *args) -> None:
+        time.sleep(0.2)  # a wide window between the count and the hold: without the reader's lock both would pass
+        take(cls, *args)
+
+    monkeypatch.setattr(routing._Holds, "take", classmethod(slow_take))
     results: list[routing.RouteChoice] = []
     start = threading.Barrier(2)
 

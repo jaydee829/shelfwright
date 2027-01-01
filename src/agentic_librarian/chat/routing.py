@@ -305,6 +305,12 @@ class _Holds:
             return places
 
     @classmethod
+    def take(cls, user_id: UUID, turn_id: UUID, until: float) -> None:
+        """Hold a place for the turn (the caller holds the reader's lock and has counted)."""
+        with cls.lock:
+            cls.held_by.setdefault(user_id, {})[turn_id] = until
+
+    @classmethod
     def held(cls, user_id: UUID) -> set[UUID]:
         with cls.lock:
             return set(cls.held_by.get(user_id, {}))
@@ -351,8 +357,7 @@ def hold_turn(choice: RouteChoice, user_id: UUID) -> RouteChoice:
                 logger.warning("chat turn on a reader's own key stopped: the key's daily limit is reached")
                 return _stop("daily_cap", "daily_cap")
             turn_id = uuid4()
-            with _Holds.lock:
-                places[turn_id] = now + HOLD_SECONDS
+            _Holds.take(user_id, turn_id, now + HOLD_SECONDS)
     except Exception as error:  # noqa: BLE001 - the cap protects the reader's money: it fails closed
         logger.warning("own key routing could not count today's turns (%s); the turn stops", type(error).__name__)
         return _stop("key_state")
