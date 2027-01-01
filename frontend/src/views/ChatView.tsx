@@ -12,7 +12,7 @@ import { labelForActivity, type ActivityStep } from '../api/activityLabels'
 import ChatBookRows from '../components/ChatBookRows'
 import ChatOffer from '../components/ChatOffer'
 import ReplyModelLabel from '../components/ReplyModelLabel'
-import { chatOfferRetries } from '../lib/chatOffer'
+import { chatOfferWords } from '../lib/chatOffer'
 import { lastActiveLabel } from '../lib/lastActive'
 import { CompletedActivityTrail, LiveActivityTrail } from './ActivityTrail'
 import './ChatView.css'
@@ -24,6 +24,8 @@ interface Offer {
   message: string
   kind: string
   sentence: string
+  /** Set when the turn was on the reader's own Claude key (#192). */
+  keySource?: 'reader'
 }
 
 // Minimal, dependency-free inline markdown for assistant replies: **bold**, *italic* / _italic_,
@@ -77,7 +79,7 @@ export default function ChatView() {
   const inputRef = useRef<HTMLInputElement>(null)
   const stepId = useRef(0)
   const offerId = useRef(0)
-  const offerRetryRef = useRef<HTMLButtonElement>(null)
+  const offerRetryRef = useRef<HTMLElement | null>(null)
   // Set the moment a turn starts, before React re-renders with `sending`: two presses in the same
   // tick both see the old `canSend`, and only this stops the second from sending the message again.
   const turnLock = useRef(false)
@@ -181,7 +183,7 @@ export default function ChatView() {
       setMessages((m) => [...m, ...stopped, { role: 'user', content: text }, { role: 'assistant', content: '' }])
     }
     // Claude stopped before any tool and the reader may choose the standard model (ADR-148).
-    let stoppedWith: { kind: string; sentence: string } | undefined
+    let stoppedWith: { kind: string; sentence: string; keySource?: 'reader' } | undefined
     let reply = ''
     // The books this reply presented (#163). They arrive after the text, and every later
     // rewrite of the in-flight message must carry them, or the rows would vanish.
@@ -251,7 +253,7 @@ export default function ChatView() {
       onError: (detail, offered) => {
         // `!reply`: the server sends no text before an offer today; were it to stream text one day, a turn
         // that had begun to answer must end as a failed reply, not vanish under the offer.
-        if (offered && !reply) stoppedWith = { kind: offered.kind, sentence: detail }
+        if (offered && !reply) stoppedWith = { kind: offered.kind, sentence: detail, ...(offered.keySource && { keySource: offered.keySource }) }
         else fail(detail)
       },
       ...(standardReason && { standardModel: { reason: standardReason } }),
@@ -335,12 +337,11 @@ export default function ChatView() {
         {offer && (
           <ChatOffer
             key={offer.id}
-            sentence={offer.sentence}
-            canRetry={chatOfferRetries(offer.kind)}
+            words={{ ...chatOfferWords(offer.kind, offer.keySource), sentence: offer.sentence }}
             disabled={busy}
             onRetry={() => answerAgain(false)}
             onStandard={() => answerAgain(true)}
-            retryRef={offerRetryRef}
+            firstRef={offerRetryRef}
           />
         )}
         {sending && <LiveActivityTrail steps={liveSteps} />}

@@ -544,6 +544,8 @@ export interface ChatHandlers {
 export interface ChatOffer {
   /** The failure's kind, sent back with the request so the stored reply can say why. */
   kind: string
+  /** Set when the turn was on the reader's own Claude key (#192): the block then says "your key". */
+  keySource?: 'reader'
 }
 
 const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
@@ -564,10 +566,20 @@ const CHAT_ERROR_SENTENCES: Record<string, string> = {
   call_ceiling: 'The Librarian stopped because this reply was taking too much work. Try asking for less at once.',
 }
 
+// The same findings about a reader's own key (#192, plan section 5.6); every other kind reads as above.
+const READER_CHAT_ERROR_SENTENCES: Record<string, string> = {
+  key_invalid: `Anthropic did not accept your Claude key, ${STOPPED}`,
+  key_no_permission: `Your Claude key is not allowed to do this, ${STOPPED}`,
+  no_credit: `Anthropic says your Claude key has no credit left, ${STOPPED}`,
+  spend_limit: `Your Claude key has reached its spend limit, ${STOPPED}`,
+}
+
 /** The sentence a reader sees for a typed chat failure (#190), or undefined for a kind this client
  *  does not know, which then shows the server's own sentence as before. */
-export function chatErrorSentence(kind: unknown): string | undefined {
-  return typeof kind === 'string' && Object.hasOwn(CHAT_ERROR_SENTENCES, kind) ? CHAT_ERROR_SENTENCES[kind] : undefined
+export function chatErrorSentence(kind: unknown, keySource?: unknown): string | undefined {
+  if (typeof kind !== 'string') return undefined
+  if (keySource === 'reader' && Object.hasOwn(READER_CHAT_ERROR_SENTENCES, kind)) return READER_CHAT_ERROR_SENTENCES[kind]
+  return Object.hasOwn(CHAT_ERROR_SENTENCES, kind) ? CHAT_ERROR_SENTENCES[kind] : undefined
 }
 
 /** The browser's time zone by name, sent with each message so that "today" and "last night" are
@@ -917,9 +929,13 @@ function dispatchFrame(frame: string, handlers: ChatHandlers): void {
   } else if (event === 'activity') handlers.onActivity(text('kind'), text('detail'))
   else if (event === 'text') handlers.onText(text('text'))
   else if (event === 'error') {
+    const reader = payload.key_source === 'reader'
     if (payload.offer === 'standard_model' && typeof payload.kind === 'string')
-      handlers.onError(chatOfferSentence(payload.kind), { kind: payload.kind })
-    else handlers.onError(chatErrorSentence(payload.kind) ?? text('detail', GENERIC_CHAT_ERROR))
+      handlers.onError(chatOfferSentence(payload.kind, payload.key_source), {
+        kind: payload.kind,
+        ...(reader && { keySource: 'reader' as const }),
+      })
+    else handlers.onError(chatErrorSentence(payload.kind, payload.key_source) ?? text('detail', GENERIC_CHAT_ERROR))
   }
   else if (event === 'answered_by') {
     if (typeof payload.provider === 'string' && typeof payload.model === 'string') {
