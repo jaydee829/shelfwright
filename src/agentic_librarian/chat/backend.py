@@ -201,7 +201,8 @@ class ChatBackendError(Exception):
 
 # Module and class are named, not imported, so loading this module never loads ADK or the
 # agents; the evaluation harness relies on that.
-# `claude` is opened only for a route `chat.routing.web_route` made (an allow-listed account) or the eval's opener.
+# `claude` is opened only for a route `chat.routing.web_route` made (an allow-listed account, or a reader's own key
+# switched on, GH #192) or the eval's opener.
 _BACKENDS: dict[str, tuple[str, str]] = {
     "gemini": ("agentic_librarian.agents.gemini_chat", "GeminiChatBackend"),
     "claude": ("agentic_librarian.agents.claude_chat", "ClaudeWebChatBackend"),

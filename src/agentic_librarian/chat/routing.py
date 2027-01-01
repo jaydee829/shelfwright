@@ -36,8 +36,9 @@ nothing for anyone else.
 Anything raised before the reader is known to be on the list is Gemini: a routing fault must never cost an ordinary
 reader the turn. Raised after it, the choice is `unavailable` (`routing_failed`). Logs name a reason and a count, never
 the list, an entry, the reader's id, a setting's value or the key; only the key's presence is read here. Standard
-library and `core.claude_models` only: with the list empty nothing of the Claude route is loaded (a fresh-process test
-measures it).
+library and `core.claude_models` at import; `api.claude_key` (the reader's row) and `core.budgets` (the own-key count)
+only inside the own-key steps, with the gate on. Never the key store: this module opens no key. With the list empty and
+the gate off nothing of the Claude route is loaded (fresh-process tests measure it).
 """
 
 from __future__ import annotations

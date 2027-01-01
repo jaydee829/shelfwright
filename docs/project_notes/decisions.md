@@ -12010,3 +12010,128 @@ abuse).
   not on a price list; whether it refuses an organization-scoped key is unknown, so slice 3's first turn must handle
   that.
 - The SDK logs a failed request with its traceback at DEBUG; production does not run at DEBUG (ADR-139's operator rule).
+
+### ADR-151: A reader's own Claude key answers their web turn when it is switched on, working and under its cap; every refusal is decided from the row and the counts before the key is opened, and the key is opened last, once, for the session's reader (GH #192 slice 3, 2026-12-31)
+
+**Context:**
+- Slice 3 of `docs/superpowers/plans/2026-12-31-own-claude-key.md` (section 2 "S3", section 5, 4.5); the owner's decisions
+  of 31 Dec: no other model answers without the reader's press (a marked key, the reader's cap and the bound of 200 stop
+  and ask, with a new offer kind `daily_cap`); no pilot (`CLAUDE_OWN_KEYS` unset is off for every account, `enabled` on
+  for every account; the allow-list's app-key route stays, a key switched on wins); presets Economy and Balanced,
+  default Balanced; own-key turns outside the free limit, bound 200, cap 1 to 200 (default 30). Builds on ADR-148
+  (stop and ask), ADR-149 (the store), ADR-150 (the rows and the mark). No migration: `usage.turn_id` and the key's
+  columns exist since `f9a0b1c2d3e4`; `messages.key_source` since `e8f9a0b1c2d3`.
+
+**Decision — the order (no KMS call and no Anthropic call before it is needed):**
+1. Gate off: `web_route` reads the gate and nothing else of a key; the endpoint checks the free limit **before** routing,
+   exactly as today (so a listed account over the limit writes no routing line, as today).
+2. Gate on: the reader's `anthropic` row by slice 2's column-explicit status read (`api.claude_key.rows.read`, never
+   the ciphertext). No row, or switched off: the steps of ADR-144/148 decide (an allow-listed account keeps the app's key).
+3. Marked not working: stop at routing with the stored kind (`key_marked`; a stored reason that is not one of the four
+   key findings stops as `unavailable`).
+4. A preset that is not offered (`best`, anything else) stops (`key_state`); a setting the Claude route refuses
+   (`ANTHROPIC_LOG` and the others of `route_setting_problems`) stops (`settings`); a failed warm-up stops (`warm_failed`).
+5. Otherwise `Route("claude", "reader", models=<the preset's>)`. The standard-model press is applied here
+   (`chosen_standard`: any own-key choice, running or stopped, becomes `STANDARD_CHOICE`).
+6. `routing.hold_turn`, after the press: today's own-key turns = the distinct `turn_id`s of today's (UTC) `reader`
+   usage rows of the reader (`budgets.own_key_turn_ids_today`) united with the turns holding a place on this instance; at
+   `min(cap, 200)` the turn stops (`daily_cap`); under it a fresh turn id holds a place, and the plan takes that id.
+7. The free limit (`chat_turn_allowed(..., leave_out_own_key_turns=True)`) for every choice but a reader's own key
+   (running or stopped: a stop costs nothing and tells the truth about the key); own-key turns never meet it.
+8. The Claude backend opens the key last: models and settings checked first, then, in a worker thread within
+   `OPEN_KEY_SECONDS` (10 s), the row's ciphertext (`rows.sealed`) and `default_store().open(...)`, only when the
+   request's reader is the turn's signed-in reader (`as_user`, set from the session). The store pins the KMS loggers
+   when it builds its client and then asks `logging_unsafe()` (ADR-149), so a root logger at DEBUG does not refuse a
+   first turn (slice 2's review finding; pinned by a test with the loggers unpinned and the root at DEBUG). The turn
+   does not ask the store anything before this point, so it needs no `logging_unsafe_after_pin()` of its own.
+
+**Decision — what each outcome writes:**
+- **Answered:** frames as any Claude turn plus `answered_by` `{anthropic, <the preset's Librarian>, reader, null}`; the
+  reader message stored with `key_source = reader` (new: `append_message(key_source=)`, a labelled INSERT in the same
+  savepoint as ADR-146's, only for such a message); the reply with ADR-146's four columns; every usage row
+  `key_source = reader` with the turn's `turn_id` (set by `record_llm_call` from the turn's context only for `reader`
+  rows, so every other row's INSERT names no `turn_id`); `chat_route` `why=own_key`. No mark is written on success.
+- **Stopped at routing** (marked, `daily_cap`, `key_state`, `settings`, `warm_failed`): the plan's route is
+  `READER_STOP_ROUTE` (`claude`/`reader`, no models) with `unavailable` and `stop_kind`; `run_turn` raises
+  `ChatBackendError(stop_kind or "unavailable")` before anything is opened; the error frame
+  `{detail, kind, offer: standard_model, key_source: reader}`; nothing stored, no usage row, no KMS call, no
+  Anthropic call, no place held; `chat_route` `provider=none`, `why=own_key:<reason>`.
+- **Failed on the reader's route:** ADR-148's table unchanged (offer before any tool for an offered kind, none after,
+  none for `refused`), plus `key_source: reader` on the frame. A failure with one of the four key findings
+  (`key_invalid`, `key_no_permission`, `no_credit`, `spend_limit`), before **or** after a tool (the plan's 5.5), marks the
+  key with slice 2's `rows.mark`, whose WHERE names the ciphertext this turn opened: a key replaced or removed during the
+  turn is not matched and keeps its own state (a warning says so). `rate_limited`, `provider_busy`, `provider_error`,
+  `call_ceiling`, `refused` and `unavailable` never mark. The mark is written in a worker thread before the error is
+  raised (the plan said "after the stream's error frame"; before it, the ciphertext needs to travel nowhere, and the
+  frame waits only for one primary-key UPDATE), failing open.
+- **A key that cannot be opened** (no row any more, the row's read fails, `logging_unsafe`, `not_configured`, KMS down,
+  a binding or key-name mismatch, a failed integrity check, the 10 s passed): `unavailable` with the offer and
+  `key_source: reader`; **not marked** (the plan is silent and ADR-150 left it open: each is Shelfwright's side, or an
+  operator's, failing, not the key; a key that can never be opened keeps "working" and stops every turn as
+  `unavailable` until the reader replaces it). The app's key is never used for a reader's route, in any path.
+- **"Answer with the standard model"** after any own-key stop: Gemini's route as ADR-148 (the stored reply's
+  `fallback_reason` is the kind, `daily_cap` now among `OFFER_KINDS`); it counts against the free limit; nothing about
+  the key changes; no count, no KMS call.
+
+**Decision — time and the key's life:**
+- What opening the key took comes off the turn's `WEB_TURN_SECONDS` (`replace(limits, turn_seconds=240 - spent)`), so
+  open plus turn stays within the 240 s ADR-147 and the plan of 31 Dec set under Cloud Run's 300 s; ADR-147's web and
+  search limits are untouched. A KMS thread that outlives its 10 s is left to finish (a thread cannot be stopped); its
+  result is dropped.
+- The key is a `ReaderKey` on the conversation only, revealed where `turn_clients` builds the turn's two pinned clients
+  (ADR-139's; no second client), dropped when `asend` ends and on `close`. It is never on the route, the request, the
+  plan, the ADK session, a ContextVar, a log, a usage row, a frame, an error or the `chat_route` line. Only
+  `agents/claude_chat.py` joins the store's import pin (`NAMING_NOW`); routing never names the store.
+- The warm-up also runs with the gate on (the Claude route's modules, not the store, not KMS).
+
+**Count races:** the plan accepted "two turns started at cap minus one both run" as a residual; the brief of this slice
+asked that they must not. Built: the count and the hold happen under one lock per reader (`_Holds.lock_for`), so on
+one instance the second message sees the first's place and stops. A place is given back when the stream ends
+(`stream.sse_turn`'s `finally`, after the turn's task is done), when the plan cannot be made, and otherwise lapses
+after `HOLD_SECONDS` (300 s). A turn that made a call counts by its usage rows from then on; one that made none is not
+counted.
+
+**Pinned by:** `test_own_key_routing.py` (every row of 5.2; the gate's eight non-values read nothing; one query for a
+reader without a row; the cap and the bound at each edge; a turn in flight counted once, not twice, after its first row;
+two messages at once at the cap minus one on threads with the window between count and hold widened — the lock-free
+mutation fails it; two readers do not wait for each other; faults before and after the row; logs name no reader).
+`test_api_chat_own_key.py` (through `/api/chat`: the whole answered turn and every side effect; every ADR-148 kind before
+and after a tool with and without the mark; marked and cap stops with zero KMS and zero Anthropic calls; the
+standard-model press; switch off takes effect next message; nine ways a key cannot be opened, none marked, none on the
+app's key; a key replaced mid-turn keeps its state, a key removed mid-turn lets the turn finish; the time taken off the
+turn; a timeout; another reader's key never opened; the eval's backend still refuses the route; the canary on six paths
+in no log record at DEBUG, stdout, stderr, frame, stored message, usage row, span, error walk or the key's row; with the
+gate unset a reader with a key switched on gets the same frames, routes, stored rows, usage rows, logs and stdout as a
+reader without one, the free limit before routing, no row, KMS or count touched; a fresh process loads no store, KMS or
+SDK with the gate unset, and with it on the route but still no store or KMS). `test_own_key_counts.py` (the SQL compiled
+for Postgres: today's count unchanged, the free count's filter, the distinct turn ids; `turn_id` only on `reader` rows
+inside a turn; the labelled reader message). `test/integration/test_own_key_turn_db.py` (CI only: the count, the free
+count with a chosen standard turn, the grounded budget ignoring `reader` rows).
+
+**Mutations run** (each fails a test): marking every kind; ignoring the mark at routing; `turn_id` on every row; no
+`let_go`; no `key_source` on the frame; the app's key for a reader's route; the free limit on an own-key turn; no
+signed-in-reader check; the count ignoring held places; hold without the reader's lock (survived the first race test;
+the test was changed until it failed).
+
+**Rejected:** marking a key the store could not open (our side's fault); reading the row once and the count in the
+same routing call before the press (would count a standard-model request and hold a place it then drops); a database
+reservation row (no schema change in this slice; the in-process hold bounds one instance); counting calls instead of
+turns.
+
+**Residuals:**
+- Cross-instance: the hold is per instance. With `--max-instances=2`, two messages at the cap minus one that land on
+  different instances can both run (at most one turn over per extra instance). Anthropic's spend limit stays the hard
+  stop (Settings says so, S4).
+- A turn cut off before any call returned writes no row and does not count; a helper request still in flight when the
+  turn ends may write its row after the place was given back (a short window in which a further message may pass).
+- The day is UTC (as the free limit's), not the reader's date.
+- A fault reading the row is today's route (the plan's row 6): a reader whose key is on is then answered as a reader
+  without one (Gemini, or the app's key for a listed account) without being asked. Open question for the owner.
+- A mark is not cleared by a successful turn (the plan's 5.5 names it; a marked key never reaches a turn, and a success
+  racing a mark written by a concurrent failure could clear a true finding). Try again and Replace clear it (S2).
+- An organization-scoped key (plan section 10) is handled as whatever kind Anthropic's answer maps to; if that is
+  `key_no_permission` it marks, if it is a 400 `provider_error` it does not.
+- ADR-149's and ADR-139's residuals stand: the plaintext lives in the clients' fields and in memory until collected;
+  an error reporter that renders frame locals stays forbidden.
+- Not executed locally: the `db_integration` tests (CI is their first run) and the full unit suite (CI is the gate;
+  this host ran each touched test file on its own). Not run against real KMS or Anthropic.
