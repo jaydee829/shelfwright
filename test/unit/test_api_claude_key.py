@@ -691,3 +691,84 @@ def test_the_limit_holds_under_fifty_threads_at_once() -> None:
     finally:
         sys.setswitchinterval(interval)
     assert taken.count(True) == 5 and len(taken) == 50
+
+
+# --- The sign-in's own answers pass through the route class (the real dependency, chained as in production) ----------
+
+
+@pytest.fixture
+def real_sign_in(harness: Harness, monkeypatch):
+    """The real `get_current_user`, with Firebase's verifier stubbed: its failures are chained (`from e`)."""
+    from agentic_librarian.api import auth
+
+    harness.sign_in(None)
+    return monkeypatch, auth
+
+
+def _verifier_raising(error: Exception):
+    def verify(token: str) -> dict:
+        raise error
+
+    return verify
+
+
+@pytest.mark.parametrize("method, url, body", ROUTES, ids=[f"{m}:{u.rsplit('/', 1)[-1]}" for m, u, _ in ROUTES])
+@pytest.mark.parametrize(
+    "case, status, detail",
+    [
+        ("invalid", 401, "Invalid or expired credentials."),  # auth.py: ValueError / InvalidIdTokenError
+        ("unexpected", 401, "Invalid or expired credentials."),  # auth.py: any other failure
+        ("certificates", 503, "Authentication service unavailable."),  # auth.py: CertificateFetchError
+    ],
+)
+def test_a_failed_sign_in_keeps_its_own_status_and_body_on_every_route(
+    harness: Harness, real_sign_in, method, url, body, case, status, detail
+) -> None:
+    from firebase_admin import auth as firebase_auth
+
+    monkeypatch, auth = real_sign_in
+    error = {
+        "invalid": ValueError("malformed token"),
+        "unexpected": RuntimeError("SDK surprise"),
+        "certificates": firebase_auth.CertificateFetchError("no certs", cause=None),
+    }[case]
+    monkeypatch.setattr(auth, "_verify_token", _verifier_raising(error))
+
+    response = harness.client.request(method.upper(), url, json=body, headers={"Authorization": "Bearer t"})
+
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}
+    assert harness.rows.calls == [] and harness.kms.calls == [] and harness.wire.sent == []
+
+
+@pytest.mark.parametrize("method, url, body", ROUTES, ids=[f"{m}:{u.rsplit('/', 1)[-1]}" for m, u, _ in ROUTES])
+def test_an_account_that_was_not_invited_keeps_its_403_on_every_route(
+    harness: Harness, real_sign_in, method, url, body
+) -> None:
+    from unittest.mock import MagicMock
+
+    monkeypatch, auth = real_sign_in
+    monkeypatch.setattr(auth, "_verify_token", lambda token: {"uid": "u1", "email": "", "email_verified": False})
+    monkeypatch.setenv("SIGNUP_MODE", "invite")
+    manager = MagicMock()
+    session = manager.get_session.return_value.__enter__.return_value
+    session.query.return_value.filter.return_value.first.return_value = None
+    monkeypatch.setattr(auth, "db_manager", manager)
+
+    response = harness.client.request(method.upper(), url, json=body, headers={"Authorization": "Bearer t"})
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "This account has not been invited."}
+
+
+def test_fastapis_own_body_parse_failure_is_still_the_one_the_route_class_replaces(harness: Harness) -> None:
+    """The route class replaces exactly FastAPI's body-parsing 400 (its detail read from fastapi/routing.py). A FastAPI
+    that rewords it fails here, instead of letting the chained body through unnoticed."""
+    import inspect
+
+    import fastapi.routing
+
+    assert f'detail="{claude_key.FASTAPI_BODY_PARSE_DETAIL}"' in inspect.getsource(fastapi.routing)
+    response = harness.client.put(URL, content=b'{"api_key": "abc\xff"}', headers={"Content-Type": "application/json"})
+    assert response.status_code == 400
+    assert response.json() == {"detail": {"code": "invalid_request", "message": "The request could not be read."}}

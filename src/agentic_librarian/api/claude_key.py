@@ -88,6 +88,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+# FastAPI's words for a body it could not parse (fastapi/routing.py, `get_request_handler`, read in 0.166.0); pinned by a
+# test against the installed source, so a FastAPI that rewords it fails that test.
+FASTAPI_BODY_PARSE_DETAIL = "There was an error parsing the body"
+
+
+def _is_body_parse_failure(error: StarletteHTTPException) -> bool:
+    """Exactly FastAPI's body-parsing 400: its status, its detail, and chained from what it could not parse. Anything
+    else chained, such as the sign-in's `HTTPException(401 | 503) from e`, is not this."""
+    return error.status_code == 400 and error.detail == FASTAPI_BODY_PARSE_DETAIL and error.__cause__ is not None
+
+
 class _NoEchoRoute(APIRoute):
     """A route whose request-validation errors (a wrong type, a missing or extra field, malformed JSON) and body-parsing
     failures are answered with a fixed body here, so nothing that holds the body reaches the app's handlers.
@@ -95,8 +106,9 @@ class _NoEchoRoute(APIRoute):
     FastAPI's default 422 quotes the offending input, and its `RequestValidationError` for malformed JSON carries the
     whole body (`body=`). A body that is not UTF-8 is FastAPI's fixed 400 "There was an error parsing the body", raised
     `from` the `UnicodeDecodeError`, whose `.object` is the whole body. Both are caught here and dropped; the response is
-    built after the `except` block, so it is chained to nothing and no frame keeps the error. The routes' own
-    `HTTPException`s are raised `from None` (no cause), so they pass through as they are."""
+    built after the `except` block, so it is chained to nothing and no frame keeps the error. Only that exact failure
+    is replaced (`_is_body_parse_failure`); every other `HTTPException`, the sign-in dependency's chained 401 and 503
+    included, passes through with its own status and body."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         original = super().get_route_handler()
@@ -108,9 +120,9 @@ class _NoEchoRoute(APIRoute):
             except RequestValidationError:
                 status = 422
             except StarletteHTTPException as error:  # FastAPI raises Starlette's class for a body it cannot parse
-                if error.__cause__ is None:
-                    raise  # one of the routes' own answers
-                status = 400  # FastAPI's body-parsing failure, chained from what it could not parse
+                if not _is_body_parse_failure(error):
+                    raise  # the routes' own answers, the sign-in's 401/403/503 (chained or not): untouched
+                status = 400
             return JSONResponse(status_code=status, content={"detail": _INVALID_REQUEST})
 
         return handler

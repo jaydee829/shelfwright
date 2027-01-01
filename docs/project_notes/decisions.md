@@ -11960,8 +11960,10 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
   its `INSERT ... RETURNING` wrote, with no second read.
 - **The route class** also answers a body it cannot parse (not UTF-8: FastAPI raises Starlette's `HTTPException` 400
   `from` the `UnicodeDecodeError`, whose `.object` is the whole body) with the same fixed body, built after the
-  `except` block, so nothing holding the body reaches the app's handlers. The routes' own refusals are raised
-  `from None` and pass through unchanged. A failed request's error kind is never read as `ok`: only the failure words
+  `except` block, so nothing holding the body reaches the app's handlers. Only that exact failure is replaced (status
+  400, FastAPI's detail "There was an error parsing the body", pinned against the installed source, and a cause);
+  every other `HTTPException` passes through with its own status: the routes' refusals, and the sign-in dependency's
+  401 and 503, which are chained (`from e`) in `api/auth.py`. A failed request's error kind is never read as `ok`: only the failure words
   pass, anything else is `provider_error`.
 - **Failures:** the key store's refusals (`not_configured`, `logging_unsafe`, KMS, integrity) and database errors are a
   503 "Shelfwright cannot store a key right now" and a warning naming the reason or the error's class.
