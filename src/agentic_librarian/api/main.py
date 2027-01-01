@@ -120,7 +120,7 @@ async def lifespan(app: FastAPI):
     imports_api.set_db_manager(shared)
     availability_api.set_db_manager(shared)
     libraries_api.set_db_manager(shared)
-    claude_key_api.set_db_manager(shared)
+    claude_key_api.set_rows(claude_key_api.PostgresRows(shared))
     to_read_api.set_db_manager(shared)
     pitches_api.set_db_manager(shared)
     # GH #102: the in-process chat tools (mcp/server), the enrichment paths

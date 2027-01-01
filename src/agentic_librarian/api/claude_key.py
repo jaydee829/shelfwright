@@ -282,13 +282,10 @@ rows: Rows = PostgresRows()
 
 
 def set_rows(new_rows: Rows) -> None:
-    """Test seam, and the shared pool's (as `set_db_manager` elsewhere)."""
+    """Test seam, and how the API's start-up hands this module the shared pool (`PostgresRows(shared)`). Deliberately
+    not a `set_db_manager`: the eval swaps every such module onto its own database, and it never touches reader keys."""
     global rows
     rows = new_rows
-
-
-def set_db_manager(manager: DatabaseManager) -> None:
-    set_rows(PostgresRows(manager))
 
 
 # --- The rate limit -------------------------------------------------------------------------------------------------

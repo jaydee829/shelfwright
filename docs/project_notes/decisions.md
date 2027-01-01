@@ -11958,6 +11958,9 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
 - **Imports:** the key store and the check are imported inside the handlers, so importing the API loads neither nor the
   Anthropic SDK (slice 1's and stage 4's fresh-process tests still hold). The source pin's allow-list gains
   `agents/claude_key_check.py` (it takes a `ReaderKey`, never opens one).
+- **The pool:** start-up hands the module the shared pool with `set_rows(PostgresRows(shared))`, deliberately not a
+  `set_db_manager`, which the eval would swap onto its own database (`evals.suite.DB_MANAGER_MODULES`); the eval never
+  touches reader keys.
 
 **Pinned by** `test_api_claude_key.py` (every route, refusal and side effect on an in-memory table, the strict fake KMS
 and a scripted wire under the real pinned client; the SQL compiled for Postgres), `test_claude_key_leaks.py` (a canary
