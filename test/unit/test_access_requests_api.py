@@ -390,13 +390,35 @@ def test_get_for_a_decided_request_shows_the_outcome_and_offers_no_form(store, s
     assert "decide" not in store.names()
 
 
+def _assert_names_nobody(r) -> None:
+    # The page's style tag carries a random nonce. Searched with it in, "Ada" was found inside a nonce once
+    # ("...ZAdaw...") and stopped a deploy; the nonce is taken out before the request's fields are looked for.
+    shown = re.sub(r'nonce="[^"]*"', "", r.text)
+    assert 'nonce="' in r.text and "nonce" not in shown
+    for field in ("Ada", "Lovelace", "ada@example.com"):
+        assert field not in shown
+
+
+def test_the_nonce_is_left_out_when_a_page_is_searched_for_the_request():
+    class _Page:
+        text = '<style nonce="PxtfIqWhmZAdawWWmmJ52Q">p{}</style><h1>This link has expired</h1>'
+
+    _assert_names_nobody(_Page())
+
+    class _Leaks:
+        text = '<style nonce="abc">p{}</style><p>Ada Lovelace</p>'
+
+    with pytest.raises(AssertionError):
+        _assert_names_nobody(_Leaks())
+
+
 def test_tampered_token_reveals_nothing_about_the_request(store):
     store.request = _request()
     token = _token(store.request.id, "decline").replace(".decline.", ".approve.")
     for r in (client.get(DECISION, params={"t": token}), client.post(DECISION, data={"t": token})):
         assert r.status_code == 400
         _assert_hardened(r)
-        assert "Ada" not in r.text and "ada@example.com" not in r.text
+        _assert_names_nobody(r)
     assert store.calls == []  # not even a lookup
 
 
@@ -405,7 +427,8 @@ def test_expired_token_is_410_and_reveals_nothing(store):
     token = _token(store.request.id, now=1_000_000_000)
     for r in (client.get(DECISION, params={"t": token}), client.post(DECISION, data={"t": token})):
         assert r.status_code == 410
-        assert "expired" in r.text and "Ada" not in r.text
+        assert "expired" in r.text
+        _assert_names_nobody(r)
     assert store.calls == []
 
 
