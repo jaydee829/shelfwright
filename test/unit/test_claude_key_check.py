@@ -170,3 +170,61 @@ def test_the_seam_builds_the_client_when_none_is_given(monkeypatch) -> None:
 
     assert check_key(ReaderKey(CANARY)).outcome == "ok"
     assert len(wire.sent) == 1
+
+
+# --- After the security review ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key", ["sk-ant-admin01-made-up", "sk-ant-admin02-made-up", "sk-ant-admin99-x", "sk-ant-admin"]
+)
+def test_every_admin_key_shape_is_refused_before_any_request(key: str) -> None:
+    wire = Wire()
+    assert check_key(ReaderKey(key), http_client=wire.client()) == KeyCheck("admin_key")
+    assert wire.sent == []
+
+
+def test_a_key_that_only_resembles_the_admin_prefix_is_checked() -> None:
+    wire = Wire(httpx2.Response(200, json=MODELS_PAGE))
+    assert check_key(ReaderKey("sk-ant-api03-admin-made-up"), http_client=wire.client()).outcome == "ok"
+    assert len(wire.sent) == 1
+
+
+def test_the_ten_second_limit_reaches_the_client_and_the_request(monkeypatch) -> None:
+    from agentic_librarian.agents import claude_helper
+
+    seen: dict = {}
+
+    class Models:
+        def list(self, **kwargs):
+            seen["list"] = kwargs
+
+    class Client:
+        models = Models()
+
+        def close(self) -> None:
+            seen["closed"] = True
+
+    def make_client(api_key, **kwargs):
+        seen["make_client"] = kwargs
+        return Client()
+
+    monkeypatch.setattr(claude_helper, "make_client", make_client)
+
+    assert check_key(ReaderKey(CANARY)).outcome == "ok"
+    assert claude_key_check.CHECK_SECONDS == 10.0
+    assert seen["make_client"]["timeout"] == 10.0
+    assert seen["list"] == {"limit": 1, "timeout": 10.0}
+    assert seen["closed"] is True
+
+
+def test_an_error_kind_the_check_does_not_know_never_reads_as_ok(monkeypatch) -> None:
+    from agentic_librarian.agents import claude_client
+
+    monkeypatch.setattr(claude_client, "error_kind", lambda error: ("ok", 200))
+    wire = Wire(_error(418, "teapot_error"))
+    assert _run(wire) == KeyCheck("provider_error", 200)
+
+    monkeypatch.setattr(claude_client, "error_kind", lambda error: ("a_kind_from_the_future", 499))
+    wire = Wire(_error(499, "future_error"))
+    assert _run(wire) == KeyCheck("provider_error", 499)

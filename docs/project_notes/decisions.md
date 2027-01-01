@@ -11953,6 +11953,16 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
   switch is changed only by `PATCH`; a mark is set only for a finding about the key and cleared by a successful check.
 - **Rate limit:** 5 checks (save and try again together) per account per 10 minutes, in process; refusals before the
   check (malformed, Admin, no key) are not counted.
+- **Order (after the security review):** a save asks for the key store and `logging_unsafe()` before it takes a slot,
+  so a service that cannot store a key sends nothing to Anthropic and cannot serve as a validity oracle (503, no slot,
+  no request). KMS being down is known only when the key is sealed, after the check; that stays. Try again opens the
+  key first and takes its slot only after a successful open, right before the check. The save answers from the row
+  its `INSERT ... RETURNING` wrote, with no second read.
+- **The route class** also answers a body it cannot parse (not UTF-8: FastAPI raises Starlette's `HTTPException` 400
+  `from` the `UnicodeDecodeError`, whose `.object` is the whole body) with the same fixed body, built after the
+  `except` block, so nothing holding the body reaches the app's handlers. The routes' own refusals are raised
+  `from None` and pass through unchanged. A failed request's error kind is never read as `ok`: only the failure words
+  pass, anything else is `provider_error`.
 - **Failures:** the key store's refusals (`not_configured`, `logging_unsafe`, KMS, integrity) and database errors are a
   503 "Shelfwright cannot store a key right now" and a warning naming the reason or the error's class.
 - **Imports:** the key store and the check are imported inside the handlers, so importing the API loads neither nor the
@@ -11974,9 +11984,16 @@ body by hand (loses the model's typing); counting refused saves against the limi
 abuse).
 
 **Residuals:**
-- Whether listing models refuses an organization-scoped key is not known; if it does not, the first turn finds it
-  (slice 3). Listing models is read-only metadata; its being free of charge is read from the API's description, not a
-  price list.
-- The rate limit is per process (two instances: at most 10 checks in 10 minutes per account) and restarts with the
-  instance.
+- The save and try-again routes tell a signed-in member whether a key is valid: 5 tries per 10 minutes per instance
+  (10 with two instances; the count starts again on a restart or a new revision). A member can also save a key that is
+  not theirs and, from slice 3, spend on it. This is inherent to bringing your own key; it is bounded by invite-only
+  sign-up and the limit.
+- A stored key that can never be opened (a binding mismatch, an integrity failure, another KMS key name) keeps its
+  "working" mark; try again answers 503 each time until the reader replaces the key. Whether a turn marks such a key
+  is open, for slice 3 to decide.
+- A key sent in a query string or a path by a broken client would be in the request log (Cloud Run logs URLs). The
+  routes ignore query strings, and the frontend never sends one.
+- What is not known about Anthropic: that `GET /v1/models` is free rests on its description as read-only metadata,
+  not on a price list; whether it refuses an organization-scoped key is unknown, so slice 3's first turn must handle
+  that.
 - The SDK logs a failed request with its traceback at DEBUG; production does not run at DEBUG (ADR-139's operator rule).

@@ -281,17 +281,18 @@ def test_a_key_anthropic_accepts_without_credit_is_saved_and_marked(harness: Har
     assert response.json()["status"] == "not_working" and response.json()["status_reason"] == reason
 
 
-@pytest.mark.parametrize("cause", ["logging_unsafe", "not_configured", "kms_failed"])
-def test_a_key_store_that_refuses_is_a_plain_503_and_a_warning_naming_the_reason(
+@pytest.mark.parametrize("cause", ["not_configured", "logging_scope", "grpc_trace"])
+def test_a_save_when_nothing_can_be_stored_sends_nothing_to_anthropic_and_takes_no_slot(
     harness: Harness, monkeypatch, caplog, cause
 ) -> None:
-    if cause == "logging_unsafe":
-        monkeypatch.setenv("GRPC_TRACE", "secure_endpoint")
-    elif cause == "not_configured":
+    """Otherwise the route would be a validity oracle on a service that stores nothing: a bad key 422, a good one 503."""
+    if cause == "not_configured":
         claude_keys.set_default_store(None)
         monkeypatch.delenv("KMS_KEY_NAME", raising=False)
+    elif cause == "logging_scope":
+        monkeypatch.setenv("GOOGLE_SDK_PYTHON_LOGGING_SCOPE", "google")
     else:
-        harness.kms.fail_with = RuntimeError("KMS is down")
+        monkeypatch.setenv("GRPC_TRACE", "secure_endpoint")
     caplog.set_level(logging.WARNING)
 
     response = harness.client.put(URL, json={"api_key": CANARY})
@@ -300,8 +301,22 @@ def test_a_key_store_that_refuses_is_a_plain_503_and_a_warning_naming_the_reason
     assert response.json()["detail"] == {
         "code": "store_unavailable", "message": "Shelfwright cannot store a key right now. Try again later."
     }  # fmt: skip
-    assert harness.row() is None
-    assert f"the key store refused to seal ({cause})" in caplog.text
+    assert harness.wire.sent == [] and harness.kms.calls == [] and harness.row() is None
+    assert not claude_key.check_limit._seen.get(READER)
+    reason = "not_configured" if cause == "not_configured" else "logging_unsafe"
+    assert f"the key store cannot take a key ({reason})" in caplog.text
+
+
+def test_a_kms_that_fails_at_seal_time_is_a_plain_503_after_the_check(harness: Harness, caplog) -> None:
+    """KMS being down is known only when the key is sealed, after the check: that order stays."""
+    harness.kms.fail_with = RuntimeError("KMS is down")
+    caplog.set_level(logging.WARNING)
+
+    response = harness.client.put(URL, json={"api_key": CANARY})
+
+    assert response.status_code == 503 and response.json()["detail"]["code"] == "store_unavailable"
+    assert harness.row() is None and len(harness.wire.sent) == 1
+    assert "the key store refused to seal (kms_failed)" in caplog.text
 
 
 def test_a_database_failure_is_a_plain_503(harness: Harness, caplog) -> None:
@@ -450,6 +465,18 @@ def test_try_again_when_the_key_cannot_be_opened_is_a_503_and_changes_no_mark(ha
     assert response.status_code == 503 and response.json()["detail"]["code"] == "store_unavailable"
     assert harness.row() == before and harness.wire.sent == []
     assert "refused to open (key_name_mismatch)" in caplog.text
+    assert not claude_key.check_limit._seen.get(READER)  # no slot for a key that could not be opened
+
+
+def test_try_again_when_logging_is_unsafe_takes_no_slot_and_sends_nothing(harness: Harness, monkeypatch) -> None:
+    before = harness.seed(READER)
+    monkeypatch.setenv("GRPC_TRACE", "tcp")
+
+    response = harness.client.post(URL + "/check")
+
+    assert response.status_code == 503 and response.json()["detail"]["code"] == "store_unavailable"
+    assert harness.row() == before and harness.wire.sent == []
+    assert not claude_key.check_limit._seen.get(READER)
 
 
 def test_try_again_without_a_key_is_404_without_a_count(harness: Harness) -> None:
@@ -548,7 +575,7 @@ def test_the_save_is_one_insert_that_on_conflict_overwrites_the_key_columns_only
     sql, params = _sql(claude_key.save_statement(READER, ciphertext=b"c", kms_key_name=KEY_NAME, hint="4f2a",
                                                   status="working", reason=None, at=at))  # fmt: skip
     assert sql.startswith("INSERT INTO user_credentials")
-    head, update = sql.split("ON CONFLICT (user_id, vendor) DO UPDATE SET ")
+    head, update = sql.split(" RETURNING ")[0].split("ON CONFLICT (user_id, vendor) DO UPDATE SET ")
     assert sorted(part.split(" = ")[0] for part in update.split(", ")) == sorted(
         ["encrypted_key", "kms_key_name", "key_hint", "status", "status_reason", "status_at", "updated_at"]
     )
@@ -584,3 +611,83 @@ def test_remove_deletes_only_the_readers_anthropic_row() -> None:
 def test_the_reader_key_type_is_what_the_endpoint_seals() -> None:
     """Guards the import the handler makes: the store's own type, so the binding and the leak rules apply."""
     assert claude_keys.ReaderKey is ReaderKey
+
+
+# --- After the security review ----------------------------------------------------------------------------------------
+
+
+def test_every_route_of_the_router_answers_its_own_validation_errors() -> None:
+    """A route added later without the no-echo class fails here. (FastAPI 0.166 serves an included router through a
+    wrapper of its own, `_IncludedRouter`, so the app's list does not show these routes; the leak tests drive the
+    mounted routes through the app.)"""
+    assert [(route.path, sorted(route.methods)) for route in claude_key.router.routes] == [
+        ("/me/claude-key", ["GET"]), ("/me/claude-key", ["PUT"]), ("/me/claude-key", ["PATCH"]),
+        ("/me/claude-key/check", ["POST"]), ("/me/claude-key", ["DELETE"]),
+    ]  # fmt: skip
+    assert all(type(route) is claude_key._NoEchoRoute for route in claude_key.router.routes)
+
+
+def test_the_ciphertext_read_is_by_reader_and_vendor() -> None:
+    sql, params = _sql(claude_key.sealed_select(READER))
+    assert sql == (
+        "SELECT user_credentials.encrypted_key, user_credentials.kms_key_name \nFROM user_credentials \n"
+        "WHERE user_credentials.user_id = %(user_id_1)s::UUID AND user_credentials.vendor = %(vendor_1)s"
+    )
+    assert params == {"user_id_1": READER, "vendor_1": "anthropic"}
+
+
+def test_the_save_returns_the_row_it_wrote() -> None:
+    sql, _ = _sql(claude_key.save_statement(READER, ciphertext=b"c", kms_key_name=KEY_NAME, hint="4f2a",
+                                             status="working", reason=None, at=datetime.now(claude_key.UTC)))  # fmt: skip
+    returning = sql.split(" RETURNING ")[1]
+    assert "encrypted_key" not in returning and "kms_key_name" not in returning
+    for column in ("key_hint", "updated_at", "enabled", "preset", "daily_cap", "status", "status_reason", "status_at"):
+        assert f"user_credentials.{column}" in returning
+
+
+def test_a_save_answers_from_what_it_wrote_without_a_second_read(harness: Harness) -> None:
+    harness.seed(READER, enabled=False, preset="economy", daily_cap=7)
+    harness.rows.calls.clear()
+
+    answer = harness.client.put(URL, json={"api_key": CANARY})
+
+    assert answer.status_code == 200
+    assert [name for name, _ in harness.rows.calls] == ["save"]
+    row = harness.row()
+    assert (answer.json()["enabled"], answer.json()["preset"], answer.json()["daily_cap"]) == (False, "economy", 7)
+    assert answer.json()["saved_at"] == row["updated_at"].isoformat() and answer.json()["hint"] == CANARY[-4:]
+
+
+def test_the_limit_holds_under_fifty_threads_at_once() -> None:
+    import sys
+    import threading
+    import time
+    from collections import defaultdict, deque
+
+    class SlowDeque(deque):
+        """Yields the thread between the count and the append, where an unlocked limiter would let others in."""
+
+        def __len__(self) -> int:
+            time.sleep(0.001)
+            return super().__len__()
+
+    limit = claude_key.CheckLimit(limit=5, window=600.0)
+    limit._seen = defaultdict(SlowDeque)
+    start = threading.Barrier(50)
+    taken: list[bool] = []
+
+    def take() -> None:
+        start.wait()
+        taken.append(limit.take(READER, now=1.0))
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=take) for _ in range(50)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert taken.count(True) == 5 and len(taken) == 50

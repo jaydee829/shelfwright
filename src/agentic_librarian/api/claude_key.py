@@ -48,6 +48,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, SecretStr, StrictBool, StrictInt, StrictStr
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.db.session import DatabaseManager
@@ -88,19 +89,29 @@ def _now() -> datetime:
 
 
 class _NoEchoRoute(APIRoute):
-    """A route whose request-validation errors (a wrong type, a missing or extra field, malformed JSON) are answered
-    with a fixed body here, so FastAPI's default handler, which quotes the input, never sees them. The error object,
-    which holds the input, is dropped inside the handler."""
+    """A route whose request-validation errors (a wrong type, a missing or extra field, malformed JSON) and body-parsing
+    failures are answered with a fixed body here, so nothing that holds the body reaches the app's handlers.
+
+    FastAPI's default 422 quotes the offending input, and its `RequestValidationError` for malformed JSON carries the
+    whole body (`body=`). A body that is not UTF-8 is FastAPI's fixed 400 "There was an error parsing the body", raised
+    `from` the `UnicodeDecodeError`, whose `.object` is the whole body. Both are caught here and dropped; the response is
+    built after the `except` block, so it is chained to nothing and no frame keeps the error. The routes' own
+    `HTTPException`s are raised `from None` (no cause), so they pass through as they are."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
+            status = 0
             try:
                 return await original(request)
             except RequestValidationError:
-                pass
-            return JSONResponse(status_code=422, content={"detail": _INVALID_REQUEST})
+                status = 422
+            except StarletteHTTPException as error:  # FastAPI raises Starlette's class for a body it cannot parse
+                if error.__cause__ is None:
+                    raise  # one of the routes' own answers
+                status = 400  # FastAPI's body-parsing failure, chained from what it could not parse
+            return JSONResponse(status_code=status, content={"detail": _INVALID_REQUEST})
 
         return handler
 
@@ -140,7 +151,7 @@ class Rows(Protocol):
     def read(self, user_id: UUID) -> KeyRow | None: ...
     def sealed(self, user_id: UUID) -> tuple[bytes, str] | None: ...
     def save(self, user_id: UUID, *, ciphertext: bytes, kms_key_name: str, hint: str, status: str,
-             reason: str | None, at: datetime) -> None: ...  # fmt: skip
+             reason: str | None, at: datetime) -> KeyRow: ...  # fmt: skip
     def settings(self, user_id: UUID, values: dict[str, Any]) -> bool: ...
     def mark(self, user_id: UUID, *, status: str, reason: str | None, at: datetime) -> bool: ...
     def delete(self, user_id: UUID) -> bool: ...
@@ -196,7 +207,7 @@ def save_statement(
     )
     return statement.on_conflict_do_update(
         index_elements=[C.user_id, C.vendor], set_={name: statement.excluded[name] for name in key_values}
-    )
+    ).returning(C.key_hint, C.updated_at, C.enabled, C.preset, C.daily_cap, C.status, C.status_reason, C.status_at)
 
 
 def settings_statement(user_id: UUID, values: dict[str, Any]) -> Any:
@@ -261,9 +272,9 @@ class PostgresRows:
             found = session.execute(sealed_select(user_id)).one_or_none()
         return None if found is None else (bytes(found[0]), found[1])
 
-    def save(self, user_id: UUID, **values: Any) -> None:
+    def save(self, user_id: UUID, **values: Any) -> KeyRow:
         with self.manager.get_session() as session:
-            session.execute(save_statement(user_id, **values))
+            return KeyRow(*session.execute(save_statement(user_id, **values)).one())
 
     def settings(self, user_id: UUID, values: dict[str, Any]) -> bool:
         with self.manager.get_session() as session:
@@ -361,6 +372,18 @@ def _write(action: Callable[[], Any]) -> Any:
         raise _refuse(503, _STORE_DOWN) from None
 
 
+def _store_that_can_take_a_key(claude_keys: Any) -> Any:
+    """The process's key store, if it is configured and its KMS client could not log a key now; else a 503."""
+    try:
+        store = claude_keys.default_store()
+        if claude_keys.logging_unsafe():
+            raise claude_keys.KeyStoreError("logging_unsafe")
+    except claude_keys.KeyStoreError as error:
+        logger.warning("claude key: the key store cannot take a key (%s)", error.reason)
+        raise _refuse(503, _STORE_DOWN) from None
+    return store
+
+
 # --- The routes -----------------------------------------------------------------------------------------------------
 
 
@@ -399,6 +422,9 @@ def save_key(
     raw = ""
     if claude_key_check.is_admin_key(key):
         raise _refuse(422, {"code": "key_refused", "reason": "admin_key", "message": REFUSALS["admin_key"]})
+    # Before any slot or request: a service that cannot store a key must not check one (it would tell valid from
+    # invalid keys and store nothing). KMS being down is known only when the key is sealed, below.
+    store = _store_that_can_take_a_key(claude_keys)
     if not check_limit.take(user.id):
         raise _refuse(429, _TOO_MANY)
     found = claude_key_check.check_key(key)
@@ -407,14 +433,14 @@ def save_key(
     if found.outcome not in ("ok", "no_credit", "spend_limit"):
         raise _refuse(503, _CHECK_DOWN)
     try:
-        sealed = claude_keys.default_store().seal(key, user_id=user.id, vendor=VENDOR)
+        sealed = store.seal(key, user_id=user.id, vendor=VENDOR)
     except claude_keys.KeyStoreError as error:
         logger.warning("claude key: the key store refused to seal (%s)", error.reason)
         raise _refuse(503, _STORE_DOWN) from None
     # A key Anthropic accepted that has no credit or is at its spend limit is saved, and marked: Settings says why.
     status, reason = (WORKING, None) if found.outcome == "ok" else (NOT_WORKING, found.outcome)
     at = _now()
-    _write(
+    written = _write(
         lambda: rows.save(
             user.id,
             ciphertext=sealed.ciphertext,
@@ -426,7 +452,7 @@ def save_key(
         )
     )
     logger.info("claude key: saved (%s)", status)
-    return status_of(_read(user.id))
+    return status_of(written)
 
 
 @router.patch("")
@@ -456,16 +482,16 @@ def try_again(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, 
     stored = _write(lambda: rows.sealed(user.id))
     if stored is None:
         raise _refuse(404, _NO_KEY)
-    if not check_limit.take(user.id):
-        raise _refuse(429, _TOO_MANY)
     ciphertext, kms_key_name = stored
+    store = _store_that_can_take_a_key(claude_keys)
     try:
-        key = claude_keys.default_store().open(
-            ciphertext=ciphertext, kms_key_name=kms_key_name, user_id=user.id, vendor=VENDOR
-        )
+        key = store.open(ciphertext=ciphertext, kms_key_name=kms_key_name, user_id=user.id, vendor=VENDOR)
     except claude_keys.KeyStoreError as error:
         logger.warning("claude key: the key store refused to open (%s)", error.reason)
         raise _refuse(503, _STORE_DOWN) from None
+    # The slot is taken only for a key that opened, right before the one request.
+    if not check_limit.take(user.id):
+        raise _refuse(429, _TOO_MANY)
     found = claude_key_check.check_key(key)
     key = None
     if found.outcome == "ok":

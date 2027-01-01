@@ -8,6 +8,7 @@ router's answer does not. Anthropic's error text, which could hold anything, is 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import Iterator
@@ -146,3 +147,110 @@ def test_a_malformed_key_and_an_admin_key_are_refused_without_quoting_them(watch
         response = watched.client.put(URL, json={"api_key": key})
         assert response.status_code == 422
         _assert_nowhere(watched, response, caplog, capsys)
+
+
+# --- What reaches the app's exception handlers (after the security review) -----------------------------------------
+
+
+def _walk(error: BaseException, depth: int = 6) -> list[object]:
+    """Everything reachable from an error: cause, context, args, attributes, and its traceback frames' locals."""
+    seen: dict[int, object] = {}
+    todo: list[tuple[object, int]] = [(error, 0)]
+    while todo:
+        found, hops = todo.pop()
+        if id(found) in seen or hops > depth:
+            continue
+        seen[id(found)] = found
+        nxt: list[object] = []
+        if isinstance(found, BaseException):
+            nxt += [found.__cause__, found.__context__, *found.args]
+            tb = found.__traceback__
+            while tb is not None:
+                nxt += list(tb.tb_frame.f_locals.values())
+                tb = tb.tb_next
+        if isinstance(found, dict):
+            nxt += list(found.values())
+        elif isinstance(found, list | tuple | set | frozenset):
+            nxt += list(found)
+        elif hasattr(found, "__dict__") and not isinstance(found, type):
+            with contextlib.suppress(TypeError):
+                nxt += list(vars(found).values())
+        todo += [(item, hops + 1) for item in nxt if item is not None]
+    return list(seen.values())
+
+
+def _holds(found: object) -> bool:
+    if isinstance(found, str):
+        return CANARY_MARK in found
+    if isinstance(found, bytes | bytearray | memoryview):
+        return CANARY_MARK.encode() in bytes(found)
+    return False
+
+
+@pytest.fixture
+def handled(watched: Harness):
+    """Records every exception the app's HTTP and validation handlers receive (the middleware stack is rebuilt with
+    recording handlers for the test, and rebuilt again afterwards)."""
+    from fastapi import HTTPException as FastApiHTTPException
+    from fastapi.exceptions import RequestValidationError
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from agentic_librarian.api.main import app
+
+    seen: list[BaseException] = []
+    saved = dict(app.exception_handlers)
+
+    def recording(original):
+        async def handler(request, error):
+            seen.append(error)
+            return await original(request, error)
+
+        return handler
+
+    from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+
+    for kind, default in (
+        (StarletteHTTPException, http_exception_handler),
+        (FastApiHTTPException, http_exception_handler),
+        (RequestValidationError, request_validation_exception_handler),
+    ):
+        app.exception_handlers[kind] = recording(saved.get(kind, default))
+    app.middleware_stack = None
+    try:
+        yield seen
+    finally:
+        app.exception_handlers.clear()
+        app.exception_handlers.update(saved)
+        app.middleware_stack = None
+
+
+BODIES = {
+    "invalid-utf8": b'{"api_key": "' + CANARY.encode() + b'\xff\xfe"}',
+    "latin1-key": b'{"api_key": "' + CANARY.encode() + b'\xe9"}',
+    "list": json.dumps({"api_key": [CANARY]}).encode(),
+    "extra-field": json.dumps({"api_key": CANARY, "extra": CANARY}).encode(),
+    "malformed-json": ('{"api_key": "' + CANARY).encode(),
+    "bare": CANARY.encode(),
+}
+
+
+@pytest.mark.parametrize("name", list(BODIES))
+def test_no_exception_holding_the_body_reaches_the_apps_handlers(
+    watched: Harness, handled, name, caplog, capsys
+) -> None:
+    response = watched.client.put(URL, content=BODIES[name], headers={"Content-Type": "application/json"})
+
+    assert response.status_code in (400, 422)
+    assert response.json() == {"detail": {"code": "invalid_request", "message": "The request could not be read."}}
+    reached = [found for error in handled for found in _walk(error) if _holds(found)]
+    assert reached == []
+    assert all(isinstance(error, Exception) and error.__cause__ is None for error in handled)
+    _assert_nowhere(watched, response, caplog, capsys)
+
+
+def test_the_recording_handlers_do_see_the_routes_own_answers(watched: Harness, handled) -> None:
+    """The control: a route's own refusal (an HTTPException raised from None) does reach them, so an empty list above
+    means nothing got through, not that the probe saw nothing."""
+    response = watched.client.patch(URL, json={"enabled": True})  # no key saved: 404
+    assert response.status_code == 404
+    assert [type(error).__name__ for error in handled] == ["HTTPException"]

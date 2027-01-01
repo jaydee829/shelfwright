@@ -63,8 +63,9 @@ class FakeRows:
         if self.fail is not None:
             raise self.fail
 
-    def read(self, user_id: UUID) -> claude_key.KeyRow | None:
-        self._touch("read", user_id)
+    def read(self, user_id: UUID, *, record: bool = True) -> claude_key.KeyRow | None:
+        if record:
+            self._touch("read", user_id)
         row = self.table.get((user_id, claude_key.VENDOR))
         if row is None:
             return None
@@ -79,7 +80,7 @@ class FakeRows:
         return None if row is None else (row["encrypted_key"], row["kms_key_name"])
 
     def save(self, user_id: UUID, *, ciphertext: bytes, kms_key_name: str, hint: str, status: str,
-             reason: str | None, at: datetime) -> None:  # fmt: skip
+             reason: str | None, at: datetime) -> claude_key.KeyRow:  # fmt: skip
         self._touch("save", user_id)
         key_columns = {
             "encrypted_key": ciphertext, "kms_key_name": kms_key_name, "key_hint": hint, "status": status,
@@ -93,6 +94,7 @@ class FakeRows:
             }  # fmt: skip
         else:
             row.update(key_columns)
+        return self.read(user_id, record=False)
 
     def settings(self, user_id: UUID, values: dict[str, Any]) -> bool:
         self._touch("settings", user_id)

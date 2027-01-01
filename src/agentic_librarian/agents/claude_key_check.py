@@ -103,7 +103,8 @@ def _ask(key: ReaderKey, http_client: httpx2.Client | None) -> KeyCheck:
             client.models.list(limit=1, timeout=CHECK_SECONDS)
         except Exception as error:  # noqa: BLE001 - every SDK error becomes a word; its message is never kept
             kind, status = claude_client.error_kind(error)
-            return KeyCheck(kind, status) if kind in _OUTCOMES else KeyCheck("provider_error", status)
+            # A failed request is never "ok": only the failure words pass; any other word is a provider error.
+            return KeyCheck(kind, status) if kind in _FAILURES else KeyCheck("provider_error", status)
         return KeyCheck("ok", 200)
     finally:
         if client is not None:
@@ -114,4 +115,4 @@ def _ask(key: ReaderKey, http_client: httpx2.Client | None) -> KeyCheck:
         client = None
 
 
-_OUTCOMES: frozenset[str] = frozenset(Outcome.__args__)  # type: ignore[attr-defined]
+_FAILURES: frozenset[str] = KEY_FINDINGS | {"rate_limited", "provider_busy", "provider_error"}
