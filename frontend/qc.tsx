@@ -351,16 +351,18 @@ function chatStream(mode: string, request: { standard_model?: boolean; standard_
   const failed = 'The Librarian hit a problem. Please try again.'
   const kind = params.get('kind') ?? 'key_invalid'
   const hold = mode === 'offer' && offerTurns > 0 && params.get('hold') === '1'
+  // #192: `&key=reader` makes a stop one on the reader's own key, as the server says it.
+  const whose = params.get('key') === 'reader' ? { key_source: 'reader' } : {}
   const frames: Record<string, () => string[]> = {
     offer: () =>
       offerTurns++ === 0
-        ? [opening, sse('error', { detail: failed, kind, offer: 'standard_model' })]
+        ? [opening, sse('error', { detail: failed, kind, offer: 'standard_model', ...whose })]
         : hold
           ? [opening, sse('activity', { kind: 'tool', detail: 'Explorer' })]
           : request.standard_model
             ? [opening, reply, sse('answered_by', { ...fallbackBy, fallback_reason: request.standard_model_reason ?? 'unknown' }), sse('done', {})]
             : [opening, reply, sse('answered_by', claudeBy), sse('done', {})],
-    stopped: () => [opening, sse('activity', { kind: 'tool', detail: 'Explorer' }), sse('error', { detail: failed, kind })],
+    stopped: () => [opening, sse('activity', { kind: 'tool', detail: 'Explorer' }), sse('error', { detail: failed, kind, ...whose })],
     claude: () => [opening, reply, sse('answered_by', claudeBy), sse('done', {})],
     errors: () => [opening, sse('error', { detail: failed, kind: ERROR_KINDS[errorTurns++ % ERROR_KINDS.length] })],
   }
