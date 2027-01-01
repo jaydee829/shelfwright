@@ -640,6 +640,18 @@ def new_conversation(user: AuthenticatedUser = Depends(get_current_user)):  # no
     return {"id": str(ctx.conversation_id), "messages": ctx.history}
 
 
+def _held(hold: routing.TurnHold | None) -> dict:
+    """The stream's `hold` argument only for a turn that has one, so every other turn's call is what it was."""
+    return {} if hold is None else {"hold": hold}
+
+
+def _refuse_over_free_limit(user_id: UUID, **count: bool) -> None:
+    """The free daily chat limit: a 429 before the stream exists (SSE cannot carry an HTTP 429)."""
+    allowed, why = budgets.chat_turn_allowed(user_id, **count)
+    if not allowed:
+        raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
+
+
 @api_router.post("/chat")
 def chat(
     user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
@@ -666,14 +678,18 @@ def chat(
             status_code=422,
             detail={"code": "message_too_long", "message": f"Message too long (max {max_chars} characters)."},
         )
-    allowed, why = budgets.chat_turn_allowed(user.id)
-    if not allowed:
-        # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
-        raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    # GH #190: Gemini for every reader unless the account is on the allow-list (empty by default).
+    own_keys = routing.own_keys_on()
+    if not own_keys:
+        # Today's order, byte for byte, while a reader's own key cannot be in use.
+        _refuse_over_free_limit(user.id)
+    # GH #190: Gemini for every reader unless the account is on the allow-list (empty by default). GH #192: first, while
+    # CLAUDE_OWN_KEYS=enabled, a reader's own key switched on.
     choice = routing.web_route(user.id)
     if standard_model:
         choice = routing.chosen_standard(choice)
+    if own_keys and choice.route.key_source != "reader":
+        # The free limit for every route but the reader's own key (which never counts toward it), after routing.
+        _refuse_over_free_limit(user.id, leave_out_own_key_turns=True)
     plan = turn.plan_turn(
         user.id,
         continue_conversation=conversation_id,
@@ -681,7 +697,10 @@ def chat(
         route=choice.route,
         unavailable=choice.unavailable,
         chosen_standard=turn.chosen_reason(standard_model_reason) if choice.standard else None,
+        stop_kind=choice.stop_kind,
     )
+    # A turn on the reader's own key is counted under their cap by the stream, once it runs; None for any other turn.
+    hold = routing.turn_hold(choice, user.id, plan.turn_id)
     prior = None
     if plan.ctx.moved:
         # The thread the turn was moved into, with its book rows, for the opening event. A failure
@@ -692,7 +711,9 @@ def chat(
         except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
             logger.warning("could not load the thread a turn was moved into", exc_info=True)
     return StreamingResponse(
-        stream.sse_turn(plan, message, user.id, open_conversation=_open_conversation, prior_messages=prior),
+        stream.sse_turn(
+            plan, message, user.id, open_conversation=_open_conversation, prior_messages=prior, **_held(hold)
+        ),
         media_type="text/event-stream",
     )
 

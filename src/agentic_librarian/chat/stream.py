@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -43,6 +44,7 @@ async def sse_turn(
     *,
     open_conversation: Callable[..., Awaitable],
     prior_messages: list[dict] | None = None,
+    hold: routing.TurnHold | None = None,
 ) -> AsyncGenerator[str, None]:
     """Run one turn (`turn.run_turn`) as an SSE stream.
 
@@ -59,6 +61,10 @@ async def sse_turn(
             (`plan.ctx.moved`), that thread as the client shows it, before this turn. Sent in the
             opening event so the client can show it without a second request, which could race
             the turn's own writes and show this exchange twice.
+        hold: For a turn on a reader's own key (GH #192), its count under the reader's cap: the place is taken here,
+            once the stream runs (a response whose body never starts takes none), before the turn starts; at the cap
+            the turn stops as `daily_cap`. When the stream ends, however it ends, a turn that sent no request gives
+            its place back (`routing.give_back`).
 
     Yields:
         SSE frames.
@@ -70,15 +76,20 @@ async def sse_turn(
 
     async def drive() -> TurnResult:
         """Run the turn; return its result (or raise)."""
+        extra = {} if hold is None else {"on_send": hold.note_sent}
         try:
-            return await turn.run_turn(plan, message, user_id, open_conversation=open_conversation, on_event=on_event)
+            return await turn.run_turn(
+                plan, message, user_id, open_conversation=open_conversation, on_event=on_event, **extra
+            )
         finally:
             queue.put_nowait(_DONE)
 
     why = turn.route_why(plan)
     # What the turn's `chat_route` line says happened: set once the turn's end is known; None means the reader left.
     outcome: tuple[str, str | None, bool | None] | None = None
-    task = asyncio.create_task(drive())
+    # Every other turn starts at once, as always; a turn on a reader's own key once its place is taken.
+    task = asyncio.create_task(drive()) if hold is None else None
+    placing: asyncio.Future | None = None
     try:
         # GH #264: first, which conversation took the message. The client needs it to keep
         # continuing the thread it shows, to show the new thread when a Continue arrived too
@@ -88,6 +99,14 @@ async def sse_turn(
         if prior_messages is not None:
             opening["messages"] = prior_messages
         yield _sse("conversation", opening)
+        if hold is not None:
+            placing = asyncio.ensure_future(asyncio.to_thread(routing.take_place, hold))
+            stopped = await asyncio.shield(placing)
+            if stopped is not None:
+                reason, kind = stopped
+                plan = dataclasses.replace(plan, route=routing.READER_STOP_ROUTE, unavailable=reason, stop_kind=kind)
+                why = turn.route_why(plan)
+            task = asyncio.create_task(drive())
         # Stream live activity until the driver signals it has finished.
         while True:
             item = await queue.get()
@@ -106,6 +125,9 @@ async def sse_turn(
                 failed["kind"] = error.kind
                 if turn.offers_standard_model(error):
                     failed["offer"] = OFFER_STANDARD_MODEL
+                # GH #192: whose key it was, when it was the reader's own (slice 5 words the block by it).
+                if turn.reader_key(plan):
+                    failed["key_source"] = "reader"
             outcome = _stopped(plan, error)
             yield _sse("error", failed)
             return
@@ -122,18 +144,40 @@ async def sse_turn(
         # If the consumer went away (client disconnect -> GeneratorExit) while the turn
         # was still in flight, cancel the mesh instead of leaking a running task that
         # keeps burning tokens. No-op on the normal/error paths (task already done).
-        left = not task.done()
-        if left:
+        left = task is None or not task.done()
+        if task is not None and left:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        if hold is not None:
+            # GH #192: the clean-up runs on a task of its own, which a cancellation of this stream (however often it is
+            # repeated) cannot stop: a place still being taken is waited for, then a turn that sent nothing gives it
+            # back, and one that sent a request keeps it (it counts once).
+            cleanup = asyncio.ensure_future(_give_back(placing, hold))
+            _CLEANUPS.add(cleanup)
+            cleanup.add_done_callback(_CLEANUPS.discard)
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
         if why is not None:
             # A turn that finished while the stream was paused at a frame, before the reader went away, is logged as it
             # ended: `left` means only that the turn itself did not end.
-            if outcome is None and not left and not task.cancelled():
+            if outcome is None and not left and task is not None and not task.cancelled():
                 error = task.exception()
                 outcome = ("answered", None, None) if error is None else _stopped(plan, error)
             _log_route(plan, why, outcome)
+
+
+# The give-back tasks still running: kept here so the event loop does not drop one before it ends.
+_CLEANUPS: set[asyncio.Future] = set()
+
+
+async def _give_back(placing: asyncio.Future | None, hold: routing.TurnHold) -> None:
+    """Wait for a place still being taken, then give it back if the turn sent nothing (`routing.give_back`)."""
+    if placing is not None:
+        with contextlib.suppress(BaseException):  # its outcome is on `hold.placed`; a failure placed nothing
+            await placing
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(routing.give_back, hold)
 
 
 def _stopped(plan: TurnPlan, error: BaseException) -> tuple[str, str | None, bool | None]:

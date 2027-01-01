@@ -41,6 +41,10 @@ OFFER_KINDS = frozenset(
         "provider_error",
         "unavailable",
         "call_ceiling",
+        # A reader's own key at its daily cap or Shelfwright's bound of 200 (GH #192, ADR-151): stopped at routing.
+        "daily_cap",
+        # While the feature is on, the reader's key row could not be read (GH #192): stopped at routing.
+        "key_unread",
     }
 )
 # What a stored reply of a chosen standard turn says for a reason the client sent that is not one of `OFFER_KINDS`:
@@ -67,6 +71,9 @@ class TurnPlan:
     # kind (`chosen_reason`); the turn runs on Gemini's route.
     unavailable: str | None = None
     chosen_standard: str | None = None
+    # GH #192 (ADR-151): the kind a turn stopped at routing raises (`unavailable` when None), for a reader's own key
+    # the marked key's stored kind or `daily_cap`.
+    stop_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +115,7 @@ def plan_turn(
     route: Route = GEMINI_APP_ROUTE,
     unavailable: str | None = None,
     chosen_standard: str | None = None,
+    stop_kind: str | None = None,
 ) -> TurnPlan:
     """Pick the conversation this turn goes into and build this turn's app note.
 
@@ -126,6 +134,7 @@ def plan_turn(
             (`chat.routing.web_route`); everyone else, the eval included, gets the default.
         unavailable: Why an allow-listed account's route could not be used, or None. Set, the turn stops.
         chosen_standard: The kind an allow-listed reader chose the standard model after (`chosen_reason`), or None.
+        stop_kind: The kind a turn stopped at routing raises; None is `unavailable`.
 
     Returns:
         The plan for one turn, with a fresh turn id.
@@ -148,6 +157,7 @@ def plan_turn(
         today=today,
         unavailable=unavailable,
         chosen_standard=chosen_standard,
+        stop_kind=stop_kind,
     )
 
 
@@ -169,8 +179,15 @@ def typed_failures(plan: TurnPlan) -> bool:
     return plan.route != GEMINI_APP_ROUTE or plan.unavailable is not None
 
 
+def reader_key(plan: TurnPlan) -> bool:
+    """Whether the turn is on the reader's own key (GH #192), running or stopped at routing."""
+    return plan.route.key_source == "reader"
+
+
 def route_why(plan: TurnPlan) -> str | None:
     """Why the turn has its route, for the `chat_route` line; None for a turn that writes none (a plain Gemini turn)."""
+    if reader_key(plan):
+        return "own_key" if plan.unavailable is None else f"own_key:{plan.unavailable}"
     if plan.unavailable is not None:
         return f"unavailable:{plan.unavailable}"
     if plan.chosen_standard is not None:
@@ -224,6 +241,7 @@ async def run_turn(
     *,
     open_conversation: Opener,
     on_event: Callable[[str, str], None] | None = None,
+    on_send: Callable[[], None] | None = None,
 ) -> TurnResult:
     """Run one turn: send it to the mesh, store both messages, collect the turn's book rows.
 
@@ -243,6 +261,7 @@ async def run_turn(
         open_conversation: Opens the backend conversation for this turn; called with one
             `TurnRequest` and returns a `ChatConversation`. A backend's `open` is one.
         on_event: Receives the mesh's live activity as `(kind, detail)`.
+        on_send: Handed to the backend (`TurnRequest.on_send`): told right before the first request to the vendor.
 
     Returns:
         The reply and the book rows the turn presented, and its brief if it kept one. A failure
@@ -256,7 +275,11 @@ async def run_turn(
     """
     if plan.unavailable is not None:
         # ADR-148: an allow-listed account is never answered by another model without asking; the stream offers it.
-        raise ChatBackendError("unavailable", "the allow-listed route is not available for this turn", tools_ran=False)
+        raise ChatBackendError(
+            plan.stop_kind or "unavailable",  # type: ignore[arg-type] - routing sets only kinds of ERROR_KINDS
+            "the turn's route is not available for this turn",
+            tools_ran=False,
+        )
     conv = None
     brief = Brief(offered=plan.offered) if switches.agent_brief_on() else None
     try:
@@ -282,6 +305,7 @@ async def run_turn(
                 history=plan.ctx.history,
                 on_event=on_event,
                 route=plan.route,
+                **({} if on_send is None else {"on_send": on_send}),
             )
             agent_message = compose_agent_message(plan.note, message)
             conv = await open_conversation(request)
@@ -289,7 +313,12 @@ async def run_turn(
             reply = without_links(sent)
             # INF-030: persist off the event loop (sync INSERT). to_thread copies the
             # context, so append_message's get_required_user_id still resolves this user.
-            await asyncio.to_thread(transcript.append_message, plan.ctx.conversation_id, "user", message)
+            # GH #192: the reader message of a turn on the reader's own key says so, so the free daily limit can leave
+            # it out; every other turn's call is what it was.
+            reader_labels = {"key_source": "reader"} if reader_key(plan) else {}
+            await asyncio.to_thread(
+                transcript.append_message, plan.ctx.conversation_id, "user", message, **reader_labels
+            )
             who = answered_by(plan)
             # Passed only for a turn that says who answered, so a plain turn's call is what it was.
             stored_who = {} if who is None else {"answered_by": who}

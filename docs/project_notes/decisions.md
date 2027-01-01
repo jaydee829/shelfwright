@@ -12011,6 +12011,202 @@ abuse).
   that.
 - The SDK logs a failed request with its traceback at DEBUG; production does not run at DEBUG (ADR-139's operator rule).
 
+### ADR-151: A reader's own Claude key answers their web turn when it is switched on, working and under its cap; every refusal is decided from the row and the counts before the key is opened; the cap is exact across instances (GH #192 slice 3, 2026-12-31)
+
+**Context:**
+- Slice 3 of `docs/superpowers/plans/2026-12-31-own-claude-key.md` (section 2 "S3", section 5, 4.5); the owner's decisions
+  of 31 Dec: no other model answers without the reader's press for that message (a marked key, the reader's cap and the
+  bound of 200 stop and ask, with a new offer kind `daily_cap`); no pilot (`CLAUDE_OWN_KEYS` unset is off for every
+  account, `enabled` on for every account; the allow-list's app-key route stays, a key switched on wins); presets Economy
+  and Balanced, default Balanced; own-key turns outside the free limit, bound 200, cap 1 to 200 (default 30). Builds on
+  ADR-148 (stop and ask), ADR-149 (the store), ADR-150 (the rows and the mark). No migration: `usage.turn_id` and the
+  key's columns exist since `f9a0b1c2d3e4`; `messages.key_source` since `e8f9a0b1c2d3`.
+- Amended the same day after the race and security reviews of PR #467: the row-read fault stops and asks (the owner's
+  standing rule, relayed by the coordinator); the in-process hold became a database hold, exact across instances.
+
+**Decision — the order (no KMS call and no Anthropic call before it is needed):**
+1. Gate off: `web_route` reads the gate and nothing else of a key; the endpoint checks the free limit **before** routing,
+   exactly as today.
+2. Gate on: the reader's `anthropic` row by slice 2's column-explicit status read (`api.claude_key.rows.read`, never the
+   ciphertext). **The read fails: the turn stops for every reader (`key_unread`, with the offer):** nobody can tell
+   whether that reader has a key on, and no other model answers without the press. No row, or switched off: the steps
+   of ADR-144/148 decide (an allow-listed account keeps the app's key). Nothing caches "no row" per reader to avoid the
+   stop (that would reopen a silent switch).
+3. Marked not working: stop with the stored kind (`key_marked`; a stored reason that is not one of the four key findings
+   stops as `unavailable`).
+4. A preset that is not offered (`key_state`), a setting the Claude route refuses (`settings`), a failed warm-up
+   (`warm_failed`): stop.
+5. Otherwise `Route("claude", "reader", models=<the preset's>)` with the reader's cap on the choice. The standard-model
+   press is applied here (`chosen_standard`: any own-key choice, running or stopped, becomes `STANDARD_CHOICE`; the press
+   after `key_unread` is a standard turn even if the row read fails again: no loop).
+6. The free limit (`chat_turn_allowed(..., leave_out_own_key_turns=True)`) for every choice but a reader's own key
+   (running or stopped: a stop costs nothing). Own-key turns never meet it.
+7. **The place under the cap, in the stream** (`chat.stream.sse_turn`, after the `conversation` frame, before the turn
+   starts): `routing.take_place` → `budgets.hold_own_key_turn`, **one transaction**: `SET LOCAL lock_timeout = '5000ms'`
+   then `pg_advisory_xact_lock` on the reader's key (both Postgres only, guarded by `session.get_bind().dialect.name`); `count(DISTINCT turn_id)` of the reader's
+   placeholders created today (UTC); under `min(cap, 200)` a **placeholder usage row** for the turn's id; commit (the
+   lock ends with the transaction on every path: commit, the limit's early return, a rollback). At the limit nothing is
+   written and the turn stops as `daily_cap`. A failed hold stops as `key_state` (the cap fails closed). Taken inside the
+   stream's body, so a response whose body never starts (the client gone before the first send) takes no place.
+8. The Claude backend opens the key last: models and settings checked first, then in a worker thread within
+   `OPEN_KEY_SECONDS` (10 s) the row's ciphertext (`rows.sealed`) and `default_store().open(...)`, only when the request's
+   reader is the turn's signed-in reader (`as_user`, set from the session). The store pins the KMS loggers when it builds
+   its client and then asks `logging_unsafe()` (ADR-149), so a root logger at DEBUG does not refuse a first turn (slice
+   2's review finding; tested with the loggers unpinned and the root at DEBUG). The turn asks the store nothing before
+   this point, so it needs no `logging_unsafe_after_pin()` of its own.
+
+**Bounding the wait (race review N1):** a message waiting for the reader's advisory lock waits inside its transaction on a
+pooled connection (the pool is 5 + 2 per instance, shared by every reader). So (a) the transaction's `lock_timeout` is
+5 s: past it Postgres fails the lock (`55P03`), the transaction rolls back with nothing written, and the turn stops as
+`key_state` (frame kind `unavailable`, the offer of the standard model; today's client says "Claude could not be started
+for this message" with the standard-model button alone; slice 5 words it as the key that could not be read just now);
+(b) a per-process `threading.Lock` per reader (`routing._ReaderLocks`: an entry is made by the first caller and removed
+by the last to leave, holder or waiter, so the map holds only readers counting right now) lets at most one connection per
+reader per instance wait on the database's lock; a second message of the same reader on the same instance waits in
+process, without a session, for up to `HOLD_WAIT_SECONDS` (5 s) and stops the same way.
+
+**The lock key:** `own_key_lock_id(user_id)` = the first 8 bytes of SHA-256 over `b"shelfwright/own_key_turns/v1/"` and
+the reader's 16 UUID bytes, as a signed 64-bit integer. Two readers whose keys collide only wait for each other.
+
+**The placeholder** (`budgets.PLACEHOLDER_VENDOR` / `PLACEHOLDER_MODEL`): `vendor = 'shelfwright'`, `model =
+'own_key_turn_hold'`, `input_tokens = output_tokens = 0`, `key_source = 'reader'`, the turn's `turn_id`, no conversation,
+no cache or search counts (left out of the INSERT). The marker is the vendor: no provider writes it. **Readers of `usage`
+checked** (all of `src/`, `scripts/`, `alembic/`, runbooks): `budgets.grounded_calls_today` (filters `key_source =
+'app'`: unaffected, pinned on Postgres); the own-key count (counts placeholders only, by design: every turn let through
+writes one before any call and keeps it once it sent a request, so a turn counts once, on the day its place was taken;
+counting the calls' rows too let a turn that crosses midnight count on both days, Codex on `a183572f`); `evals/usage_check.read_usage` (groups all rows by model) and `read_claude_rows` (`vendor =
+'anthropic'`), `evals/usage_rows.rows_query` and `evals/helper_calls` (an insert listener) read only an eval run's own
+database, where no own-key turn can run (the eval never routes through `web_route`; `evals/holdout.py` never copies
+`usage`); the switch-on runbook's query filters `vendor = 'anthropic' and key_source = 'app'`. `chat_route` reads no
+table. Nothing else in the code reads `usage`; `etl/series_order.py` and `style_vocab/trial.py` sum rows they captured in
+memory. Token and cost sums see 0 from it; a count of rows by vendor or model never sees it. A future report that counts
+every `usage` row as a model call must leave `vendor = 'shelfwright'` out (slice 6's runbook will say so).
+
+**Giving the place back:** the backend calls `TurnRequest.on_send` right before the first request to Anthropic
+(`ClaudeConversation._run`, before the runner's first send); from then on the turn counts, whether or not an answer came
+back (a turn cut off after the send counts once). When the stream ends, however it ends (answer, error, the reader
+leaving), `routing.give_back` deletes the placeholder of a turn that sent nothing (`drop_statement`: by reader, turn id
+and the placeholder's vendor, never a real row): the key could not be opened, a setting or model was refused, the
+clients did not build, the reader left before the send. The clean-up runs on a task of its own, which a cancellation of
+the stream, however often repeated, cannot stop: a place still being taken when the reader left is waited for first, so
+it is given back too (Codex and the Claude review on `40eaad66`; tested with two cancellations).
+
+**Decision — what each outcome writes:**
+- **Answered:** frames as any Claude turn plus `answered_by` `{anthropic, <the preset's Librarian>, reader, null}`; the
+  reader message with `key_source = reader` (`append_message(key_source=)`, the labelled INSERT in ADR-146's savepoint,
+  only for such a message); the reply with ADR-146's four columns; the placeholder and every usage row of the turn with
+  its `turn_id` (`record_llm_call` sets it from the turn's context only on `reader` rows: every other row's INSERT names
+  no `turn_id`); `chat_route` `why=own_key`. No mark on success. A reload shows the label again: the read of who answered runs while the allow-list is in
+  use **or** `CLAUDE_OWN_KEYS=enabled` (Codex on `be4d02e3`: it ran only for the allow-list, so a reader's own-key replies
+  lost their label on reload when the list was empty).
+- **Stopped at routing** (`key_unread`, marked, `key_state`, `settings`, `warm_failed`) **or at the place**
+  (`daily_cap`, `key_state`): the plan's route is `READER_STOP_ROUTE` with `unavailable` and `stop_kind`; `run_turn` raises
+  `ChatBackendError(stop_kind or "unavailable")` before anything is opened; the frame `{detail, kind, offer, key_source:
+  reader}`; nothing stored, no usage row (a stop at routing takes no place; at the cap nothing is written), no KMS call,
+  no Anthropic call; `chat_route` `provider=none`, `why=own_key:<reason>`.
+- **Failed on the reader's route:** ADR-148's table unchanged, plus `key_source: reader` on the frame. A failure with one
+  of the four key findings, before **or** after a tool (the plan's 5.5), marks the key with slice 2's `rows.mark`, whose
+  WHERE names the ciphertext this turn opened: a key replaced or removed during the turn keeps its own state. Transient
+  kinds, `call_ceiling`, `refused` and `unavailable` never mark. The mark is written in a worker thread before the error is
+  raised (the plan said "after the stream's error frame"), failing open.
+- **A key that cannot be opened** (no row any more, the row's read fails, `logging_unsafe`, `not_configured`, KMS down,
+  a binding or key-name mismatch, a failed integrity check, the 10 s passed): `unavailable` with the offer; **not marked**
+  (Shelfwright's or an operator's side failing, not the key's; owner's answer via the coordinator); its place given back.
+  The log names the store's own reason word only (`KeyStoreError.reason`), else the error's class. The app's key is never
+  used for a reader's route.
+- **"Answer with the standard model"** after any own-key stop: Gemini's route as ADR-148; it counts against the free
+  limit; nothing about the key changes.
+
+**Decision — time and the key's life:**
+- What opening the key took comes off the turn's `WEB_TURN_SECONDS`, so open plus turn stays within ADR-147's 240 s under
+  Cloud Run's 300 s. ADR-147's other limits are untouched.
+- The key is a `ReaderKey` on the conversation only, revealed where `turn_clients` builds the turn's two pinned clients
+  (ADR-139's; no second client) and dropped from `_run`'s frame in a `finally` whatever `turn_clients` raises, from the
+  conversation when `asend` ends and on `close`. It is never on the route, request, plan, ADK session, a ContextVar, a
+  log, a usage row, a frame, an error or the `chat_route` line. Only `agents/claude_chat.py` joins the store's import pin.
+- The warm-up also runs with the gate on (the Claude route's modules, not the store, not KMS).
+
+**What a reader's key pays for:** every Anthropic call of the reply: the Librarian's, the Analyst's and the Critic's, the
+Explorer's and the helpers behind `find_books` (ideas, web requests with their web searches, the cycle's Critic). What
+Shelfwright still pays on such a turn: embeddings and the catalog's vector search, enrichment and the grounded look-ups of
+titles, all on the app's Gemini key, bounded by the 200 turns a day and the per-reader grounded budget.
+
+**Pinned by:** `test_own_key_routing.py` (every row of 5.2; the gate's non-values read nothing; one query for a reader
+without a row; the unreadable row stops for an ordinary and a listed reader, and the press after it is a standard turn
+with no loop; the cap and the bound at each edge; give-back only when nothing was sent, and a failed give-back quiet;
+only a turn let through on the key has a hold). `test_own_key_counts.py` (compiled for Postgres: today's count unchanged;
+the free count's filter; the distinct count; the lock statement and its key's derivation; the delete names the
+placeholder's vendor; lock → count → insert → commit in one session, nothing at the limit, rollback on failure, no lock
+off Postgres; `turn_id` only on `reader` rows; the labelled reader message). `test_api_chat_own_key.py` (through
+`/api/chat` and the stream: the answered turn and every side effect; every ADR-148 kind before and after a tool with and
+without the mark, each counting once; marked, cap, bound and unreadable-row stops with zero KMS and zero Anthropic calls;
+the standard-model press; switch off takes effect next message; nine ways a key cannot be opened, none marked, each
+giving its place back; a key replaced mid-turn keeps its state, removed mid-turn lets the turn finish; the reader leaving
+mid-turn counts the turn once if a request was sent and not at all if not; a stream closed at its first frame and a body
+that never starts take no place; the time taken off the turn; a timeout; another reader's key never opened; a `.reason`
+canary on a foreign error never logged; the key in no frame of an error raised while the clients are built; the canary
+on six paths in no log at DEBUG, stdout, stderr, frame, stored row, usage row, span, error walk or the key's row; the
+gate unset gives the same frames, routes, stored rows, usage rows, logs and stdout for a reader with a key as without;
+fresh-process imports; the lock timeout's SQL before the lock in the transaction, a lock timeout as the stop with
+nothing written, a second message of the reader opening no session and stopping after its wait, another reader not held
+up, the reader's lock entries gone afterwards). `test/integration/test_own_key_turn_db.py` (**CI only**: a hold waiting
+on a held advisory lock fails with `55P03` at the lock timeout instead of hanging, and `take_place` stops; eight sessions on two pools at the cap
+minus nothing let through exactly three at cap 3; the advisory lock gone from `pg_locks` after each hold; give-back
+deletes only the placeholder; placeholders change no grounded, chat or Anthropic token count; the count's scope, a turn
+crossing midnight counted on its own day only; the free
+count with a chosen standard turn).
+
+**Mutations run** (each fails a test): dropping the `SET LOCAL lock_timeout`; dropping the in-process lock; marking every kind; ignoring the mark; `turn_id` on every row; no `key_source`
+on the frame; the app's key for a reader's route; the free limit on an own-key turn; no signed-in-reader check; the row
+fault routed as today; `>` for `>=` at the cap; no advisory lock; no give-back when the reader leaves; `on_send` never
+called; any error's `.reason` logged; no `finally` drop of the revealed key.
+
+**Rejected:** marking a key the store could not open; an in-process hold (this ADR's first version: blind to other
+instances, and a turn cut off before its first answer was never counted); a reservation table (a schema change); taking
+the place in the endpoint (a body that never starts would keep it); counting calls instead of turns; caching "no row".
+
+**Residuals:**
+- A process killed between the placeholder and the give-back keeps the placeholder: it counts one turn that may have made
+  no call (errs toward the reader's cap). So does a failed give-back (logged by class).
+- Opening the key does not re-check the switch or the mark: a key switched off or marked between routing and opening
+  still runs that one turn (the next message sees it; pinned).
+- The open's thread can outlive its 10 s by the pool's wait plus KMS's 5 s; a timed-out or abandoned open (also a
+  disconnect during it) finishes anyway and its `ReaderKey` sits in an un-awaited future until collected, never
+  delivered.
+- With a slow database, one connection per reader per instance can wait up to the 5 s lock timeout on that reader's
+  advisory lock; the pool is shared, so a burst of many readers' first messages at once can still use it up (each
+  bounded by the lock timeout and the pool's own 30 s checkout wait). The count and the insert have no statement timeout
+  of their own (none is set anywhere in the app).
+- `on_send` fires just before the runner's `asend`: a turn that fails inside ADK before any bytes leave keeps its place
+  and counts one turn that sent nothing (errs toward the cap).
+- If the hold's COMMIT reaches the database but the app sees an error, the turn stops as `key_state` and the placeholder
+  stays: it counts one turn that never ran.
+- A SIGTERM shutdown cancels clean-ups still pending, as a killed process would: their placeholders stay and count.
+- `created_at` and the day's start come from each instance's clock: skew between instances at UTC midnight can let at
+  most one extra turn through, or count one on the other day.
+- **`key_unread` changes what readers WITHOUT a key get while the gate is on:** when their row read fails, they get a stop
+  and the offer where today they would get a Gemini turn (the press still reaches Gemini). It is the owner's rule (no
+  model without the press) applied where we cannot know who has a key.
+- The hold runs before the turn's 240 s timer and is not taken off it. Worst case before the timer starts: up to 5 s
+  waiting in process, then the pool's checkout (up to 30 s), the 5 s lock timeout, and the count and insert; then the
+  key's open, which is taken off the 240 s. Cloud Run's 300 s would only be passed if the checkout, the lock and the open
+  all took their full time and the turn ran its whole 240 s.
+- A helper thread (Analyst, Explorer, the search, through `claude_helper.serving`) can outlive the turn holding the helper
+  client, which carries the key, until its own deadline; a send on the closed client fails, so it cannot spend.
+- A turn that crosses midnight UTC counts on the day its place was taken (only placeholders are counted; pinned on
+  Postgres); its later rows carry the same id and count toward nothing.
+- Rollout window: an older revision never routes to a reader's key, so during a deploy some turns of a reader with a key
+  on are answered as before by the old revision (the gate is switched on only after the deploy, slice 6).
+- The SDK's DEBUG log of response headers includes the reader's Anthropic organization id; production does not run at
+  DEBUG (ADR-139's operator rule).
+- A mark is not cleared by a successful turn (a marked key never reaches a turn; a success racing a true finding could
+  clear it); try again and Replace clear it (S2).
+- An organization-scoped key (plan section 10) marks only if Anthropic's answer maps to a key kind.
+- ADR-149's and ADR-139's residuals stand: the plaintext lives in the clients' fields and the client builders' frames and
+  in memory until collected; an error reporter that renders frame locals stays forbidden.
+- **Executed on the build host:** each touched unit file on its own. **CI only:** the full unit suite and the
+  `db_integration` tests (the two-pool race, `pg_locks`, the real delete). **Reasoned, not run:** no real KMS or
+  Anthropic call; the survey of `usage` readers above is by reading the code.
 ### ADR-152: A reader's own Claude key is switched on by one repo Variable, for every account at once; unset, the deploy is today's (GH #192 slice 6, 2027-01-01)
 
 **Context:**
