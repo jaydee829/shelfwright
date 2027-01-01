@@ -1,9 +1,11 @@
 """The counts behind a turn on a reader's own key (GH #192 slice 3, ADR-151) on a real database, schema at head.
 
-What only Postgres can show: a usage row on the reader's key stores its turn id and every other row stores none; the
-own-key count is today's distinct turns of that reader on their key (calls of one turn count once, another reader's,
-yesterday's and the app key's rows not at all); the free count leaves out the reader messages of own-key turns and still
-counts a turn the reader chose the standard model for; the grounded budget still ignores `reader` rows.
+What only Postgres can show: the place under the cap is exact when many sessions ask at once (the reader's advisory
+lock, held to the end of each transaction and released on every path); a turn counts once by its placeholder and its
+real rows; giving a place back deletes the placeholder and never a real row; a usage row on the reader's key stores its
+turn id and every other row stores none; another reader's, yesterday's and the app key's rows are not counted; the free
+count leaves out the reader messages of own-key turns and still counts a chosen standard turn; the grounded budget and
+today's chat count are unchanged by placeholders.
 
 CI only (db_integration): never run on the build host.
 """
@@ -55,10 +57,16 @@ def _call(user_id: UUID, turn_id: UUID | None, key_source: str, model: str = "cl
         usage.record_llm_call(vendor="anthropic", model=model, input_tokens=3, output_tokens=1, **extra)
 
 
-def test_the_own_key_count_is_todays_distinct_turns_of_that_reader_on_their_key(manager) -> None:
+def _turns(manager: DatabaseManager, user_id: UUID) -> int:
+    with manager.get_session() as session:
+        return session.execute(budgets.own_key_turns_statement(user_id)).scalar_one()
+
+
+def test_the_count_is_todays_distinct_turns_of_that_reader_on_their_key(manager) -> None:
     first, second, app_turn, others, yesterdays = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    assert budgets.hold_own_key_turn(DEFAULT_USER_ID, first, 10)
     _call(DEFAULT_USER_ID, first, "reader")
-    _call(DEFAULT_USER_ID, first, "reader")  # two calls of one turn
+    _call(DEFAULT_USER_ID, first, "reader")  # its placeholder and two calls: one turn
     _call(DEFAULT_USER_ID, second, "reader")
     _call(DEFAULT_USER_ID, None, "reader")  # outside a turn: no turn id, not counted
     _call(DEFAULT_USER_ID, app_turn, "app")
@@ -68,12 +76,83 @@ def test_the_own_key_count_is_todays_distinct_turns_of_that_reader_on_their_key(
         connection.execute(
             text("UPDATE usage SET created_at = now() - interval '2 days' WHERE turn_id = :t"), {"t": yesterdays}
         )
-        stored = connection.execute(text("SELECT key_source, turn_id FROM usage ORDER BY created_at")).all()
+        stored = connection.execute(text("SELECT key_source, turn_id FROM usage")).all()
 
-    assert budgets.own_key_turn_ids_today(DEFAULT_USER_ID) == {first, second}
-    assert budgets.own_key_turn_ids_today(OTHER) == {others}
-    # Only rows on a reader's key hold a turn id: the app's row stored none, though it ran inside a turn.
-    assert {turn for source, turn in stored if source == "app"} == {None}
+    assert _turns(manager, DEFAULT_USER_ID) == 2 and _turns(manager, OTHER) == 1
+    assert {turn for source, turn in stored if source == "app"} == {None}  # the app's row names no turn
+
+
+def test_many_sessions_at_once_at_the_cap_never_let_through_more_than_the_cap(manager, db_url) -> None:
+    """Two instances are two connection pools; each thread here holds its own connection from one of two managers."""
+    import threading
+
+    other_instance = DatabaseManager(db_url)
+    instances = [manager, other_instance]
+    let_through: list[bool] = []
+    start = threading.Barrier(8)
+
+    def message(index: int) -> None:
+        start.wait()
+        instance = instances[index % 2]  # as two processes would each have their own pool
+        let_through.append(budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 3, manager=instance))
+
+    threads = [threading.Thread(target=message, args=(i,)) for i in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        other_instance.engine.dispose()
+
+    assert sorted(let_through) == [False] * 5 + [True] * 3
+    assert _turns(manager, DEFAULT_USER_ID) == 3
+
+
+def test_the_readers_lock_is_released_when_each_hold_ends_at_the_cap_or_under_it(manager) -> None:
+    assert budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 1) is True
+    assert budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 1) is False
+    with manager.engine.begin() as connection:
+        held = connection.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")).scalar_one()
+        # And another transaction can take it at once.
+        connection.execute(budgets.own_key_lock_statement(DEFAULT_USER_ID))
+    assert held == 0
+
+
+def test_giving_a_place_back_deletes_only_the_placeholder(manager) -> None:
+    sent_nothing, sent = uuid4(), uuid4()
+    budgets.hold_own_key_turn(DEFAULT_USER_ID, sent_nothing, 5)
+    budgets.hold_own_key_turn(DEFAULT_USER_ID, sent, 5)
+    _call(DEFAULT_USER_ID, sent, "reader")
+    budgets.drop_own_key_turn_hold(DEFAULT_USER_ID, sent_nothing)
+    budgets.drop_own_key_turn_hold(DEFAULT_USER_ID, sent)  # a real row of the turn is never deleted
+    with manager.engine.begin() as connection:
+        left = connection.execute(text("SELECT turn_id, vendor FROM usage ORDER BY vendor")).all()
+    assert [tuple(row) for row in left] == [(sent, "anthropic")]
+    assert _turns(manager, DEFAULT_USER_ID) == 1
+
+
+def test_placeholders_change_no_count_of_todays(manager) -> None:
+    grounded = sorted(tiers.grounded_model_names())[0]
+    with manager.get_session() as session:
+        before = (
+            budgets.grounded_calls_today(session, DEFAULT_USER_ID),
+            budgets.grounded_calls_today(session, None),
+            budgets.chat_turns_today(session, DEFAULT_USER_ID),
+        )
+    for _ in range(3):
+        budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 10)
+    with manager.get_session() as session:
+        after = (
+            budgets.grounded_calls_today(session, DEFAULT_USER_ID),
+            budgets.grounded_calls_today(session, None),
+            budgets.chat_turns_today(session, DEFAULT_USER_ID),
+        )
+    with manager.engine.begin() as connection:
+        sums = connection.execute(
+            text("SELECT sum(input_tokens), sum(output_tokens), count(*) FROM usage WHERE vendor = 'anthropic'")
+        ).one()
+    assert before == after == (0, 0, 0) and tuple(sums) == (None, None, 0) and grounded
 
 
 def test_the_free_count_leaves_out_own_key_turns_and_counts_a_chosen_standard_turn(manager) -> None:

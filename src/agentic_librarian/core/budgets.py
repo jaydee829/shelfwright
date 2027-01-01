@@ -106,11 +106,17 @@ def own_key_turns_statement(user_id: UUID):
     )
 
 
-def hold_own_key_turn(user_id: UUID, turn_id: UUID, limit: int) -> bool:
+def hold_own_key_turn(user_id: UUID, turn_id: UUID, limit: int, *, manager: DatabaseManager | None = None) -> bool:
     """Let one turn on the reader's own key through, or not, exactly across instances (GH #192, the daily cap).
 
     One transaction: the reader's advisory lock (Postgres only; the lock ends with the transaction), today's turns, and
     under `limit` the placeholder row for `turn_id`, committed as the session ends. At the limit nothing is written.
+
+    Args:
+        user_id: The reader.
+        turn_id: The turn's id.
+        limit: The reader's cap, at most 200.
+        manager: The pool to use; None is this module's (tests hand in two, as two instances would have).
 
     Returns:
         True when the turn holds its place; False at the limit.
@@ -120,7 +126,7 @@ def hold_own_key_turn(user_id: UUID, turn_id: UUID, limit: int) -> bool:
     """
     from agentic_librarian.db.models import Usage
 
-    with db_manager.get_session() as session:
+    with (manager or db_manager).get_session() as session:
         if session.get_bind().dialect.name == "postgresql":
             session.execute(own_key_lock_statement(user_id))
         if session.execute(own_key_turns_statement(user_id)).scalar_one() >= limit:
