@@ -251,7 +251,7 @@ def test_with_the_allow_list_empty_who_answered_is_not_even_read(monkeypatch) ->
             return _Session()
 
     monkeypatch.setattr(transcript, "db_manager", _Manager())
-    for name in (routing.ALLOW_SETTING, routing.KEY_SETTING):
+    for name in (routing.ALLOW_SETTING, routing.KEY_SETTING, routing.OWN_KEYS_SETTING):
         monkeypatch.delenv(name, raising=False)
 
     messages = transcript.messages_with_recommendations(CTX)
@@ -261,6 +261,13 @@ def test_with_the_allow_list_empty_who_answered_is_not_even_read(monkeypatch) ->
     monkeypatch.setenv(routing.KEY_SETTING, KEY)
     transcript.messages_with_recommendations(CTX)
     assert asked == [[TURN_A, TURN_B]]
+    # GH #192 (Codex on be4d02e3): with the list empty and a reader's own key possible, a reply on the reader's key
+    # keeps its label after a reload.
+    monkeypatch.delenv(routing.ALLOW_SETTING)
+    monkeypatch.delenv(routing.KEY_SETTING)
+    monkeypatch.setenv(routing.OWN_KEYS_SETTING, "enabled")
+    transcript.messages_with_recommendations(CTX)
+    assert asked == [[TURN_A, TURN_B], [TURN_A, TURN_B]]
 
 
 def test_the_read_of_who_answered_gives_up_quietly_when_it_cannot(monkeypatch, caplog) -> None:

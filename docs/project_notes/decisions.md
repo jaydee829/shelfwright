@@ -12096,7 +12096,9 @@ it is given back too (Codex and the Claude review on `40eaad66`; tested with two
   reader message with `key_source = reader` (`append_message(key_source=)`, the labelled INSERT in ADR-146's savepoint,
   only for such a message); the reply with ADR-146's four columns; the placeholder and every usage row of the turn with
   its `turn_id` (`record_llm_call` sets it from the turn's context only on `reader` rows: every other row's INSERT names
-  no `turn_id`); `chat_route` `why=own_key`. No mark on success.
+  no `turn_id`); `chat_route` `why=own_key`. No mark on success. A reload shows the label again: the read of who answered runs while the allow-list is in
+  use **or** `CLAUDE_OWN_KEYS=enabled` (Codex on `be4d02e3`: it ran only for the allow-list, so a reader's own-key replies
+  lost their label on reload when the list was empty).
 - **Stopped at routing** (`key_unread`, marked, `key_state`, `settings`, `warm_failed`) **or at the place**
   (`daily_cap`, `key_state`): the plan's route is `READER_STOP_ROUTE` with `unavailable` and `stop_kind`; `run_turn` raises
   `ChatBackendError(stop_kind or "unavailable")` before anything is opened; the frame `{detail, kind, offer, key_source:
