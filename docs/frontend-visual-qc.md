@@ -106,7 +106,7 @@ page, not the thread, is the scroll container: scroll with `scrollTo({ top, beha
 
 **Who answered a reply** (GH #190): `qc.html?chat=labels#/` is a conversation with a plain reply (no label, as every
 reader off the Claude allow-list sees), a Claude reply, and a reply the reader chose the standard model for (ADR-148);
-`&key=reader` makes the Claude label one for the reader's own key (#192), and `&model=<id>` gives it another model id (a long unknown id checks that the label wraps on a narrow phone). `&turn=` decides what a sent message streams back:
+`&key=reader` makes the Claude label one for the reader's own key (#192), and each stop one on the reader's own key (the error frame's `key_source: "reader"`: the block's words for that key, with Open Settings where it applies; `&kind=daily_cap` or `key_unread` are the stops at routing), and `&model=<id>` gives it another model id (a long unknown id checks that the label wraps on a narrow phone). `&turn=` decides what a sent message streams back:
 `offer` stops the first send as Claude does before any tool (`&kind=`, default `key_invalid`) with the offer of the
 standard model, and a press on either button then finishes with the reply and its label (`&hold=1` holds that turn
 open after one step: the block while sending); `stopped` is a failure after a tool (no offer); `claude` finishes with a
