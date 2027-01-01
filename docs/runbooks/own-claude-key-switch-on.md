@@ -27,8 +27,9 @@ export RING=librarian KEY=reader-keys
   `CLAUDE_OWN_KEYS=enabled` and
   `KMS_KEY_NAME=projects/$PROJECT/locations/us-central1/keyRings/librarian/cryptoKeys/reader-keys`. Both are printed in
   the public Actions log (the deploy action prints its gcloud command); neither is secret.
-- **Which values count as on:** GitHub compares without regard to case, so `Enabled` or `ENABLED` turns it on too; a
-  space around the word, `true`, `on` or anything else does not. Whatever the Variable holds, the service is told only
+- **Which values count as on** (decided, owner, 1 Jan 2027): GitHub compares without regard to case, so `Enabled` or
+  `ENABLED` turns it on too, as for `CLAUDE_WEB_SECRETS`; a space around the word, `true`, `on` or anything else does
+  not. Whatever the Variable holds, the service is told only
   the literal word `enabled` or nothing, so the app's own check (surrounding spaces stripped, then exactly `enabled`)
   always agrees with the deploy. Type it in lower case.
 - **No pilot (your decision 3 of 31 Dec 2026).** On is on for every account; there is no allow-list for it. Stage 4's
@@ -193,26 +194,169 @@ Console's usage can lag by some minutes: look again later for that time window).
 "Try again" in Settings appears only for a key marked "Not working", so to repeat the check on a working key use
 "Replace" and paste the same key again (one more check, no charge expected). Record what you see on #192.
 
-### 4.4 Proof (a): a stored key does not open for another reader (your choice of how)
+### 4.4 Proof (a), that a stored key does not open for another reader: not run (decided, owner, 1 Jan 2027)
 
-**What is proven so far:** the key store seals every key with additional authenticated data naming its reader and vendor
-(`shelfwright/user_credentials/v1/<reader id>/anthropic`), and tests show a fake KMS refusing a mismatched binding. That
-Google's real KMS refuses it too, with this key, has never been seen. The test wanted: **your own row's ciphertext,
-refused when it is bound to a made-up reader id, on the same path where it opens when bound to your own id.**
+**Decided: not run; accepted.** A manual proof against production, which needs a short decrypt grant on the key to a
+person, is not standard practice and costs more than it buys here. The binding is a documented property of Google's
+KMS that every user of it relies on; only you can write to the database, so nobody else can copy a ciphertext onto
+another reader's row; and Shelfwright has about 15 readers.
 
-**Why it needs your choice:** only `librarian-api-runtime` may decrypt with the key (the one grant of section 2), and
-the service has no route that opens a key for any reader but the signed-in one (by design). So the attempt cannot be
-made without either a wider IAM grant or new code in the service. Whether your own account can already decrypt is not
-known here (it depends on your project roles; a `PERMISSION_DENIED` says it cannot).
+**What is evidenced at every seal:** the key store keeps a key only if KMS's encrypt response confirms that it received
+the additional authenticated data (the binding to reader and vendor) matching the checksum Shelfwright sent:
+`response.verified_additional_authenticated_data_crc32c is True`, with the plaintext and ciphertext checksums, in
+`src/agentic_librarian/core/claude_keys.py` (the request at lines 302 to 312, the check at lines 317 to 324). A save
+whose response fails it is refused ("Shelfwright cannot store a key right now."). So every stored key was sealed with
+its binding.
 
-| Option | What it takes | Risk |
-|---|---|---|
-| **A. A short grant to yourself (recommended)** | `roles/cloudkms.cryptoKeyDecrypter` on the key alone, to your own account, for the few minutes of two decrypt attempts of your own row (a control with your own id, then the test with a made-up id), then removed and read back | The control is a real decrypt of your own key by your own account; its plaintext goes to `/dev/null` and is never shown. While the grant stands, your account can decrypt every stored key; done before O7, yours is the only row (the step counts it first). You own the project and could grant this anyway, so the real risk is forgetting to remove it: the read-back catches that. |
-| B. Impersonate the runtime account | `roles/iam.serviceAccountTokenCreator` on `librarian-api-runtime` for you | Wider than A: for as long as it stands you can act as the service, including reading its database secret. Not recommended. |
-| C. New code | An operator-only route or job in the service that tries a wrong reader id | New code on the key's path, which needs its own review and tests; a route that opens keys for ids other than the session's is exactly what the design forbids. Not recommended. |
-| D. Accept the residual | Nothing | The binding stays proven only against the fake; KMS's documented behaviour (additional authenticated data must match) is trusted. |
+**What stays untested:** only that Google's real service refuses to open a ciphertext with a mismatched binding (tests
+show a fake KMS refusing it). The procedure that would test it is kept in the appendix at the end of this runbook, not
+part of the switch-on, for a later decision of yours only. Impersonating the runtime account or new code in the service
+would also test it: both not recommended (wider access, or code on the key's path that opens keys for other ids).
 
-**If you choose A** (host Git Bash, proxy up, before O7).
+### 4.5 Balanced: a few messages, and the measured cost
+
+Balanced is the default preset. Send three to five ordinary messages (a request for recommendations, a follow-up, one
+that makes the Librarian search the web). Then, for that time window: the Console's cost for the workspace, divided by
+the number of messages; and the token sums from 4.2. Record the measured cost per message on #192. The Settings page's
+cost lines are estimates and are to be replaced by measured ones afterwards: they are the `cost` strings of the
+`PRESETS` array in `frontend/src/components/ClaudeKeySettings.tsx` (lines 34 to 43 on main; Balanced's is line 40,
+Economy's line 35, Best's line 42).
+
+## 5. Your manual checks, at your own screen
+
+No assistant may do these (they need your own browser, phone and screen reader):
+
+1. **Password managers:** paste a key in Settings in **Chrome** and in **Firefox**. Does either offer to save it as a
+   password? (The field is a plain text field masked with CSS, outside any form, with `autoComplete="off"` and the
+   attributes common password managers read as "ignore this field". Only a browser that cannot mask text with CSS, such
+   as an older Firefox, gets the fallback: a password field with `autoComplete="new-password"`, which may offer to save.
+   `frontend/src/components/ClaudeKeySettings.tsx`, the paste field; `frontend/src/lib/maskText.ts`.) If one offers,
+   note the browser and its version on #192; do not save it.
+2. **A real phone:** the Settings tab with the key section, and in the chat the three stacked buttons of a stop on your
+   key ("Open Settings", "Try again", "Answer with the standard model"). To see them, set your daily limit to 1 in
+   Settings and send two messages; set it back afterwards.
+3. **"Open Settings"** (it opens in a new tab) lands on the key section, with its heading "Your own Claude key" focused.
+4. **A screen reader** on the held "Open Settings" link: what it announces, and that the new tab is said.
+
+## 6. A standing operator rule
+
+**Never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or `GRPC_TRACE` on the service** (nor run the `google` loggers at DEBUG).
+Google's KMS client would log every request and response, and gRPC's tracing writes a channel's bytes before TLS: a
+reader's plaintext key included. The key store refuses every KMS call while either is set, so breaking the rule stops
+every own-key turn ("Shelfwright could not use your key just now") rather than leaking keys. The deploy never sets
+either (a test pins their absence from `deploy.yml` and `Dockerfile.api`); neither may be added by hand.
+
+## Reminders
+
+- Rotate the Anthropic key used for local eval runs now that your own key lives in Settings (decided 1 Jan 2027); after
+  rotating, put the new key into your local `.env` yourself.
+- Decide whether to rotate the Hardcover, Google Books and Google search keys as well.
+
+## 7. O7: tell readers
+
+Only after sections 3 to 6 came out as expected. Your announcement; a draft you could use:
+
+> You can now use your own Claude API key for Shelfwright's chat: paste it in Settings, under "Your own Claude key".
+> Your key then pays for every Claude call of each reply, its web searches included, and what goes to Anthropic with
+> each message is the message itself, your reading history and ratings, your To Read list and past suggestions.
+> Shelfwright's standard model stays free, and you can switch your key off or remove it at any time.
+
+## 8. Switching off
+
+**The ordinary way (WSL), after telling readers:**
+
+```bash
+gh variable delete CLAUDE_OWN_KEYS --repo "$REPO"
+gh workflow run deploy.yml --ref main --repo "$REPO"
+```
+
+The new revision has neither `CLAUDE_OWN_KEYS` nor `KMS_KEY_NAME`: `--set-env-vars` replaces the whole set (gcloud's
+reference for `run deploy`: "All existing environment variables will be removed first"), and the deploy adds them only
+while the Variable says `enabled`. Settings hides the section, routing reads no key row, and every reader is back on
+today's behaviour. Stored keys stay in the table, sealed; only a reader's Remove deletes one.
+
+**Switching off answers readers who have a key on with the standard model, without a press** (accepted, owner, 1 Jan
+2027). It is the one place where that happens. It concerns you switching the whole feature off for everyone with the
+Variable, never one reader's own choice: a reader who switches their own key off or removes it in Settings has chosen
+the standard model themselves. With the Variable off (and the allow-list empty), a reader's message is a plain standard turn: the
+reply carries no label at all, like every standard reply today, and their earlier replies on their key lose their
+"your key" label on reload too (the label is read back only while the allow-list or this switch is on). Nothing on the
+screen says their key is no longer used. This is your deliberate act, and the feature is then off as before it existed,
+so **for a planned switch-off, tell readers first, then switch off.** The emergency stop of section 9, by contrast,
+keeps stop-and-ask: a reader's message stops and no other model answers without their press.
+
+**Check the serving revision** with the read-back of section 3: no `CLAUDE_OWN_KEYS` or `KMS_KEY_NAME` line, and
+`/api/me/claude-key` signed in answers `{"available": false}` (Settings shows no key section). If the switch-off
+deploy's live smoke failed, the job rolled traffic back to the revision before it, **which still has the feature on**:
+use the emergency stop below, then fix forward, or route traffic by hand to a revision without it (`rollback.md`
+section 2).
+
+**Coming back:** set the Variable and deploy again (section 3). The stored keys open again, because the key name is the
+same. **Never point the service at another key name** (another ring, key or project): every stored row would be refused.
+
+## 9. Emergency stop: every stored key unreadable at once (WSL)
+
+Disable the key's version (or versions). From that moment KMS opens nothing it sealed:
+
+```bash
+gcloud kms keys versions list --key "$KEY" --keyring "$RING" --location "$REGION" --project "$PROJECT" \
+  --format 'value(name.basename(),state)'
+gcloud kms keys versions disable 1 --key "$KEY" --keyring "$RING" --location "$REGION" --project "$PROJECT"
+# repeat for every ENABLED version the list shows
+```
+
+**What readers then see:** a reader whose key is on sends a message, and it **stops and asks**: "Claude could not be
+started for this message: Shelfwright could not use your key just now." with "Try again" and "Answer with the standard
+model". No other model answers unless they press the second button, for that message. Saving a key in Settings answers
+"Shelfwright cannot store a key right now." Readers without a key are not affected. Nothing is marked "Not working" (a
+key the store could not open is never blamed on the key, ADR-151). Follow with the ordinary switch-off above (telling readers first), so
+readers stop meeting the stop.
+
+**Coming back:** `gcloud kms keys versions enable 1 --key "$KEY" --keyring "$RING" --location "$REGION" --project
+"$PROJECT"` (each version you disabled). Every stored key opens again at the next message.
+
+**Never destroy a version that still seals rows.** Destroying is scheduled (the key's scheduled-destruction period,
+shown by `gcloud kms keys describe`; a version can be restored until then) and then permanent: every key it sealed is
+lost, and each reader must paste theirs again.
+
+**At once, for your own key only:** revoke it in the Anthropic Console. Your next message stops with "Anthropic did not
+accept your Claude key" and "Open Settings"; the key is then marked "Not working".
+
+## 10. What is not proven even after this runbook
+
+- **The binding against Google's real KMS:** that it refuses a ciphertext with a mismatched binding was deliberately
+  not proven in production (section 4.4, decided 1 Jan 2027); every seal confirms the binding was received. The
+  procedure, for a later decision only: the appendix.
+- **IAM cannot keep the enrichment handlers from the key:** they run in the same service as the same account (plan
+  section 6.2). Inside the service the line is code (an import guard and the key passed only as an argument).
+- **Anthropic, for key kinds other than yours:** whether listing models (the check) works for organization-scoped,
+  service-account and workspace keys; whether a key scoped to a whole organization is refused when sending; the HTTP
+  status of "no credit"; whether a refused request is free; a new account's rate and ramp limits on a reader's first
+  turns (plan section 10).
+- **Key prefixes:** the Admin prefix the check refuses comes from the SDK's reference text, not a page read here.
+- **KMS latency and price per decrypt** on every own-key turn: not measured. Watch the turn times in the first days.
+- **Anthropic's terms** for an app taking its users' keys: accepted by you on 16 Dec; withdrawn if Anthropic objects.
+- **No account deletion exists,** and `user_credentials.user_id` has no `ON DELETE`: deleting by hand an account that
+  has a key row fails on the foreign key.
+- **Memory:** Python cannot wipe a string; a reader's plaintext key stays in the instance's memory until collected
+  (ADR-149, ADR-151). Only a memory dump could show it.
+- **The cap's edges** (ADR-151): a process killed between the placeholder and its give-back counts one turn that may
+  have made no call; clock skew between the two instances at UTC midnight can let one extra turn through.
+- **gRPC's tracing read once:** a `GRPC_TRACE` present at start-up and removed before a key call keeps tracing on,
+  unseen by the store's check; only the operator rule of section 6 prevents it.
+- **Password managers, the phone layout and screen readers:** only your checks of section 5 show them.
+- **The proof in 4.3 rests on the Console's usage page,** which can lag and groups by time window; a charge too small to
+  show is not excluded.
+
+## Appendix (optional, not part of the switch-on): testing the binding against real KMS
+
+**Not part of switching on, and not run.** You decided on 1 Jan 2027 not to run it (section 4.4). It stays here only in
+case you decide otherwise later, on an explicit decision of your own. It was written without a rehearsal against real
+KMS. It needs a short grant on the key to your own account (`roles/cloudkms.cryptoKeyDecrypter`, on the key alone): while
+it stands your account can decrypt every stored key, so run it only while yours is the only row, and remove the grant
+at once afterwards (step 3 below), whatever step 2 printed.
+
+Host Git Bash, Cloud SQL proxy up, before O7.
 
 **Attempt 1 is a real decrypt of your own key, by your own account, into `/dev/null`.** It is the control: it shows
 that this very command, with these very bytes, opens the key when the binding names you. Attempt 2 is the test: the
@@ -311,136 +455,5 @@ be on WSL's default `PATH` for that (if it is not, the exit status reads `127`: 
 - **Any other output** (an error from the script, `?` where a value should be, attempt 2 refused with
   `PERMISSION_DENIED`): stop, remove the grant (step 3) and read the policy back, and record on #192 what it printed.
 
-Record on #192 which option you chose and what step 2 printed: every line may be quoted (the sha256 values are hashes
+Record on #192 what step 2 printed: every line may be quoted (the sha256 values are hashes
 of ciphertext and reveal nothing; no id or key is printed).
-
-### 4.5 Balanced: a few messages, and the measured cost
-
-Balanced is the default preset. Send three to five ordinary messages (a request for recommendations, a follow-up, one
-that makes the Librarian search the web). Then, for that time window: the Console's cost for the workspace, divided by
-the number of messages; and the token sums from 4.2. Record the measured cost per message on #192. The Settings page's
-cost lines are estimates and are to be replaced by measured ones afterwards: they are the `cost` strings of the
-`PRESETS` array in `frontend/src/components/ClaudeKeySettings.tsx` (lines 34 to 43 on main; Balanced's is line 40,
-Economy's line 35, Best's line 42).
-
-## 5. Your manual checks, at your own screen
-
-No assistant may do these (they need your own browser, phone and screen reader):
-
-1. **Password managers:** paste a key in Settings in **Chrome** and in **Firefox**. Does either offer to save it as a
-   password? (The field is a plain text field masked with CSS, outside any form, with `autoComplete="off"` and the
-   attributes common password managers read as "ignore this field". Only a browser that cannot mask text with CSS, such
-   as an older Firefox, gets the fallback: a password field with `autoComplete="new-password"`, which may offer to save.
-   `frontend/src/components/ClaudeKeySettings.tsx`, the paste field; `frontend/src/lib/maskText.ts`.) If one offers,
-   note the browser and its version on #192; do not save it.
-2. **A real phone:** the Settings tab with the key section, and in the chat the three stacked buttons of a stop on your
-   key ("Open Settings", "Try again", "Answer with the standard model"). To see them, set your daily limit to 1 in
-   Settings and send two messages; set it back afterwards.
-3. **"Open Settings"** (it opens in a new tab) lands on the key section, with its heading "Your own Claude key" focused.
-4. **A screen reader** on the held "Open Settings" link: what it announces, and that the new tab is said.
-
-## 6. A standing operator rule
-
-**Never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or `GRPC_TRACE` on the service** (nor run the `google` loggers at DEBUG).
-Google's KMS client would log every request and response, and gRPC's tracing writes a channel's bytes before TLS: a
-reader's plaintext key included. The key store refuses every KMS call while either is set, so breaking the rule stops
-every own-key turn ("Shelfwright could not use your key just now") rather than leaking keys. The deploy never sets
-either (a test pins their absence from `deploy.yml` and `Dockerfile.api`); neither may be added by hand.
-
-## Reminders
-
-- Rotate the Anthropic key used for local eval runs now that your own key lives in Settings (decided 1 Jan 2027); after
-  rotating, put the new key into your local `.env` yourself.
-- Decide whether to rotate the Hardcover, Google Books and Google search keys as well.
-
-## 7. O7: tell readers
-
-Only after sections 3 to 6 came out as expected. Your announcement; a draft you could use:
-
-> You can now use your own Claude API key for Shelfwright's chat: paste it in Settings, under "Your own Claude key".
-> Your key then pays for every Claude call of each reply, its web searches included, and what goes to Anthropic with
-> each message is the message itself, your reading history and ratings, your To Read list and past suggestions.
-> Shelfwright's standard model stays free, and you can switch your key off or remove it at any time.
-
-## 8. Switching off
-
-**The ordinary way (WSL), after telling readers:**
-
-```bash
-gh variable delete CLAUDE_OWN_KEYS --repo "$REPO"
-gh workflow run deploy.yml --ref main --repo "$REPO"
-```
-
-The new revision has neither `CLAUDE_OWN_KEYS` nor `KMS_KEY_NAME`: `--set-env-vars` replaces the whole set (gcloud's
-reference for `run deploy`: "All existing environment variables will be removed first"), and the deploy adds them only
-while the Variable says `enabled`. Settings hides the section, routing reads no key row, and every reader is back on
-today's behaviour. Stored keys stay in the table, sealed; only a reader's Remove deletes one.
-
-**Switching off answers readers who chose their key with the standard model, without a press.** It is the one place
-where that happens. With the Variable off (and the allow-list empty), a reader's message is a plain standard turn: the
-reply carries no label at all, like every standard reply today, and their earlier replies on their key lose their
-"your key" label on reload too (the label is read back only while the allow-list or this switch is on). Nothing on the
-screen says their key is no longer used. This is your deliberate act, and the feature is then off as before it existed,
-so **for a planned switch-off, tell readers first, then switch off.** The emergency stop of section 9, by contrast,
-keeps stop-and-ask: a reader's message stops and no other model answers without their press.
-
-**Check the serving revision** with the read-back of section 3: no `CLAUDE_OWN_KEYS` or `KMS_KEY_NAME` line, and
-`/api/me/claude-key` signed in answers `{"available": false}` (Settings shows no key section). If the switch-off
-deploy's live smoke failed, the job rolled traffic back to the revision before it, **which still has the feature on**:
-use the emergency stop below, then fix forward, or route traffic by hand to a revision without it (`rollback.md`
-section 2).
-
-**Coming back:** set the Variable and deploy again (section 3). The stored keys open again, because the key name is the
-same. **Never point the service at another key name** (another ring, key or project): every stored row would be refused.
-
-## 9. Emergency stop: every stored key unreadable at once (WSL)
-
-Disable the key's version (or versions). From that moment KMS opens nothing it sealed:
-
-```bash
-gcloud kms keys versions list --key "$KEY" --keyring "$RING" --location "$REGION" --project "$PROJECT" \
-  --format 'value(name.basename(),state)'
-gcloud kms keys versions disable 1 --key "$KEY" --keyring "$RING" --location "$REGION" --project "$PROJECT"
-# repeat for every ENABLED version the list shows
-```
-
-**What readers then see:** a reader whose key is on sends a message, and it **stops and asks**: "Claude could not be
-started for this message: Shelfwright could not use your key just now." with "Try again" and "Answer with the standard
-model". No other model answers unless they press the second button, for that message. Saving a key in Settings answers
-"Shelfwright cannot store a key right now." Readers without a key are not affected. Nothing is marked "Not working" (a
-key the store could not open is never blamed on the key, ADR-151). Follow with the ordinary switch-off above (telling readers first), so
-readers stop meeting the stop.
-
-**Coming back:** `gcloud kms keys versions enable 1 --key "$KEY" --keyring "$RING" --location "$REGION" --project
-"$PROJECT"` (each version you disabled). Every stored key opens again at the next message.
-
-**Never destroy a version that still seals rows.** Destroying is scheduled (the key's scheduled-destruction period,
-shown by `gcloud kms keys describe`; a version can be restored until then) and then permanent: every key it sealed is
-lost, and each reader must paste theirs again.
-
-**At once, for your own key only:** revoke it in the Anthropic Console. Your next message stops with "Anthropic did not
-accept your Claude key" and "Open Settings"; the key is then marked "Not working".
-
-## 10. What is not proven even after this runbook
-
-- **The binding against Google's KMS**, unless you ran proof (a); even then, for one row and one made-up id.
-- **IAM cannot keep the enrichment handlers from the key:** they run in the same service as the same account (plan
-  section 6.2). Inside the service the line is code (an import guard and the key passed only as an argument).
-- **Anthropic, for key kinds other than yours:** whether listing models (the check) works for organization-scoped,
-  service-account and workspace keys; whether a key scoped to a whole organization is refused when sending; the HTTP
-  status of "no credit"; whether a refused request is free; a new account's rate and ramp limits on a reader's first
-  turns (plan section 10).
-- **Key prefixes:** the Admin prefix the check refuses comes from the SDK's reference text, not a page read here.
-- **KMS latency and price per decrypt** on every own-key turn: not measured. Watch the turn times in the first days.
-- **Anthropic's terms** for an app taking its users' keys: accepted by you on 16 Dec; withdrawn if Anthropic objects.
-- **No account deletion exists,** and `user_credentials.user_id` has no `ON DELETE`: deleting by hand an account that
-  has a key row fails on the foreign key.
-- **Memory:** Python cannot wipe a string; a reader's plaintext key stays in the instance's memory until collected
-  (ADR-149, ADR-151). Only a memory dump could show it.
-- **The cap's edges** (ADR-151): a process killed between the placeholder and its give-back counts one turn that may
-  have made no call; clock skew between the two instances at UTC midnight can let one extra turn through.
-- **gRPC's tracing read once:** a `GRPC_TRACE` present at start-up and removed before a key call keeps tracing on,
-  unseen by the store's check; only the operator rule of section 6 prevents it.
-- **Password managers, the phone layout and screen readers:** only your checks of section 5 show them.
-- **The proof in 4.3 rests on the Console's usage page,** which can lag and groups by time window; a charge too small to
-  show is not excluded.

@@ -12061,23 +12061,34 @@ or the key name changed in `infra/14-kms.sh`; an `--update-env-vars` added; `--s
 missing secret would fail the deploy); setting the two by hand with `gcloud run services update` (wiped by the next
 deploy); a script step to make the compare case-sensitive (see above).
 
+**Decided by the owner, 1 Jan 2027** (the three questions of the PR):
+1. **Proof (a) is not run.** A manual proof against production with a temporary decrypt grant to a person is not
+   standard practice and costs more than it buys here: the binding is a documented property of Google's KMS that every
+   user of it relies on; only the owner can write to the database; about 15 readers. Shelfwright's own side is evidenced
+   at every seal: the store keeps a key only when KMS's encrypt response has
+   `verified_additional_authenticated_data_crc32c is True` (with the plaintext and ciphertext checks;
+   `core/claude_keys.py`, the request at lines 302 to 312, the check at 317 to 324). The unrehearsed procedure stays in
+   the runbook's optional appendix, for a later explicit decision only.
+2. **`Enabled` and `ENABLED` count as on,** as for `CLAUDE_WEB_SECRETS` (kept as recommended).
+3. **Switching off answers readers who have a key on with the standard model without asking: accepted.** It concerns
+   the operator switching the whole feature off for everyone (the Variable), never one reader's own choice: a reader who
+   switches their own key off or removes it in Settings has chosen the standard model themselves. A planned switch-off
+   tells readers first; the emergency stop keeps stop-and-ask.
+
 **Residuals:**
 - The gate is read at deploy time: changing the Variable does nothing until a deploy runs.
 - A switch-off deploy whose live smoke fails is rolled back to the revision before it, which still has the feature on;
   the runbook's emergency stop covers that.
 - Between the switch and the owner's announcement, any signed-in reader who opens Settings can paste a key (accepted).
-- The real KMS refusing a mismatched binding is unproven until the owner runs proof (a) of the runbook, which needs his
-  choice of a short IAM grant to himself or another option. The recommended run is a pair on the same bytes through the
-  same `gcloud kms decrypt` command: a control bound to his own id (a real decrypt of his own key by his own account,
-  plaintext to `/dev/null`) that must open, then a made-up id that must be refused with `INVALID_ARGUMENT`; a failed
-  control proves nothing. Written without a rehearsal against real KMS; even when it passes it covers one row and one
-  made-up id.
-- **Switching off answers readers who chose their key with the standard model, without a press:** the one exception to
-  the owner's rule of 31 Dec. With the gate off (and the allow-list empty) their message is a plain standard turn, with
+- **The binding against Google's real KMS stays unseen (accepted, decision 1):** that the real service refuses a
+  ciphertext with a mismatched binding has been seen only against the fake; every seal confirms KMS received the
+  binding, not that it would refuse another.
+- **Switching off answers readers who have a key on with the standard model, without a press (accepted, decision 3):**
+  the one exception to the owner's rule of 31 Dec. With the gate off (and the allow-list empty) their message is a plain standard turn, with
   no label, and their earlier own-key replies lose the label on reload (`transcript.py` reads it back only while the
   allow-list or the gate is on). It is the operator's deliberate act and the feature is then off as before it existed,
   so the runbook's order for a planned switch-off is: tell readers first, then switch off. The emergency stop (disabling
-  the KMS key's versions) keeps stop-and-ask. Put to the owner as a question; nothing is built for it.
+  the KMS key's versions) keeps stop-and-ask. Nothing is built for it.
 - That the key check (`GET /v1/models`) is free is read from the Console by the owner, which can lag.
 - **Executed on the build host:** this test file and the other deploy wiring tests. **CI only:** the full unit suite.
   **Not run:** any deploy, any `gcloud` command, the runbook itself.
