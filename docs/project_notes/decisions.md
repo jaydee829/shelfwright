@@ -12077,8 +12077,9 @@ every `usage` row as a model call must leave `vendor = 'shelfwright'` out (slice
 back (a turn cut off after the send counts once). When the stream ends, however it ends (answer, error, the reader
 leaving), `routing.give_back` deletes the placeholder of a turn that sent nothing (`drop_statement`: by reader, turn id
 and the placeholder's vendor, never a real row): the key could not be opened, a setting or model was refused, the
-clients did not build, the reader left before the send. A place still being taken when the reader left is waited for
-first, so it is given back too.
+clients did not build, the reader left before the send. The clean-up runs on a task of its own, which a cancellation of
+the stream, however often repeated, cannot stop: a place still being taken when the reader left is waited for first, so
+it is given back too (Codex and the Claude review on `40eaad66`; tested with two cancellations).
 
 **Decision — what each outcome writes:**
 - **Answered:** frames as any Claude turn plus `answered_by` `{anthropic, <the preset's Librarian>, reader, null}`; the

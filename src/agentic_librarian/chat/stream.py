@@ -150,13 +150,14 @@ async def sse_turn(
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         if hold is not None:
-            # GH #192: a place being taken when the reader left is waited for, so that it is given back too; then a turn
-            # that sent nothing gives its place back, and one that sent a request keeps it (it counts once).
-            if placing is not None and not placing.done():
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(placing)
-            with contextlib.suppress(Exception):
-                await asyncio.shield(asyncio.to_thread(routing.give_back, hold))
+            # GH #192: the clean-up runs on a task of its own, which a cancellation of this stream (however often it is
+            # repeated) cannot stop: a place still being taken is waited for, then a turn that sent nothing gives it
+            # back, and one that sent a request keeps it (it counts once).
+            cleanup = asyncio.ensure_future(_give_back(placing, hold))
+            _CLEANUPS.add(cleanup)
+            cleanup.add_done_callback(_CLEANUPS.discard)
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
         if why is not None:
             # A turn that finished while the stream was paused at a frame, before the reader went away, is logged as it
             # ended: `left` means only that the turn itself did not end.
@@ -164,6 +165,19 @@ async def sse_turn(
                 error = task.exception()
                 outcome = ("answered", None, None) if error is None else _stopped(plan, error)
             _log_route(plan, why, outcome)
+
+
+# The give-back tasks still running: kept here so the event loop does not drop one before it ends.
+_CLEANUPS: set[asyncio.Future] = set()
+
+
+async def _give_back(placing: asyncio.Future | None, hold: routing.TurnHold) -> None:
+    """Wait for a place still being taken, then give it back if the turn sent nothing (`routing.give_back`)."""
+    if placing is not None:
+        with contextlib.suppress(BaseException):  # its outcome is on `hold.placed`; a failure placed nothing
+            await placing
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(routing.give_back, hold)
 
 
 def _stopped(plan: TurnPlan, error: BaseException) -> tuple[str, str | None, bool | None]:

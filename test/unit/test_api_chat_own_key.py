@@ -16,6 +16,7 @@ place held under the cap, the free limit's check and the `chat_route` line, and 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -835,6 +836,49 @@ def test_a_stream_closed_before_the_place_is_taken_counts_nothing(own: Own) -> N
 
     asyncio.run(close_at_the_first_frame())
     assert own.holds == [] and own.turns() == set() and own.drops == []
+
+
+def test_a_place_being_taken_when_the_reader_leaves_is_given_back_even_through_a_second_cancellation(
+    own: Own, monkeypatch
+) -> None:
+    """Codex and the Claude review on 40eaad66: an AnyIO scope cancels again while the clean-up waits; the place that
+    was still being taken must be given back all the same (the clean-up runs on its own task)."""
+    import threading
+
+    from agentic_librarian.chat import stream
+
+    plan = _plan()
+    hold = routing.TurnHold(user_id=USER, turn_id=plan.turn_id, limit=3)
+    release = threading.Event()
+    taking = threading.Event()
+    real_hold = budgets.hold_own_key_turn
+
+    def slow_hold(user_id, turn_id, limit):
+        taking.set()
+        release.wait(5)
+        return real_hold(user_id, turn_id, limit)
+
+    monkeypatch.setattr(budgets, "hold_own_key_turn", slow_hold)
+
+    async def leave_twice() -> None:
+        frames = stream.sse_turn(plan, MESSAGE, USER, open_conversation=None, hold=hold)
+        await frames.__anext__()
+        consumer = asyncio.ensure_future(frames.__anext__())
+        while not taking.is_set():
+            await asyncio.sleep(0.01)
+        consumer.cancel()
+        await asyncio.sleep(0.05)  # the generator's clean-up is now waiting for the place being taken
+        consumer.cancel()  # and is cancelled again
+        with contextlib.suppress(asyncio.CancelledError):
+            await consumer
+        release.set()
+        for _ in range(300):
+            if own.drops:
+                break
+            await asyncio.sleep(0.01)
+
+    asyncio.run(leave_twice())
+    assert own.drops == [plan.turn_id] and own.turns() == set()
 
 
 # --- 10. The reader's row cannot be read: stop and ask, for every reader ----------------------------------------------
