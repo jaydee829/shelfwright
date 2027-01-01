@@ -42,7 +42,7 @@ export RING=librarian KEY=reader-keys
    triggers a deploy with the Variable unset, whose flags are today's.
 
    ```bash
-   for pr in 467 471 <this PR's number>; do gh pr view "$pr" --repo "$REPO" --json number,state,mergeCommit \
+   for pr in 467 471 472; do gh pr view "$pr" --repo "$REPO" --json number,state,mergeCommit \
      --jq '"\(.number) \(.state) \(.mergeCommit.oid // "-")"'; done        # expect: MERGED and a commit for each
    SERVING=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format json \
      | jq -r '[.status.traffic[]? | select(.percent == 100) | .revisionName] | first // empty')
