@@ -1635,3 +1635,9 @@ This file tracks work history and ticket references.
 - **Description**: repo Variable `CLAUDE_OWN_KEYS` adds `CLAUDE_OWN_KEYS=enabled` and `KMS_KEY_NAME` (ADR-152);
   `docs/runbooks/own-claude-key-switch-on.md` holds the owner's steps O3 to O7.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/192
+### 2027-01-01 - GH #193: a timing trial for the web request per idea on a Gemini model
+- **Status**: In review (branch `feat/193-gemini-web-timing`). Not run: operator-run, paid.
+- **Description**: `scripts/gemini_web_timing_trial.py` sends the cycle's own web request (`ask_the_web`, the Gemini
+  helper) for six invented ideas with a 60 s limit on `--model`, capped; no database, no reader data. Its worst case is
+  $0.1014 a try on `gemini-helium`, so the default $0.15 cap sends no round of 3: the operator picks the cap.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
