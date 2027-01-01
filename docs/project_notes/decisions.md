@@ -12042,8 +12042,8 @@ abuse).
 6. The free limit (`chat_turn_allowed(..., leave_out_own_key_turns=True)`) for every choice but a reader's own key
    (running or stopped: a stop costs nothing). Own-key turns never meet it.
 7. **The place under the cap, in the stream** (`chat.stream.sse_turn`, after the `conversation` frame, before the turn
-   starts): `routing.take_place` → `budgets.hold_own_key_turn`, **one transaction**: `pg_advisory_xact_lock` on the
-   reader's key (Postgres only, guarded by `session.get_bind().dialect.name`); `count(DISTINCT turn_id)` of the reader's
+   starts): `routing.take_place` → `budgets.hold_own_key_turn`, **one transaction**: `SET LOCAL lock_timeout = '5000ms'`
+   then `pg_advisory_xact_lock` on the reader's key (both Postgres only, guarded by `session.get_bind().dialect.name`); `count(DISTINCT turn_id)` of the reader's
    placeholders created today (UTC); under `min(cap, 200)` a **placeholder usage row** for the turn's id; commit (the
    lock ends with the transaction on every path: commit, the limit's early return, a rollback). At the limit nothing is
    written and the turn stops as `daily_cap`. A failed hold stops as `key_state` (the cap fails closed). Taken inside the
@@ -12054,6 +12054,16 @@ abuse).
    its client and then asks `logging_unsafe()` (ADR-149), so a root logger at DEBUG does not refuse a first turn (slice
    2's review finding; tested with the loggers unpinned and the root at DEBUG). The turn asks the store nothing before
    this point, so it needs no `logging_unsafe_after_pin()` of its own.
+
+**Bounding the wait (race review N1):** a message waiting for the reader's advisory lock waits inside its transaction on a
+pooled connection (the pool is 5 + 2 per instance, shared by every reader). So (a) the transaction's `lock_timeout` is
+5 s: past it Postgres fails the lock (`55P03`), the transaction rolls back with nothing written, and the turn stops as
+`key_state` (frame kind `unavailable`, the offer of the standard model; today's client says "Claude could not be started
+for this message" with the standard-model button alone; slice 5 words it as the key that could not be read just now);
+(b) a per-process `threading.Lock` per reader (`routing._ReaderLocks`: an entry is made by the first caller and removed
+by the last to leave, holder or waiter, so the map holds only readers counting right now) lets at most one connection per
+reader per instance wait on the database's lock; a second message of the same reader on the same instance waits in
+process, without a session, for up to `HOLD_WAIT_SECONDS` (5 s) and stops the same way.
 
 **The lock key:** `own_key_lock_id(user_id)` = the first 8 bytes of SHA-256 over `b"shelfwright/own_key_turns/v1/"` and
 the reader's 16 UUID bytes, as a signed 64-bit integer. Two readers whose keys collide only wait for each other.
@@ -12135,13 +12145,16 @@ that never starts take no place; the time taken off the turn; a timeout; another
 canary on a foreign error never logged; the key in no frame of an error raised while the clients are built; the canary
 on six paths in no log at DEBUG, stdout, stderr, frame, stored row, usage row, span, error walk or the key's row; the
 gate unset gives the same frames, routes, stored rows, usage rows, logs and stdout for a reader with a key as without;
-fresh-process imports). `test/integration/test_own_key_turn_db.py` (**CI only**: eight sessions on two pools at the cap
+fresh-process imports; the lock timeout's SQL before the lock in the transaction, a lock timeout as the stop with
+nothing written, a second message of the reader opening no session and stopping after its wait, another reader not held
+up, the reader's lock entries gone afterwards). `test/integration/test_own_key_turn_db.py` (**CI only**: a hold waiting
+on a held advisory lock fails with `55P03` at the lock timeout instead of hanging, and `take_place` stops; eight sessions on two pools at the cap
 minus nothing let through exactly three at cap 3; the advisory lock gone from `pg_locks` after each hold; give-back
 deletes only the placeholder; placeholders change no grounded, chat or Anthropic token count; the count's scope, a turn
 crossing midnight counted on its own day only; the free
 count with a chosen standard turn).
 
-**Mutations run** (each fails a test): marking every kind; ignoring the mark; `turn_id` on every row; no `key_source`
+**Mutations run** (each fails a test): dropping the `SET LOCAL lock_timeout`; dropping the in-process lock; marking every kind; ignoring the mark; `turn_id` on every row; no `key_source`
 on the frame; the app's key for a reader's route; the free limit on an own-key turn; no signed-in-reader check; the row
 fault routed as today; `>` for `>=` at the cap; no advisory lock; no give-back when the reader leaves; `on_send` never
 called; any error's `.reason` logged; no `finally` drop of the revealed key.
@@ -12157,7 +12170,25 @@ the place in the endpoint (a body that never starts would keep it); counting cal
   still runs that one turn (the next message sees it; pinned).
 - The open's thread can outlive its 10 s by the pool's wait plus KMS's 5 s; a timed-out or abandoned open (also a
   disconnect during it) finishes anyway and its `ReaderKey` sits in an un-awaited future until collected, never
-  delivered. With a slow database one reader's messages queue on the advisory lock (no other reader's).
+  delivered.
+- With a slow database, one connection per reader per instance can wait up to the 5 s lock timeout on that reader's
+  advisory lock; the pool is shared, so a burst of many readers' first messages at once can still use it up (each
+  bounded by the lock timeout and the pool's own 30 s checkout wait). The count and the insert have no statement timeout
+  of their own (none is set anywhere in the app).
+- `on_send` fires just before the runner's `asend`: a turn that fails inside ADK before any bytes leave keeps its place
+  and counts one turn that sent nothing (errs toward the cap).
+- If the hold's COMMIT reaches the database but the app sees an error, the turn stops as `key_state` and the placeholder
+  stays: it counts one turn that never ran.
+- A SIGTERM shutdown cancels clean-ups still pending, as a killed process would: their placeholders stay and count.
+- `created_at` and the day's start come from each instance's clock: skew between instances at UTC midnight can let at
+  most one extra turn through, or count one on the other day.
+- **`key_unread` changes what readers WITHOUT a key get while the gate is on:** when their row read fails, they get a stop
+  and the offer where today they would get a Gemini turn (the press still reaches Gemini). It is the owner's rule (no
+  model without the press) applied where we cannot know who has a key.
+- The hold runs before the turn's 240 s timer and is not taken off it. Worst case before the timer starts: up to 5 s
+  waiting in process, then the pool's checkout (up to 30 s), the 5 s lock timeout, and the count and insert; then the
+  key's open, which is taken off the 240 s. Cloud Run's 300 s would only be passed if the checkout, the lock and the open
+  all took their full time and the turn ran its whole 240 s.
 - A helper thread (Analyst, Explorer, the search, through `claude_helper.serving`) can outlive the turn holding the helper
   client, which carries the key, until its own deadline; a send on the closed client fails, so it cannot spend.
 - A turn that crosses midnight UTC counts on the day its place was taken (only placeholders are counted; pinned on
