@@ -1623,3 +1623,9 @@ This file tracks work history and ticket references.
 - **Description**: four nullable `messages` columns, written only for a non-plain turn; `answered_by` stored, streamed
   and returned (ADR-146).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
+### 2027-01-01 - GH #192 slice 6: the own-key switch in the deploy, and its runbook
+- **Status**: In review (branch `feat/192-own-key-switch`, from main; merges after slices 3 and 5). Changes nothing in
+  production by itself: with the Variable unset the deploy's flags are today's.
+- **Description**: repo Variable `CLAUDE_OWN_KEYS` adds `CLAUDE_OWN_KEYS=enabled` and `KMS_KEY_NAME` (ADR-152);
+  `docs/runbooks/own-claude-key-switch-on.md` holds the owner's steps O3 to O7.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/192

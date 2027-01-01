@@ -1912,6 +1912,21 @@ source and the API documentation of 2026-12-29:
 - Tests: `test_api_claude_key.py`, `test_claude_key_leaks.py`, `test_claude_key_check.py`, fakes in
   `test/unit/claude_key_fakes.py`; `test/integration/test_claude_key_db.py` (CI only).
 
+## The own-key switch (ADR-152, GH #192 slice 6, 2027-01-01)
+- **Repo Variable `CLAUDE_OWN_KEYS`:** `enabled` (GitHub ignores case) switches a reader's own Claude key on for every
+  account; unset or anything else is off for every account (no pilot). Read at deploy time: a deploy must follow a change.
+- **On, the deploy adds exactly two plain settings:** `CLAUDE_OWN_KEYS=enabled` (the literal, never the Variable's value)
+  and `KMS_KEY_NAME=projects/<GCP_PROJECT_ID>/locations/us-central1/keyRings/librarian/cryptoKeys/reader-keys` (the key
+  `infra/14-kms.sh` creates). Off, the flags are today's byte for byte. Pinned by `test_claude_web_deploy_wiring.py`.
+- **Switch off:** `gh variable delete CLAUDE_OWN_KEYS` and run the deploy; `--set-env-vars` removes both settings. Stored
+  keys stay sealed. **Emergency stop:** disable the KMS key's version(s); every stored key is unreadable at once.
+- **Operator rule: never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or `GRPC_TRACE` on the service** (ADR-149); neither may
+  appear in `deploy.yml` or `Dockerfile.api` (a test pins it). Never change the key name once a key is stored.
+- **Usage rows of an own-key turn:** `key_source = 'reader'`; a row with `vendor = 'shelfwright'`, model
+  `own_key_turn_hold`, zero tokens, is the turn's place under the cap (ADR-151), not a model call: leave it out of any
+  count of calls.
+- Runbook (the owner's steps O3 to O7): `docs/runbooks/own-claude-key-switch-on.md`.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.
