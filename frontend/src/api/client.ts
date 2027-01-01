@@ -1,4 +1,5 @@
 import { chatOfferSentence } from '../lib/chatOffer'
+import { outcomeOf } from '../lib/claudeKeyWords'
 import { getIdToken } from '../auth/firebase'
 import type { ActivityStep } from './activityLabels'
 
@@ -782,6 +783,105 @@ export async function saveMyLibraries(libraries: SavedLibrary[]): Promise<void> 
     body: JSON.stringify({ libraries }),
   })
   if (!res.ok) throw httpError('save libraries', res)
+}
+
+// ---- a reader's own Claude key (#192, slice 4; the routes of slice 2, ADR-150) ----
+
+export type ClaudePreset = 'economy' | 'balanced' | 'best'
+
+/** The key section's state, as `GET /api/me/claude-key` answers it. Never the key: only its last four characters. */
+export type ClaudeKeyStatus =
+  | { available: false }
+  | { available: true; saved: false; presets_offered: ClaudePreset[] }
+  | {
+      available: true
+      saved: true
+      hint: string | null
+      saved_at: string
+      enabled: boolean
+      preset: ClaudePreset
+      daily_cap: number
+      status: 'working' | 'not_working'
+      status_reason: string | null
+      status_at: string | null
+      presets_offered: ClaudePreset[]
+    }
+
+export type SavedClaudeKeyStatus = Extract<ClaudeKeyStatus, { saved: true }>
+
+/** A key route that did not answer with a status. `outcome` is one word the key section has a sentence for
+ *  (`lib/claudeKeyWords`); the message never holds the key or the server's own words. */
+export class ClaudeKeyError extends Error {
+  status: number
+  outcome: string
+
+  constructor(status: number, outcome: string) {
+    super(`claude key request failed: ${outcome} (${status})`)
+    this.name = 'ClaudeKeyError'
+    this.status = status
+    this.outcome = outcome
+  }
+}
+
+async function claudeKeyCall(init: RequestInit & { path?: string } = {}): Promise<Response> {
+  const { path = '', ...rest } = init
+  let res: Response
+  try {
+    res = await authedFetchRaw(`/me/claude-key${path}`, rest)
+  } catch {
+    throw new ClaudeKeyError(0, 'network')
+  }
+  if (res.ok) return res
+  let code: unknown
+  let reason: unknown
+  try {
+    const body = await res.json()
+    const detail = body?.detail
+    if (detail && typeof detail === 'object') {
+      code = detail.code
+      reason = detail.reason
+    }
+  } catch {
+    // not JSON: the status alone decides
+  }
+  throw new ClaudeKeyError(res.status, outcomeOf(res.status, code, reason))
+}
+
+/** The key section's state; `{available: false}` when the feature is off. */
+export async function getClaudeKey(): Promise<ClaudeKeyStatus> {
+  return (await claudeKeyCall()).json() as Promise<ClaudeKeyStatus>
+}
+
+/** Save (or replace) the reader's key. The key goes in the body of this one request and nowhere else. */
+export async function saveClaudeKey(apiKey: string): Promise<ClaudeKeyStatus> {
+  const res = await claudeKeyCall({
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: apiKey }),
+  })
+  return res.json() as Promise<ClaudeKeyStatus>
+}
+
+/** Change one setting (or more) of the saved key: the switch, the preset, the daily cap. */
+export async function changeClaudeKey(
+  settings: Partial<{ enabled: boolean; preset: ClaudePreset; daily_cap: number }>,
+): Promise<ClaudeKeyStatus> {
+  const res = await claudeKeyCall({
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  })
+  return res.json() as Promise<ClaudeKeyStatus>
+}
+
+/** Check the saved key again with Anthropic. */
+export async function checkClaudeKey(): Promise<ClaudeKeyStatus> {
+  return (await claudeKeyCall({ method: 'POST', path: '/check' })).json() as Promise<ClaudeKeyStatus>
+}
+
+/** Remove the saved key. */
+export async function removeClaudeKey(): Promise<void> {
+  await claudeKeyCall({ method: 'DELETE' })
 }
 
 function dispatchFrame(frame: string, handlers: ChatHandlers): void {

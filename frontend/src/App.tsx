@@ -41,6 +41,8 @@ function Gate() {
           <Route path="add" element={<AddBookView />} />
           <Route path="import" element={<ImportView />} />
           <Route path="settings" element={<SettingsView />} />
+          {/* the key section's own address (#192): the chat's "Open Settings" lands on it */}
+          <Route path="settings/claude-key" element={<SettingsView section="claude-key" />} />
         </Route>
       </Routes>
     </BrowserRouter>

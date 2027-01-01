@@ -1,4 +1,4 @@
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import SettingsView from './SettingsView'
 import * as client from '../api/client'
@@ -6,6 +6,8 @@ import { deferred, type Deferred } from '../test/deferred'
 
 vi.mock('../auth/firebase', () => ({ getIdToken: vi.fn().mockResolvedValue(null) }))
 vi.mock('../api/client')
+// The key section (#192) has tests of its own; here it is a stand-in, so these tests stay about libraries.
+vi.mock('../components/ClaudeKeySection', () => ({ default: () => <div>claude-key-section</div> }))
 
 describe('SettingsView', () => {
   beforeEach(() => {
@@ -18,6 +20,23 @@ describe('SettingsView', () => {
   it('loads and shows saved libraries', async () => {
     render(<SettingsView />)
     expect(await screen.findByText('KCLS')).toBeInTheDocument()
+  })
+
+  it('is the Settings page, and its Save button belongs to the Libraries section', async () => {
+    render(<SettingsView />)
+    expect(screen.getByRole('heading', { level: 2, name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 2, name: 'Libraries' })).not.toBeInTheDocument()
+    const libraries = screen.getByRole('region', { name: 'Libraries' })
+    expect(within(libraries).getByRole('heading', { level: 3, name: 'Libraries' })).toBeInTheDocument()
+    expect(within(libraries).getByRole('button', { name: 'Save' })).toBeInTheDocument()
+    expect(within(libraries).getByRole('textbox', { name: 'Search for your library' })).toBeInTheDocument()
+    expect(within(libraries).queryByText('claude-key-section')).not.toBeInTheDocument()
+    expect(await within(libraries).findByText('KCLS')).toBeInTheDocument()
+  })
+
+  it('holds the own-key section (#192), which decides by itself whether to show', async () => {
+    render(<SettingsView />)
+    expect(await screen.findByText('claude-key-section')).toBeInTheDocument()
   })
 
   it('cannot save before loading, and retries a failed read without losing existing libraries', async () => {
