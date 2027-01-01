@@ -44,13 +44,14 @@ the gate off nothing of the Claude route is loaded (fresh-process tests measure 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import importlib
 import logging
 import os
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
@@ -309,18 +310,56 @@ def turn_hold(choice: RouteChoice, user_id: UUID, turn_id: UUID) -> TurnHold | N
     return TurnHold(user_id=user_id, turn_id=turn_id, limit=min(cap, DAILY_BOUND))
 
 
+# How long a second message of the same reader on this instance waits for the first one's hold before it stops: at most
+# one pooled connection per reader per instance waits on the database's lock (`budgets.LOCK_TIMEOUT_MS`).
+HOLD_WAIT_SECONDS = 5.0
+
+
+class _ReaderLocks:
+    """One `threading.Lock` per reader with a hold in progress on this instance. An entry is made by the first caller and
+    removed by the last one to leave (holder or waiter), so the map holds only readers who are counting right now."""
+
+    guard = threading.Lock()
+    entries: dict[UUID, list] = {}  # noqa: RUF012 - reader -> [lock, callers inside]
+
+    @classmethod
+    @contextlib.contextmanager
+    def one_at_a_time(cls, user_id: UUID, timeout: float) -> Iterator[bool]:
+        with cls.guard:
+            entry = cls.entries.setdefault(user_id, [threading.Lock(), 0])
+            entry[1] += 1
+        got = entry[0].acquire(timeout=timeout)
+        try:
+            yield got
+        finally:
+            if got:
+                entry[0].release()
+            with cls.guard:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del cls.entries[user_id]
+
+
 def take_place(hold: TurnHold) -> tuple[Unavailable, str] | None:
     """Take the turn's place under the reader's cap: one database transaction (`budgets.hold_own_key_turn`), so call it
     in a worker thread.
 
+    A second message of the same reader on this instance waits here, in process, for up to `HOLD_WAIT_SECONDS`, and
+    opens no database session meanwhile; past it, it stops like a failed count.
+
     Returns:
         None when the turn may run (its placeholder is written); `("daily_cap", "daily_cap")` at the reader's cap or the
-        bound; `("key_state", "unavailable")` when counting failed (the cap fails closed). Never raises.
+        bound; `("key_state", "unavailable")` when counting failed, the database's lock timed out or the wait here did
+        (the cap fails closed). Never raises.
     """
     try:
         from agentic_librarian.core import budgets  # noqa: PLC0415 - only for a reader's own key
 
-        placed = budgets.hold_own_key_turn(hold.user_id, hold.turn_id, hold.limit)
+        with _ReaderLocks.one_at_a_time(hold.user_id, HOLD_WAIT_SECONDS) as got:
+            if not got:
+                logger.warning("chat turn on a reader's own key stopped: another of their messages was being counted")
+                return ("key_state", "unavailable")
+            placed = budgets.hold_own_key_turn(hold.user_id, hold.turn_id, hold.limit)
     except Exception as error:  # noqa: BLE001 - the cap protects the reader's money: it fails closed
         logger.warning("own key routing could not count today's turns (%s); the turn stops", type(error).__name__)
         return ("key_state", "unavailable")
