@@ -12043,8 +12043,8 @@ abuse).
    (running or stopped: a stop costs nothing). Own-key turns never meet it.
 7. **The place under the cap, in the stream** (`chat.stream.sse_turn`, after the `conversation` frame, before the turn
    starts): `routing.take_place` → `budgets.hold_own_key_turn`, **one transaction**: `pg_advisory_xact_lock` on the
-   reader's key (Postgres only, guarded by `session.get_bind().dialect.name`); `count(DISTINCT turn_id)` of today's (UTC)
-   `reader` usage rows of the reader; under `min(cap, 200)` a **placeholder usage row** for the turn's id; commit (the
+   reader's key (Postgres only, guarded by `session.get_bind().dialect.name`); `count(DISTINCT turn_id)` of the reader's
+   placeholders created today (UTC); under `min(cap, 200)` a **placeholder usage row** for the turn's id; commit (the
    lock ends with the transaction on every path: commit, the limit's early return, a rollback). At the limit nothing is
    written and the turn stops as `daily_cap`. A failed hold stops as `key_state` (the cap fails closed). Taken inside the
    stream's body, so a response whose body never starts (the client gone before the first send) takes no place.
@@ -12062,8 +12062,9 @@ the reader's 16 UUID bytes, as a signed 64-bit integer. Two readers whose keys c
 'own_key_turn_hold'`, `input_tokens = output_tokens = 0`, `key_source = 'reader'`, the turn's `turn_id`, no conversation,
 no cache or search counts (left out of the INSERT). The marker is the vendor: no provider writes it. **Readers of `usage`
 checked** (all of `src/`, `scripts/`, `alembic/`, runbooks): `budgets.grounded_calls_today` (filters `key_source =
-'app'`: unaffected, pinned on Postgres); the own-key count (counts it, by design: it is the turn's place until its rows
-come, and shares their id); `evals/usage_check.read_usage` (groups all rows by model) and `read_claude_rows` (`vendor =
+'app'`: unaffected, pinned on Postgres); the own-key count (counts placeholders only, by design: every turn let through
+writes one before any call and keeps it once it sent a request, so a turn counts once, on the day its place was taken;
+counting the calls' rows too let a turn that crosses midnight count on both days, Codex on `a183572f`); `evals/usage_check.read_usage` (groups all rows by model) and `read_claude_rows` (`vendor =
 'anthropic'`), `evals/usage_rows.rows_query` and `evals/helper_calls` (an insert listener) read only an eval run's own
 database, where no own-key turn can run (the eval never routes through `web_route`; `evals/holdout.py` never copies
 `usage`); the switch-on runbook's query filters `vendor = 'anthropic' and key_source = 'app'`. `chat_route` reads no
@@ -12135,7 +12136,8 @@ on six paths in no log at DEBUG, stdout, stderr, frame, stored row, usage row, s
 gate unset gives the same frames, routes, stored rows, usage rows, logs and stdout for a reader with a key as without;
 fresh-process imports). `test/integration/test_own_key_turn_db.py` (**CI only**: eight sessions on two pools at the cap
 minus nothing let through exactly three at cap 3; the advisory lock gone from `pg_locks` after each hold; give-back
-deletes only the placeholder; placeholders change no grounded, chat or Anthropic token count; the count's scope; the free
+deletes only the placeholder; placeholders change no grounded, chat or Anthropic token count; the count's scope, a turn
+crossing midnight counted on its own day only; the free
 count with a chosen standard turn).
 
 **Mutations run** (each fails a test): marking every kind; ignoring the mark; `turn_id` on every row; no `key_source`
@@ -12157,7 +12159,8 @@ the place in the endpoint (a body that never starts would keep it); counting cal
   delivered. With a slow database one reader's messages queue on the advisory lock (no other reader's).
 - A helper thread (Analyst, Explorer, the search, through `claude_helper.serving`) can outlive the turn holding the helper
   client, which carries the key, until its own deadline; a send on the closed client fails, so it cannot spend.
-- A turn that crosses midnight UTC counts on the day its place was taken; its later rows carry the same id.
+- A turn that crosses midnight UTC counts on the day its place was taken (only placeholders are counted; pinned on
+  Postgres); its later rows carry the same id and count toward nothing.
 - Rollout window: an older revision never routes to a reader's key, so during a deploy some turns of a reader with a key
   on are answered as before by the old revision (the gate is switched on only after the deploy, slice 6).
 - The SDK's DEBUG log of response headers includes the reader's Anthropic organization id; production does not run at

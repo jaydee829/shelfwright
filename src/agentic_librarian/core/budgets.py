@@ -92,8 +92,9 @@ def own_key_lock_statement(user_id: UUID):
 
 
 def own_key_turns_statement(user_id: UUID):
-    """How many turns the reader ran on their own key today (UTC): distinct turn ids of today's `reader` usage rows, so
-    a turn counts once whether it made one call, many, or none that returned (its placeholder)."""
+    """How many turns the reader ran on their own key today (UTC): today's placeholders. Every turn let through writes
+    one before any call and keeps it once a request was sent, so a turn counts once, on the day its place was taken,
+    whatever its calls' own timestamps (a turn that crosses midnight is not counted on both days)."""
     from sqlalchemy import distinct, func, select  # noqa: PLC0415
 
     from agentic_librarian.db.models import Usage
@@ -101,6 +102,7 @@ def own_key_turns_statement(user_id: UUID):
     return select(func.count(distinct(Usage.turn_id))).where(
         Usage.user_id == user_id,
         Usage.key_source == "reader",
+        Usage.vendor == PLACEHOLDER_VENDOR,
         Usage.created_at >= _utc_day_start(),
         Usage.turn_id.is_not(None),
     )

@@ -42,10 +42,14 @@ class Ledger:
         self.fail: Exception | None = None
 
     def turns(self) -> int:
-        return len({turn for turn, _vendor in self.rows})
+        """As `own_key_turns_statement` counts: today's placeholders."""
+        return len({turn for turn, vendor in self.rows if vendor == budgets.PLACEHOLDER_VENDOR})
 
     def done(self, count: int) -> None:
-        self.rows += [(uuid4(), "anthropic") for _ in range(count)]
+        """Turns that ran earlier today: each kept its placeholder, beside its calls' rows."""
+        for _ in range(count):
+            turn = uuid4()
+            self.rows += [(turn, budgets.PLACEHOLDER_VENDOR), (turn, "anthropic")]
 
     def hold(self, user_id: UUID, turn_id: UUID, limit: int) -> bool:
         self.holds.append((user_id, turn_id, limit))

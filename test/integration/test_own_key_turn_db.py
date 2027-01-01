@@ -64,20 +64,22 @@ def _turns(manager: DatabaseManager, user_id: UUID) -> int:
 
 def test_the_count_is_todays_distinct_turns_of_that_reader_on_their_key(manager) -> None:
     first, second, app_turn, others, yesterdays = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
-    assert budgets.hold_own_key_turn(DEFAULT_USER_ID, first, 10)
+    for user_id, turn in ((DEFAULT_USER_ID, first), (DEFAULT_USER_ID, second), (OTHER, others),
+                          (DEFAULT_USER_ID, yesterdays)):  # fmt: skip
+        assert budgets.hold_own_key_turn(user_id, turn, 10)
     _call(DEFAULT_USER_ID, first, "reader")
     _call(DEFAULT_USER_ID, first, "reader")  # its placeholder and two calls: one turn
-    _call(DEFAULT_USER_ID, second, "reader")
     _call(DEFAULT_USER_ID, None, "reader")  # outside a turn: no turn id, not counted
     _call(DEFAULT_USER_ID, app_turn, "app")
-    _call(OTHER, others, "reader")
-    _call(DEFAULT_USER_ID, yesterdays, "reader")
+    _call(DEFAULT_USER_ID, yesterdays, "reader")  # a call of yesterday's turn that returned after midnight
     with manager.engine.begin() as connection:
         connection.execute(
-            text("UPDATE usage SET created_at = now() - interval '2 days' WHERE turn_id = :t"), {"t": yesterdays}
+            text("UPDATE usage SET created_at = now() - interval '2 days' WHERE turn_id = :t AND vendor = :v"),
+            {"t": yesterdays, "v": budgets.PLACEHOLDER_VENDOR},
         )
         stored = connection.execute(text("SELECT key_source, turn_id FROM usage")).all()
 
+    # Today: first and second. Yesterday's turn counts on its own day only, though one of its rows is today's.
     assert _turns(manager, DEFAULT_USER_ID) == 2 and _turns(manager, OTHER) == 1
     assert {turn for source, turn in stored if source == "app"} == {None}  # the app's row names no turn
 
@@ -125,11 +127,12 @@ def test_giving_a_place_back_deletes_only_the_placeholder(manager) -> None:
     budgets.hold_own_key_turn(DEFAULT_USER_ID, sent, 5)
     _call(DEFAULT_USER_ID, sent, "reader")
     budgets.drop_own_key_turn_hold(DEFAULT_USER_ID, sent_nothing)
-    budgets.drop_own_key_turn_hold(DEFAULT_USER_ID, sent)  # a real row of the turn is never deleted
+    # The statement's scope (give_back never calls it for a turn that sent a request): a real row is never deleted.
+    budgets.drop_own_key_turn_hold(DEFAULT_USER_ID, sent)
     with manager.engine.begin() as connection:
         left = connection.execute(text("SELECT turn_id, vendor FROM usage ORDER BY vendor")).all()
     assert [tuple(row) for row in left] == [(sent, "anthropic")]
-    assert _turns(manager, DEFAULT_USER_ID) == 1
+    assert _turns(manager, DEFAULT_USER_ID) == 0  # only placeholders count
 
 
 def test_placeholders_change_no_count_of_todays(manager) -> None:

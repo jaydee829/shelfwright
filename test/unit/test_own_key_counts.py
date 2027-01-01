@@ -75,7 +75,8 @@ def test_the_own_key_count_is_todays_distinct_turns_on_the_readers_key() -> None
     assert "usage.key_source = 'reader'" in sql and "usage.turn_id IS NOT NULL" in sql
     assert str(READER) in sql or READER.hex in sql
     assert "usage.created_at >=" in sql
-    assert "vendor" not in sql  # the placeholder counts: it is the turn's place until its calls' rows come
+    # Only placeholders: a turn counts once, on the day its place was taken, whatever its calls' own timestamps.
+    assert f"usage.vendor = '{budgets.PLACEHOLDER_VENDOR}'" in sql
 
 
 def test_the_readers_lock_is_a_transaction_scoped_advisory_lock_on_a_key_derived_from_the_reader() -> None:

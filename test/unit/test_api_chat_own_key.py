@@ -87,9 +87,8 @@ class Own:
     real_rows: list = field(default_factory=list)
 
     def turns(self) -> set[UUID]:
-        """Today's own-key turns as the count reads them: distinct turn ids of placeholders and real `reader` rows."""
-        real = {r.__dict__.get("turn_id") for r in self.real_rows if r.key_source == "reader"}
-        return self.done_before | self.placeholders | (real - {None})
+        """Today's own-key turns as the count reads them: today's placeholders (earlier turns' included)."""
+        return self.done_before | self.placeholders
 
     def seed(self, user_id: UUID = USER, key: str = CANARY, **settings: object) -> bytes:
         sealed = self.store.seal(ReaderKey(key), user_id=user_id, vendor=claude_key.VENDOR)
