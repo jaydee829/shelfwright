@@ -17,6 +17,7 @@ that each try's time, its HTTP outcome and its grounding record's count of searc
 the SDK client's own `models.generate_content`. No reader's data: every idea is invented.
 
     python scripts/gemini_web_timing_trial.py --model gemini-helium --dry-run           # the plan and price; sends nothing
+    PYTHONPATH=src python scripts/gemini_web_timing_trial.py --model gemini-helium --thinking-level minimal --rounds 1 --run --cap 0.31
     PYTHONPATH=src python scripts/gemini_web_timing_trial.py --model gemini-helium --run --out helium-web.json
 
 Without `--run` nothing is sent (as `scripts/critic_trial.py`). The key is read from `GEMINI_API_KEY`, where the helper
@@ -50,7 +51,9 @@ What the estimate cannot bound:
     case, so the next check sees it.
 (d) A try still out after the grace (`--seconds` more after the round): its later usage is never seen; it stays charged
     its worst case. The SDK's limit is one for each read, so such a try can run on.
-(e) Cache writes on Gemini 4 models cost 1.25 times the input rate from 12 Jan 2027 (`evals/prices.toml`); neither the
+(e) The output. It is bounded by the request's output limit whatever the thinking level, so the worst case stands at
+    every level. At `--thinking-level minimal` the real output is expected far below it, but nothing enforces that.
+(f) Cache writes on Gemini 4 models cost 1.25 times the input rate from 12 Jan 2027 (`evals/prices.toml`); neither the
     estimate nor the measured cost counts them.
 So the cost can pass the cap by up to one round's cost, twice over with every second try. The run also ends after a
 whole round without any answer. What is measured is not added to the eval's monthly ledger (`scripts/critic_trial.py`
@@ -77,6 +80,7 @@ from typing import Any
 
 from agentic_librarian.agents import gemini_helper
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run
+from agentic_librarian.core import ideas_models
 from agentic_librarian.core.api_keys import GEMINI_KEY_ENV
 from agentic_librarian.core.provider_errors import status_code_of
 from agentic_librarian.evals.config import (
@@ -457,6 +461,7 @@ class Money:
         if model.startswith("claude-") or price.search_per_1000_usd is not None:
             raise RefusedError(f"{model} is not a Gemini model; this trial asks Gemini. Nothing was sent.")
         self.model = model
+        self.thinking_level = request.thinking_level  # as the request carries it; None is the model's default
         self.cap = cap
         self._prices = prices
         self.ceiling = self._usd(ASSUMED_INPUT_TOKENS, request.max_output_tokens, ASSUMED_SEARCHES)
@@ -592,11 +597,13 @@ def summary(rows: Sequence[Row], money: Money) -> dict[str, Any]:
         "measured_usd": round(sum(money.measured(row.watch) for row in rows), 4),
         "charged_usd": round(money.charged_total(rows), 4),
         "cap_usd": money.cap,
+        "thinking_level": money.thinking_level,
     }
 
 
 def summary_text(figures: Mapping[str, Any]) -> str:
-    lines = [f"- Answered: {figures['answered']} of {figures['sent']} sent."]
+    level = figures["thinking_level"] or "not set (the model's default)"
+    lines = [f"- Thinking level: {level}.", f"- Answered: {figures['answered']} of {figures['sent']} sent."]
     if figures["answered"]:
         lines.append(
             f"- Over the answered: median {figures['median_seconds']:.1f} s, longest {figures['longest_seconds']:.1f} s;"
@@ -639,6 +646,7 @@ def report(rows: Sequence[Row], money: Money, *, seconds: float, together: int, 
         )
     return {
         "model": money.model,
+        "thinking_level": money.thinking_level,
         "seconds": seconds,
         "together": together,
         "worst_case_per_try_usd": round(money.ceiling, 6),
@@ -657,7 +665,8 @@ def plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list[
         f"Model: {first.model}. Requests: {len(planned)} ({', '.join(p.label for p in planned)}), {rounds} rounds of"
         f" {together}, limit {first.timeout_seconds:g} s each (the cycle's is {LIMITS.web:g} s).",
         f"Request: instructions {len(first.instructions)} chars, Google Search grounding on, answer format"
-        f" {first.answer.__name__}, output limit {first.max_output_tokens} tokens.",
+        f" {first.answer.__name__}, output limit {first.max_output_tokens} tokens, thinking level"
+        f" {first.thinking_level or 'not set (the model' + chr(39) + 's default)'}.",
         f"Price: the eval's estimate ${money.estimate:.4f} a request, ${money.estimate * len(planned):.4f} for all;"
         f" worst case ${money.ceiling:.4f} a try ({ASSUMED_INPUT_TOKENS:,} input tokens, {first.max_output_tokens:,}"
         f" output, {ASSUMED_SEARCHES} searches), ${money.ceiling * len(planned):.4f} for all at one try each,"
@@ -669,6 +678,17 @@ def plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list[
         f" rounds before it were charged plus its own worst case; every round even if each request costs its worst"
         f" case: ${money.ceiling * len(planned):.4f}.",
     ]
+    charged = 0.0
+    for number in range(1, rounds + 1):
+        size = min(together, len(planned) - (number - 1) * together)
+        worst = charged + size * money.ceiling
+        before = f"${charged:.4f} charged before it at worst + " if number > 1 else ""
+        verdict = "fits" if worst <= money.cap else "does not fit"
+        lines.append(
+            f"Round {number} at worst: {before}{size} x ${money.ceiling:.4f} = ${worst:.4f}, {verdict} the cap of"
+            f" ${money.cap:.2f}" + (" (its check uses what was really charged)." if number > 1 else ".")
+        )
+        charged = worst
     if worst_round > money.cap:
         lines.append(f"NOTE: the cap of ${money.cap:.2f} is below one round's worst case: round 1 would not be sent.")
     return lines
@@ -682,7 +702,10 @@ def _main(args: argparse.Namespace, client: Callable[[], Any] | None = None) -> 
         raise RefusedError(
             f"--seconds {args.seconds:g} is under the cycle's own limit ({LIMITS.web:g} s). Nothing was sent."
         )
-    config = trial_config({WEB_MODEL_SETTING: args.model}, args.config)
+    overrides = {WEB_MODEL_SETTING: args.model}
+    if args.thinking_level is not None:
+        overrides[ideas_models.WEB_THINKING_SETTING] = args.thinking_level
+    config = trial_config(overrides, args.config)
     refuse_stray_switches(config)
     with applied(config):
         planned = plan_requests(args.seconds, date.today(), args.together * args.rounds)
@@ -743,6 +766,13 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--model", required=True, help="the Gemini model for the web request, e.g. gemini-helium")
+    parser.add_argument(
+        "--thinking-level",
+        choices=ideas_models.THINKING_LEVELS,
+        default=None,
+        help="the web request's Gemini thinking level, set as EXPLORER_IDEAS_THINKING in the configuration; unset, the"
+        " request carries none (the model's default), as in production",
+    )
     parser.add_argument("--run", action="store_true", help="send the requests; without it only the plan is printed")
     parser.add_argument(
         "--dry-run", action="store_true", help="print the plan and price, send nothing (wins over --run)"

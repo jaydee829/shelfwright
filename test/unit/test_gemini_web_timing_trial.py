@@ -473,11 +473,114 @@ def test_it_refuses_before_anything_is_sent(
 
     assert code == 1
     assert said in out
-    assert "Refused" in out and "Round 1" not in out
+    assert "Refused" in out and "\nRound 1:" not in out
     assert FAKE_KEY not in out + err
 
 
 def test_it_refuses_to_run_without_the_key(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     code = trial.main(["--model", MODEL, "--run"], client=_refuse_to_build)
     out = capsys.readouterr().out
-    assert code == 1 and "GEMINI_API_KEY is not set" in out and "Round 1" not in out
+    assert code == 1 and "GEMINI_API_KEY is not set" in out and "\nRound 1:" not in out
+
+
+# --- the thinking level (GH #193, on top of EXPLORER_IDEAS_THINKING) -------------------------------------------------------
+
+MINIMAL_CONFIG = Path(__file__).resolve().parents[2] / "evals" / "configs" / "models-web-minimal.toml"
+
+
+def test_with_a_level_the_requests_are_the_cycles_under_models_web_minimal_but_for_the_limit() -> None:
+    with trial.applied(trial.load_config(MINIMAL_CONFIG)):
+        cycle = [_cycle_request(p.web) for p in trial.plan_requests(60.0, TODAY)]
+    config = trial.trial_config({"EXPLORER_IDEAS_MODEL": MODEL, "EXPLORER_IDEAS_THINKING": "minimal"})
+    assert config.settings == trial.load_config(MINIMAL_CONFIG).settings
+    with trial.applied(config):
+        planned = trial.plan_requests(60.0, TODAY)
+
+    assert len(planned) == len(cycle) == 6
+    for one, theirs in zip(planned, cycle, strict=True):
+        assert one.request.thinking_level == "minimal" == theirs.thinking_level
+        assert one.request.model == MODEL
+        assert one.request.timeout_seconds == 60.0
+        assert replace(one.request, timeout_seconds=LIMITS.web) == theirs
+
+
+def _wire_configs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: list[str]) -> tuple[list, dict]:
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
+    fake = FakeClient(lambda kwargs: _response())
+    out_file = tmp_path / "report.json"
+    code = trial.main(
+        [
+            "--model",
+            MODEL,
+            "--rounds",
+            "1",
+            "--together",
+            "3",
+            "--run",
+            "--cap",
+            "0.31",
+            "--out",
+            str(out_file),
+            *extra,
+        ],
+        client=lambda: fake,
+    )
+    assert code == 0
+    return fake.calls, json.loads(out_file.read_text(encoding="utf-8"))
+
+
+def test_on_the_wire_the_level_is_the_one_thing_added_to_the_config(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, tmp_path: Path, sessions: dict[str, int]
+) -> None:
+    """The owner's command: one round of three at minimal under a cap of $0.31 (3 x $0.1014 = $0.3043 fits)."""
+    plain_calls, plain_report = _wire_configs(monkeypatch, tmp_path, [])
+    plain_out = capsys.readouterr().out
+    calls, report = _wire_configs(monkeypatch, tmp_path, ["--thinking-level", "minimal"])
+    out = capsys.readouterr().out
+
+    assert len(calls) == len(plain_calls) == 3  # one round, sent: the cap has room for it
+    assert report["ended"] == plain_report["ended"] == "done"
+    by_text = {call["contents"]: call["config"] for call in plain_calls}
+    for call in calls:
+        config, plain = call["config"], by_text[call["contents"]]
+        assert config.thinking_config == types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
+        assert plain.thinking_config is None
+        assert "thinking_config" not in plain.model_dump(exclude_none=True)
+        assert config.model_dump(exclude={"thinking_config"}) == plain.model_dump(exclude={"thinking_config"})
+        assert call["model"] == MODEL
+    # The level is recorded where the figures are.
+    assert report["thinking_level"] == report["summary"]["thinking_level"] == "minimal"
+    assert plain_report["thinking_level"] is None and plain_report["summary"]["thinking_level"] is None
+    assert "- Thinking level: minimal." in out
+    assert "- Thinking level: not set (the model's default)." in plain_out
+    assert sessions["sessions"] == 0
+
+
+def test_the_dry_run_of_the_owners_command_prints_the_level_and_the_caps_arithmetic(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(gemini_helper, "_client", _refuse_to_build)
+    argv = ["--model", MODEL, "--thinking-level", "minimal", "--rounds", "1", "--together", "3", "--dry-run"]
+
+    code = trial.main([*argv, "--cap", "0.31"], client=_refuse_to_build)
+    out = capsys.readouterr().out
+
+    assert code == 0 and "Nothing was sent." in out
+    assert "thinking level minimal." in out
+    assert "Requests: 3 (A1, A2, A3), 1 rounds of 3" in out
+    assert f"Round 1 at worst: 3 x ${CEILING:.4f} = ${3 * CEILING:.4f}, fits the cap of $0.31." in out
+    assert "Round 2" not in out and "NOTE" not in out
+
+    trial.main([*argv], client=_refuse_to_build)  # the default cap: the same round does not fit
+    out = capsys.readouterr().out
+    assert "= $0.3043, does not fit the cap of $0.15." in out and "round 1 would not be sent" in out
+
+
+def test_a_level_in_the_environment_alone_is_refused(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("EXPLORER_IDEAS_THINKING", "minimal")
+
+    code = trial.main(["--model", MODEL, "--run", "--cap", "2"], client=_refuse_to_build)
+    out = capsys.readouterr().out
+
+    assert code == 1 and "EXPLORER_IDEAS_THINKING" in out and "Refused" in out
