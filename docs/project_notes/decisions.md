@@ -12067,7 +12067,17 @@ deploy); a script step to make the compare case-sensitive (see above).
   the runbook's emergency stop covers that.
 - Between the switch and the owner's announcement, any signed-in reader who opens Settings can paste a key (accepted).
 - The real KMS refusing a mismatched binding is unproven until the owner runs proof (a) of the runbook, which needs his
-  choice of a short IAM grant to himself or another option; even then it covers one row and one made-up id.
+  choice of a short IAM grant to himself or another option. The recommended run is a pair on the same bytes through the
+  same `gcloud kms decrypt` command: a control bound to his own id (a real decrypt of his own key by his own account,
+  plaintext to `/dev/null`) that must open, then a made-up id that must be refused with `INVALID_ARGUMENT`; a failed
+  control proves nothing. Written without a rehearsal against real KMS; even when it passes it covers one row and one
+  made-up id.
+- **Switching off answers readers who chose their key with the standard model, without a press:** the one exception to
+  the owner's rule of 31 Dec. With the gate off (and the allow-list empty) their message is a plain standard turn, with
+  no label, and their earlier own-key replies lose the label on reload (`transcript.py` reads it back only while the
+  allow-list or the gate is on). It is the operator's deliberate act and the feature is then off as before it existed,
+  so the runbook's order for a planned switch-off is: tell readers first, then switch off. The emergency stop (disabling
+  the KMS key's versions) keeps stop-and-ask. Put to the owner as a question; nothing is built for it.
 - That the key check (`GET /v1/models`) is free is read from the Console by the owner, which can lag.
 - **Executed on the build host:** this test file and the other deploy wiring tests. **CI only:** the full unit suite.
   **Not run:** any deploy, any `gcloud` command, the runbook itself.

@@ -197,8 +197,8 @@ Console's usage can lag by some minutes: look again later for that time window).
 
 **What is proven so far:** the key store seals every key with additional authenticated data naming its reader and vendor
 (`shelfwright/user_credentials/v1/<reader id>/anthropic`), and tests show a fake KMS refusing a mismatched binding. That
-Google's real KMS refuses it too, with this key, has never been seen. The test wanted: **one decrypt attempt of your
-own row's ciphertext with a made-up reader id, expecting a refusal.**
+Google's real KMS refuses it too, with this key, has never been seen. The test wanted: **your own row's ciphertext,
+refused when it is bound to a made-up reader id, on the same path where it opens when bound to your own id.**
 
 **Why it needs your choice:** only `librarian-api-runtime` may decrypt with the key (the one grant of section 2), and
 the service has no route that opens a key for any reader but the signed-in one (by design). So the attempt cannot be
@@ -207,46 +207,84 @@ known here (it depends on your project roles; a `PERMISSION_DENIED` says it cann
 
 | Option | What it takes | Risk |
 |---|---|---|
-| **A. A short grant to yourself (recommended)** | `roles/cloudkms.cryptoKeyDecrypter` on the key alone, to your own account, for the few minutes of the attempt, then removed and read back | While it stands, your account can decrypt every stored key; done before O7, yours is the only row (the step counts it first). You own the project and could grant this anyway, so the real risk is forgetting to remove it: the read-back catches that. |
+| **A. A short grant to yourself (recommended)** | `roles/cloudkms.cryptoKeyDecrypter` on the key alone, to your own account, for the few minutes of two decrypt attempts of your own row (a control with your own id, then the test with a made-up id), then removed and read back | The control is a real decrypt of your own key by your own account; its plaintext goes to `/dev/null` and is never shown. While the grant stands, your account can decrypt every stored key; done before O7, yours is the only row (the step counts it first). You own the project and could grant this anyway, so the real risk is forgetting to remove it: the read-back catches that. |
 | B. Impersonate the runtime account | `roles/iam.serviceAccountTokenCreator` on `librarian-api-runtime` for you | Wider than A: for as long as it stands you can act as the service, including reading its database secret. Not recommended. |
 | C. New code | An operator-only route or job in the service that tries a wrong reader id | New code on the key's path, which needs its own review and tests; a route that opens keys for ids other than the session's is exactly what the design forbids. Not recommended. |
 | D. Accept the residual | Nothing | The binding stays proven only against the fake; KMS's documented behaviour (additional authenticated data must match) is trusted. |
 
-**If you choose A** (host Git Bash, proxy up, before O7). It prints no key, no id and no ciphertext: your row's
-ciphertext goes straight from the read-only query into `gcloud kms decrypt`, a checksum of the bytes is printed on both
-sides so you can see they arrived intact (a damaged pipe would also be refused, which would prove nothing), and the
-plaintext, if KMS ever returned one, goes to `/dev/null`.
+**If you choose A** (host Git Bash, proxy up, before O7).
+
+**Attempt 1 is a real decrypt of your own key, by your own account, into `/dev/null`.** It is the control: it shows
+that this very command, with these very bytes, opens the key when the binding names you. Attempt 2 is the test: the
+same bytes through the same command, bound to a made-up reader id, must be refused. Only the pair proves anything: a
+refusal alone could come from the command itself (how gcloud reads the binding file, a flag, the bytes on the way), and
+your chat turn in 4.1 opened the key on a different path (the service's Python client).
+
+**What the script shows and keeps:** one Python script reads your row in a read-only transaction and runs
+`gcloud kms decrypt` in WSL twice, with the ciphertext on standard input. Your reader id goes to WSL only in an
+environment variable (`WSLENV`), never on a command line, in the terminal or in a file. It prints only: the sha256 of
+the bytes it sent; for each attempt its label, the sha256 WSL received, gcloud's exit status, and whether gcloud's error
+text contained `INVALID_ARGUMENT` or `PERMISSION_DENIED`. gcloud's own output is never printed (its plaintext goes to
+`/dev/null`, its error text is only searched for those two words). **Written without a rehearsal against real KMS:** what
+gcloud prints on a failed decrypt was not observed here, which is why only those two words are looked for.
 
 ```bash
-# 1. Yours is the only stored key (expect 1), then the grant.
-#    (use the usage script of 4.2 for the count: "user_credentials rows: 1")
+# 1. Yours is the only stored key (the usage script of 4.2 prints "user_credentials rows: 1"), then the grant.
 wsl -d Ubuntu bash -lc "gcloud kms keys add-iam-policy-binding $KEY --keyring $RING --location $REGION --project $PROJECT \
   --member=user:\$(gcloud config get-value account 2>/dev/null) --role=roles/cloudkms.cryptoKeyDecrypter"
 
-# 2. One decrypt attempt of your row's ciphertext, bound to a made-up reader id. IAM changes can take a minute or two
-#    to apply: a PERMISSION_DENIED means wait and run this step again.
+# 2. The control and the test. IAM changes can take a minute or two to apply: PERMISSION_DENIED means wait, run again.
 read -r -p "Your sign-in email: " EMAIL
 DATABASE_URL="$(wsl -d Ubuntu bash -lc 'gcloud secrets versions access latest --secret=librarian-db-url' \
-  | sed -E 's#@/#@127.0.0.1:5433/#; s#\?host=[^&]*##')" EMAIL="$EMAIL" .venv/Scripts/python - <<'PY' \
-  | wsl -d Ubuntu bash -lc "tee >(sha256sum | sed 's/^/received sha256 /' >&2) | gcloud kms decrypt \
-      --key $KEY --keyring $RING --location $REGION --project $PROJECT --ciphertext-file=- --plaintext-file=/dev/null \
-      --additional-authenticated-data-file=<(printf '%s' 'shelfwright/user_credentials/v1/00000000-0000-4000-8000-000000000000/anthropic'); \
-      echo \"decrypt exit status: \$?\" >&2"
-import hashlib, os, sys
+  | sed -E 's#@/#@127.0.0.1:5433/#; s#\?host=[^&]*##')" EMAIL="$EMAIL" .venv/Scripts/python - <<'PY'
+import base64, hashlib, os, re, subprocess, sys
 from sqlalchemy import create_engine, text
-EXPECTED_KEY = "projects/{}/locations/us-central1/keyRings/librarian/cryptoKeys/reader-keys".format(os.environ.get("PROJECT", ""))
+
+PROJECT = os.environ["PROJECT"]
+EXPECTED_KEY = f"projects/{PROJECT}/locations/us-central1/keyRings/librarian/cryptoKeys/reader-keys"
+MADE_UP = "00000000-0000-4000-8000-000000000000"
+# In WSL: the base64 ciphertext from stdin; the sha256 of the bytes received; one decrypt, its plaintext to /dev/null,
+# the binding read from a process substitution of $AAD (from WSLENV); gcloud's stdout discarded, its stderr kept for
+# the Python side to search, never shown.
+WSL_COMMAND = (
+    'ct=$(cat); printf "sha=%s\\n" "$(printf %s "$ct" | base64 -d | sha256sum | cut -c1-64)"; '
+    'printf %s "$ct" | base64 -d | gcloud kms decrypt --key reader-keys --keyring librarian --location us-central1 '
+    f'--project {PROJECT} --ciphertext-file=- --plaintext-file=/dev/null '
+    '--additional-authenticated-data-file=<(printf %s "$AAD") >/dev/null; echo "exit=${PIPESTATUS[2]}"'
+)
+
 with create_engine(os.environ["DATABASE_URL"]).connect() as conn:
     conn.execute(text("SET TRANSACTION READ ONLY"))
     rows = conn.execute(text(
-        "select c.encrypted_key, c.kms_key_name from user_credentials c join users u on u.id = c.user_id"
+        "select c.encrypted_key, c.kms_key_name, c.user_id from user_credentials c join users u on u.id = c.user_id"
         " where u.email = lower(:e) and c.vendor = 'anthropic'"), {"e": os.environ["EMAIL"]}).all()
 if len(rows) != 1:
     sys.exit(f"expected your one key row, found {len(rows)}")
-ciphertext, key_name = bytes(rows[0][0]), rows[0][1]
+ciphertext, key_name, own_id = bytes(rows[0][0]), rows[0][1], str(rows[0][2])
 if key_name != EXPECTED_KEY:
     sys.exit("your row was sealed with another key name; stop and read why")
-print("sent sha256", hashlib.sha256(ciphertext).hexdigest(), file=sys.stderr)
-sys.stdout.buffer.write(ciphertext)
+sent = hashlib.sha256(ciphertext).hexdigest()
+print("sent sha256", sent)
+
+
+def attempt(label: str, reader_id: str) -> int | None:
+    env = dict(os.environ, AAD=f"shelfwright/user_credentials/v1/{reader_id}/anthropic", WSLENV="AAD/u")
+    done = subprocess.run(["wsl", "-d", "Ubuntu", "bash", "-c", WSL_COMMAND], input=base64.b64encode(ciphertext),
+                          env=env, capture_output=True, timeout=120)
+    out = done.stdout.decode(errors="replace")
+    received = re.search(r"^sha=([0-9a-f]{64})$", out, re.M)
+    status = re.search(r"^exit=(\d+)$", out, re.M)
+    err = done.stderr.decode(errors="replace")
+    print(f"{label}: received sha256 {received.group(1) if received else '?'}"
+          f" | same bytes: {bool(received) and received.group(1) == sent}"
+          f" | exit status: {status.group(1) if status else '?'}"
+          f" | INVALID_ARGUMENT: {'INVALID_ARGUMENT' in err} | PERMISSION_DENIED: {'PERMISSION_DENIED' in err}")
+    return int(status.group(1)) if status else None
+
+
+if attempt("attempt 1 (control, your own id)", own_id) != 0:
+    sys.exit("the control did not open: this run proves nothing; attempt 2 was not made")
+attempt("attempt 2 (test, a made-up id)", MADE_UP)
 PY
 unset EMAIL
 
@@ -256,20 +294,25 @@ wsl -d Ubuntu bash -lc "gcloud kms keys remove-iam-policy-binding $KEY --keyring
 wsl -d Ubuntu bash -lc "gcloud kms keys get-iam-policy $KEY --keyring $RING --location $REGION --project $PROJECT --format json"
 ```
 
-`PROJECT` must be exported in Git Bash for the key-name check (the script stops if the row's key name differs).
+`PROJECT` must be exported in Git Bash (the script builds the key name from it and stops if your row's differs). The
+WSL side uses plain `bash -c`, not a login shell, so that nothing in a profile can print into the output; `gcloud` must
+be on WSL's default `PATH` for that (if it is not, the exit status reads `127`: stop, as for any output not listed).
 
 **Reading step 2:**
 
-- **The proof:** the two sha256 lines are equal, the decrypt fails with `INVALID_ARGUMENT` (KMS says decryption failed),
-  and the exit status is not 0. Your own turn in 4.1 showed the same bytes open with your own id (in the service), so
-  the reader id in the binding is what decides.
-- The sha256 lines differ: the bytes were damaged on the way; the refusal proves nothing. Stop and say so on #192.
-- `PERMISSION_DENIED`: the grant has not applied yet. Wait a minute, run step 2 again.
-- **Exit status 0: the binding does not hold.** Nothing was shown (the plaintext went to `/dev/null`), but stop: switch
-  off (section 7), tell nobody, and record it on #192.
+- **The proof:** every line says `same bytes: True`; attempt 1 has `exit status: 0`; attempt 2 has an exit status that
+  is not 0 and `INVALID_ARGUMENT: True`. Same bytes, same command: only the reader id in the binding differed.
+- Attempt 1 fails with `PERMISSION_DENIED: True`: the grant has not applied yet. Wait a minute and run step 2 again.
+- Attempt 1 fails any other way (`INVALID_ARGUMENT`, no word, `?`, `127`): the script stops and **the run proves
+  nothing**: the command or the path is at fault, not the binding. Record what it printed on #192.
+- `same bytes: False` on any line: the bytes were damaged on the way; the run proves nothing.
+- **Attempt 2 has `exit status: 0`: the binding does not hold.** Nothing was shown (the plaintext went to `/dev/null`),
+  but stop: remove the grant (step 3), switch off (section 8), tell nobody, and record it on #192.
+- **Any other output** (an error from the script, `?` where a value should be, attempt 2 refused with
+  `PERMISSION_DENIED`): stop, remove the grant (step 3) and read the policy back, and record on #192 what it printed.
 
-Record on #192 which option you chose and what step 2 printed (the two checksum lines may be quoted: they are hashes of
-ciphertext and reveal nothing).
+Record on #192 which option you chose and what step 2 printed: every line may be quoted (the sha256 values are hashes
+of ciphertext and reveal nothing; no id or key is printed).
 
 ### 4.5 Balanced: a few messages, and the measured cost
 
@@ -285,8 +328,11 @@ Economy's line 35, Best's line 42).
 No assistant may do these (they need your own browser, phone and screen reader):
 
 1. **Password managers:** paste a key in Settings in **Chrome** and in **Firefox**. Does either offer to save it as a
-   password? (The field is `type="password"` with `autoComplete="off"`; browsers may offer anyway.) If one does, note
-   it on #192; do not save it.
+   password? (The field is a plain text field masked with CSS, outside any form, with `autoComplete="off"` and the
+   attributes common password managers read as "ignore this field". Only a browser that cannot mask text with CSS, such
+   as an older Firefox, gets the fallback: a password field with `autoComplete="new-password"`, which may offer to save.
+   `frontend/src/components/ClaudeKeySettings.tsx`, the paste field; `frontend/src/lib/maskText.ts`.) If one offers,
+   note the browser and its version on #192; do not save it.
 2. **A real phone:** the Settings tab with the key section, and in the chat the three stacked buttons of a stop on your
    key ("Open Settings", "Try again", "Answer with the standard model"). To see them, set your daily limit to 1 in
    Settings and send two messages; set it back afterwards.
@@ -318,7 +364,7 @@ Only after sections 3 to 6 came out as expected. Your announcement; a draft you 
 
 ## 8. Switching off
 
-**The ordinary way (WSL):**
+**The ordinary way (WSL), after telling readers:**
 
 ```bash
 gh variable delete CLAUDE_OWN_KEYS --repo "$REPO"
@@ -328,8 +374,15 @@ gh workflow run deploy.yml --ref main --repo "$REPO"
 The new revision has neither `CLAUDE_OWN_KEYS` nor `KMS_KEY_NAME`: `--set-env-vars` replaces the whole set (gcloud's
 reference for `run deploy`: "All existing environment variables will be removed first"), and the deploy adds them only
 while the Variable says `enabled`. Settings hides the section, routing reads no key row, and every reader is back on
-today's behaviour: readers who had a key on get the standard model, labelled as such, without being asked (the feature
-is off, as before it existed; tell them). Stored keys stay in the table, sealed; only a reader's Remove deletes one.
+today's behaviour. Stored keys stay in the table, sealed; only a reader's Remove deletes one.
+
+**Switching off answers readers who chose their key with the standard model, without a press.** It is the one place
+where that happens. With the Variable off (and the allow-list empty), a reader's message is a plain standard turn: the
+reply carries no label at all, like every standard reply today, and their earlier replies on their key lose their
+"your key" label on reload too (the label is read back only while the allow-list or this switch is on). Nothing on the
+screen says their key is no longer used. This is your deliberate act, and the feature is then off as before it existed,
+so **for a planned switch-off, tell readers first, then switch off.** The emergency stop of section 9, by contrast,
+keeps stop-and-ask: a reader's message stops and no other model answers without their press.
 
 **Check the serving revision** with the read-back of section 3: no `CLAUDE_OWN_KEYS` or `KMS_KEY_NAME` line, and
 `/api/me/claude-key` signed in answers `{"available": false}` (Settings shows no key section). If the switch-off
@@ -355,8 +408,8 @@ gcloud kms keys versions disable 1 --key "$KEY" --keyring "$RING" --location "$R
 started for this message: Shelfwright could not use your key just now." with "Try again" and "Answer with the standard
 model". No other model answers unless they press the second button, for that message. Saving a key in Settings answers
 "Shelfwright cannot store a key right now." Readers without a key are not affected. Nothing is marked "Not working" (a
-key the store could not open is never blamed on the key, ADR-151). Follow with the ordinary switch-off above, so readers
-stop meeting the stop.
+key the store could not open is never blamed on the key, ADR-151). Follow with the ordinary switch-off above (telling readers first), so
+readers stop meeting the stop.
 
 **Coming back:** `gcloud kms keys versions enable 1 --key "$KEY" --keyring "$RING" --location "$REGION" --project
 "$PROJECT"` (each version you disabled). Every stored key opens again at the next message.
