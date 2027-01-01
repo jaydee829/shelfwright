@@ -1,15 +1,15 @@
 """Routing a web turn to a reader's own Claude key (GH #192 slice 3, ADR-151): the order of plan section 5.2.
 
 `chat.routing.web_route` reads the reader's `anthropic` row (slice 2's column-explicit status read) only while
-`CLAUDE_OWN_KEYS=enabled`; `chat.routing.hold_turn` then counts today's own-key turns and holds a place for this one,
-under a lock for the reader, so two messages at once at the cap minus one cannot both run in this process. Nothing here
-opens a key or asks Anthropic: the key is opened by the Claude backend, last (`test_api_chat_own_key.py`).
+`CLAUDE_OWN_KEYS=enabled`; for a turn let through on the reader's key, `turn_hold` names its count and `take_place`
+takes its place under the cap with `budgets.hold_own_key_turn` (one transaction under the reader's advisory lock, exact
+across instances: its SQL in `test_own_key_counts.py`, its execution in `test/integration/test_own_key_turn_db.py`);
+`give_back` deletes the place of a turn that sent nothing. Here the usage table is a ledger that does what those
+statements do. Nothing here opens a key or asks Anthropic: the key is opened by the Claude backend, last.
 """
 
 from __future__ import annotations
 
-import threading
-import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -31,22 +31,34 @@ BALANCED = tuple((role, claude_models.PRESETS["balanced"][role]) for role in cla
 ECONOMY = tuple((role, claude_models.PRESETS["economy"][role]) for role in claude_models.ROLES)
 
 
-class Counts:
-    """Today's own-key turn ids, as `budgets.own_key_turn_ids_today` would read them; records each read."""
+class Ledger:
+    """Today's own-key usage rows of the reader as `(turn_id, vendor)`, doing what `hold_own_key_turn` and
+    `drop_own_key_turn_hold` do to them; records each call."""
 
     def __init__(self) -> None:
-        self.done: set[UUID] = set()
-        self.reads = 0
+        self.rows: list[tuple[UUID, str]] = []
+        self.holds: list[tuple[UUID, UUID, int]] = []
+        self.drops: list[UUID] = []
         self.fail: Exception | None = None
-        self.pause: threading.Event | None = None
 
-    def __call__(self, user_id: UUID) -> set[UUID]:
-        self.reads += 1
+    def turns(self) -> int:
+        return len({turn for turn, _vendor in self.rows})
+
+    def done(self, count: int) -> None:
+        self.rows += [(uuid4(), "anthropic") for _ in range(count)]
+
+    def hold(self, user_id: UUID, turn_id: UUID, limit: int) -> bool:
+        self.holds.append((user_id, turn_id, limit))
         if self.fail is not None:
             raise self.fail
-        if self.pause is not None:
-            self.pause.wait(0.2)  # long enough for a second thread to arrive at the lock
-        return set(self.done)
+        if self.turns() >= limit:
+            return False
+        self.rows.append((turn_id, budgets.PLACEHOLDER_VENDOR))
+        return True
+
+    def drop(self, user_id: UUID, turn_id: UUID) -> None:
+        self.drops.append(turn_id)
+        self.rows = [(t, v) for t, v in self.rows if not (t == turn_id and v == budgets.PLACEHOLDER_VENDOR)]
 
 
 @pytest.fixture
@@ -55,16 +67,15 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeRows]:
     monkeypatch.setattr(claude_key, "rows", made)
     routing._allowed.cache_clear()
     routing._Warm.failed = routing._Warm.retried = False
-    routing._Holds.clear()
     yield made
-    routing._Holds.clear()
     routing._allowed.cache_clear()
 
 
 @pytest.fixture
-def counts(monkeypatch: pytest.MonkeyPatch) -> Counts:
-    made = Counts()
-    monkeypatch.setattr(budgets, "own_key_turn_ids_today", made)
+def counts(monkeypatch: pytest.MonkeyPatch) -> Ledger:
+    made = Ledger()
+    monkeypatch.setattr(budgets, "hold_own_key_turn", made.hold)
+    monkeypatch.setattr(budgets, "drop_own_key_turn_hold", made.drop)
     return made
 
 
@@ -77,8 +88,13 @@ def _row(rows: FakeRows, user_id: UUID = READER, **settings: object) -> None:
 
 
 def _route(user_id: UUID = READER, settings: dict | None = None) -> routing.RouteChoice:
+    """Routing, then (for a turn let through on the reader's key) the place taken, as the endpoint and stream do."""
     choice = routing.web_route(user_id, {**ON, **(settings or {})})
-    return routing.hold_turn(choice, user_id)
+    hold = routing.turn_hold(choice, user_id, uuid4())
+    if hold is None:
+        return choice
+    stopped = routing.take_place(hold)
+    return choice if stopped is None else _stop(*stopped)
 
 
 def _stop(reason: str, kind: str) -> routing.RouteChoice:
@@ -93,10 +109,11 @@ def test_with_the_gate_anything_but_enabled_nothing_of_a_key_is_read(rows, count
     _row(rows)
     settings = {} if value is None else {routing.OWN_KEYS_SETTING: value}
 
-    choice = routing.hold_turn(routing.web_route(READER, settings), READER)
+    choice = routing.web_route(READER, settings)
+    assert routing.turn_hold(choice, READER, uuid4()) is None
 
     assert choice == routing.GEMINI_CHOICE
-    assert rows.calls == [] and counts.reads == 0  # the invariant probe: no query of either table
+    assert rows.calls == [] and counts.holds == []  # the invariant probe: no query of either table
 
 
 def test_the_routing_gate_agrees_with_the_endpoints_gate(monkeypatch) -> None:
@@ -111,16 +128,16 @@ def test_the_routing_gate_agrees_with_the_endpoints_gate(monkeypatch) -> None:
 
 def test_a_reader_without_a_row_makes_one_query_and_is_todays_turn(rows, counts) -> None:
     assert _route() == routing.GEMINI_CHOICE
-    assert rows.calls == [("read", READER)] and counts.reads == 0
+    assert rows.calls == [("read", READER)] and counts.holds == []
 
 
 @pytest.mark.parametrize("enabled", [False, None])
 def test_a_key_switched_off_is_todays_turn_and_nothing_is_counted(rows, counts, enabled) -> None:
     _row(rows, enabled=enabled, status="not_working", status_reason="key_invalid", daily_cap=1)
-    counts.done = {uuid4()}
+    counts.done(1)
 
     assert _route() == routing.GEMINI_CHOICE
-    assert rows.calls == [("read", READER)] and counts.reads == 0
+    assert rows.calls == [("read", READER)] and counts.holds == []
 
 
 def test_a_key_switched_off_on_the_allow_list_keeps_the_apps_key_route(rows, counts) -> None:
@@ -142,7 +159,7 @@ def test_a_marked_key_stops_at_routing_with_its_kind_and_nothing_is_counted(rows
     choice = _route()
 
     assert choice == _stop("key_marked", kind)
-    assert choice.turn_id is None and counts.reads == 0 and routing._Holds.held(READER) == set()
+    assert counts.holds == []
 
 
 @pytest.mark.parametrize("reason", [None, "", "rate_limited", "junk"])
@@ -158,21 +175,20 @@ def test_a_working_key_under_its_cap_runs_on_the_readers_key_with_its_preset(row
     choice = _route()
 
     assert choice.route == Route("claude", "reader", models=models)
-    assert choice.unavailable is None and choice.stop_kind is None and choice.turn_id is not None
-    assert routing._Holds.held(READER) == {choice.turn_id}
-    assert counts.reads == 1
+    assert choice.unavailable is None and choice.stop_kind is None and choice.daily_cap == 30
+    assert len(counts.holds) == 1 and counts.turns() == 1
 
 
 @pytest.mark.parametrize("preset", ["best", "Balanced", "opus"])
 def test_a_preset_that_is_not_offered_stops_and_is_never_served_as_another(rows, counts, preset: str) -> None:
     _row(rows, preset=preset)
-    assert _route() == _stop("key_state", "unavailable") and counts.reads == 0
+    assert _route() == _stop("key_state", "unavailable") and counts.holds == []
 
 
 def test_a_setting_the_route_refuses_stops_before_anything_is_counted(rows, counts) -> None:
     _row(rows)
     assert _route(settings={claude_models.LOG_SETTING: "debug"}) == _stop("settings", "unavailable")
-    assert counts.reads == 0
+    assert counts.holds == []
 
 
 def test_a_route_that_failed_to_load_stops_as_warm_failed(rows, counts, monkeypatch) -> None:
@@ -184,110 +200,99 @@ def test_a_route_that_failed_to_load_stops_as_warm_failed(rows, counts, monkeypa
 # --- Row 4: the cap and the bound ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("cap", "done", "stops"), [(3, 2, False), (3, 3, True), (1, 0, False), (1, 1, True),
-                                                     (None, 29, False), (None, 30, True), (200, 199, False),
-                                                     (200, 200, True), (500, 200, True)])  # fmt: skip
-def test_the_cap_counts_todays_turns_and_stops_at_it_or_at_200(rows, counts, cap, done: int, stops: bool) -> None:
+@pytest.mark.parametrize(("cap", "done", "limit", "stops"), [(3, 2, 3, False), (3, 3, 3, True), (1, 0, 1, False),
+                                                              (1, 1, 1, True), (None, 29, 30, False),
+                                                              (200, 199, 200, False), (200, 200, 200, True),
+                                                              (500, 200, 200, True)])  # fmt: skip
+def test_the_cap_counts_todays_turns_and_stops_at_it_or_at_200(rows, counts, cap, done, limit, stops: bool) -> None:
     _row(rows, daily_cap=cap)
-    counts.done = {uuid4() for _ in range(done)}
+    counts.done(done)
 
     choice = _route()
 
+    ((_user, _turn, asked),) = counts.holds
+    assert asked == limit  # the reader's cap, never over 200; an unset cap reads as 30
     if stops:
-        assert choice == _stop("daily_cap", "daily_cap") and routing._Holds.held(READER) == set()
+        assert choice == _stop("daily_cap", "daily_cap") and counts.turns() == done  # nothing written
     else:
-        assert choice.route.key_source == "reader" and choice.unavailable is None
+        assert choice.route.key_source == "reader" and choice.unavailable is None and counts.turns() == done + 1
 
 
-def test_a_turn_in_flight_counts_once_and_not_twice_once_its_first_call_is_metered(rows, counts) -> None:
-    _row(rows, daily_cap=3)
-    counts.done = {uuid4()}
-    first = _route()
-    assert first.turn_id is not None
-    counts.done.add(first.turn_id)  # its first call returned: its usage row names it
-
-    second = _route()  # 2 turns so far (one in flight, already metered): a third may run
-    assert second.unavailable is None
-    assert _route() == _stop("daily_cap", "daily_cap")  # now 3, the cap
+def test_a_turn_counts_once_by_its_placeholder_and_its_real_rows() -> None:
+    ledger = Ledger()
+    hold = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=3)
+    ledger.hold(READER, hold.turn_id, 3)
+    ledger.rows += [(hold.turn_id, "anthropic"), (hold.turn_id, "anthropic")]  # its calls' rows share its id
+    assert ledger.turns() == 1
 
 
-def test_letting_go_of_a_turn_that_made_no_call_gives_its_place_back(rows, counts) -> None:
-    _row(rows, daily_cap=1)
-    first = _route()
-    assert _route() == _stop("daily_cap", "daily_cap")
+def test_a_turn_that_sent_nothing_gives_its_place_back_and_one_that_sent_keeps_it(rows, counts) -> None:
+    hold = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=1)
+    assert routing.take_place(hold) is None and hold.placed and counts.turns() == 1
+    second = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=1)
+    assert routing.take_place(second) == ("daily_cap", "daily_cap") and not second.placed
 
-    routing.let_go(READER, first.turn_id)
+    routing.give_back(second)  # never placed: nothing to give back
+    assert counts.drops == []
+    routing.give_back(hold)
+    assert counts.drops == [hold.turn_id] and counts.turns() == 0 and not hold.placed
 
-    assert _route().unavailable is None
-    routing.let_go(READER, None)  # harmless
-    routing.let_go(READER, uuid4())  # harmless
-
-
-def test_a_place_left_held_lapses_after_the_longest_turn(rows, counts, monkeypatch) -> None:
-    _row(rows, daily_cap=1)
-    now = [1000.0]
-    monkeypatch.setattr(routing.time, "monotonic", lambda: now[0])
-    assert _route().unavailable is None
-    assert _route() == _stop("daily_cap", "daily_cap")
-
-    now[0] += routing.HOLD_SECONDS + 1
-
-    assert _route().unavailable is None
+    sent = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=1)
+    routing.take_place(sent)
+    sent.note_sent()
+    routing.give_back(sent)
+    assert counts.drops == [hold.turn_id] and counts.turns() == 1  # a turn that sent a request counts
 
 
-def test_two_messages_at_once_at_the_cap_minus_one_do_not_both_run(rows, counts, monkeypatch) -> None:
-    _row(rows, daily_cap=3)
-    counts.done = {uuid4(), uuid4()}
-    take = routing._Holds.take.__func__
+def test_a_failed_give_back_is_quiet_and_the_turn_counts(rows, counts, monkeypatch, caplog) -> None:
+    hold = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=2)
+    routing.take_place(hold)
 
-    def slow_take(cls, *args) -> None:
-        time.sleep(0.2)  # a wide window between the count and the hold: without the reader's lock both would pass
-        take(cls, *args)
+    def broken(user_id, turn_id):
+        raise RuntimeError(f"database down for {READER}")
 
-    monkeypatch.setattr(routing._Holds, "take", classmethod(slow_take))
-    results: list[routing.RouteChoice] = []
-    start = threading.Barrier(2)
-
-    def message() -> None:
-        start.wait()
-        results.append(_route())
-
-    threads = [threading.Thread(target=message) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    assert sorted(choice.unavailable or "runs" for choice in results) == ["daily_cap", "runs"]
-    assert counts.reads == 2
+    monkeypatch.setattr(budgets, "drop_own_key_turn_hold", broken)
+    routing.give_back(hold)
+    assert counts.turns() == 1 and str(READER) not in caplog.text and "RuntimeError" in caplog.text
 
 
-def test_two_readers_at_once_do_not_wait_for_each_other(rows, counts) -> None:
-    other = UUID("66666666-7777-4888-9999-aaaaaaaaaaaa")
-    _row(rows)
-    _row(rows, other)
-    counts.pause = threading.Event()
-    started = time.monotonic()
-    threads = [threading.Thread(target=_route, args=(user,)) for user in (READER, other)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert time.monotonic() - started < 0.35  # two 0.2 s reads side by side, not one after the other
+def test_only_a_turn_let_through_on_the_readers_key_has_a_hold(rows, counts) -> None:
+    turn = uuid4()
+    for choice in (
+        routing.GEMINI_CHOICE,
+        routing.STANDARD_CHOICE,
+        routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable="no_key"),
+        _stop("key_marked", "key_invalid"),
+        routing.RouteChoice(route=Route("claude", "app", models=BALANCED)),
+    ):
+        assert routing.turn_hold(choice, READER, turn) is None
+    held = routing.turn_hold(
+        routing.RouteChoice(route=Route("claude", "reader", models=BALANCED), daily_cap=7), READER, turn
+    )
+    assert held == routing.TurnHold(user_id=READER, turn_id=turn, limit=7)
+    assert counts.holds == []  # making a hold reads nothing
 
 
 # --- Faults ---------------------------------------------------------------------------------------------------------
 
 
-def test_a_fault_reading_the_row_is_todays_turn_for_an_ordinary_reader(rows, counts) -> None:
+def test_a_fault_reading_the_row_stops_and_asks_for_an_ordinary_reader(rows, counts) -> None:
+    """The owner's rule: whether a key is on is unknown, so no other model answers without the reader's press."""
     rows.fail = RuntimeError("database down")
-    assert _route() == routing.GEMINI_CHOICE and counts.reads == 0
+    assert _route() == _stop("key_unread", "key_unread") and counts.holds == []
 
 
-def test_a_fault_reading_the_row_of_a_listed_account_keeps_the_apps_key_route(rows, counts) -> None:
+def test_a_fault_reading_the_row_of_a_listed_account_stops_too_and_never_uses_the_apps_key(rows, counts) -> None:
     rows.fail = RuntimeError("database down")
     choice = _route(LISTED, {routing.ALLOW_SETTING: str(LISTED), routing.KEY_SETTING: APP_KEY})
-    assert choice.route.key_source == "app" and choice.unavailable is None
+    assert choice == _stop("key_unread", "key_unread")
+
+
+def test_the_press_after_an_unreadable_row_is_the_standard_model_though_the_row_fails_again(rows, counts) -> None:
+    rows.fail = RuntimeError("database down")
+    choice = routing.chosen_standard(routing.web_route(READER, ON))
+    assert choice == routing.STANDARD_CHOICE and routing.turn_hold(choice, READER, uuid4()) is None
+    assert rows.calls == [("read", READER)]  # tried once, and the press does not loop back to the stop
 
 
 def test_a_fault_counting_after_the_key_was_found_on_stops_closed(rows, counts, caplog) -> None:
@@ -296,7 +301,7 @@ def test_a_fault_counting_after_the_key_was_found_on_stops_closed(rows, counts, 
 
     choice = _route()
 
-    assert choice == _stop("key_state", "unavailable") and routing._Holds.held(READER) == set()
+    assert choice == _stop("key_state", "unavailable") and counts.turns() == 0
     assert str(READER) not in caplog.text and "RuntimeError" in caplog.text
 
 
@@ -318,12 +323,12 @@ def test_a_fault_after_the_row_was_read_stops_closed(rows, counts, monkeypatch) 
 )
 def test_the_standard_model_after_any_own_key_choice_is_geminis_and_holds_nothing(rows, counts, settings) -> None:
     _row(rows, **settings)
-    counts.done = {uuid4()}
+    counts.done(1)
 
-    choice = routing.hold_turn(routing.chosen_standard(routing.web_route(READER, ON)), READER)
+    choice = routing.chosen_standard(routing.web_route(READER, ON))
 
-    assert choice == routing.STANDARD_CHOICE
-    assert counts.reads == 0 and routing._Holds.held(READER) == set()
+    assert choice == routing.STANDARD_CHOICE and routing.turn_hold(choice, READER, uuid4()) is None
+    assert counts.holds == []
 
 
 def test_routing_logs_a_reason_and_never_the_reader_or_the_row(rows, counts, caplog) -> None:
@@ -333,19 +338,8 @@ def test_routing_logs_a_reason_and_never_the_reader_or_the_row(rows, counts, cap
     _row(rows, status="not_working", status_reason="key_invalid", key_hint="WXYZ")
     _route()
     _row(rows, daily_cap=1)
-    counts.done = {uuid4()}
+    counts.done(1)
     _route()
     text = caplog.text
     assert "own key" in text
     assert str(READER) not in text and READER.hex not in text and "WXYZ" not in text and "sealed" not in text
-
-
-def test_hold_turn_passes_every_choice_but_a_running_readers_route_through_untouched(rows, counts) -> None:
-    for choice in (
-        routing.GEMINI_CHOICE,
-        routing.STANDARD_CHOICE,
-        routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable="no_key"),
-        _stop("key_marked", "key_invalid"),
-    ):
-        assert routing.hold_turn(choice, READER) is choice
-    assert counts.reads == 0

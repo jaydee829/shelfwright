@@ -43,6 +43,8 @@ OFFER_KINDS = frozenset(
         "call_ceiling",
         # A reader's own key at its daily cap or Shelfwright's bound of 200 (GH #192, ADR-151): stopped at routing.
         "daily_cap",
+        # While the feature is on, the reader's key row could not be read (GH #192): stopped at routing.
+        "key_unread",
     }
 )
 # What a stored reply of a chosen standard turn says for a reason the client sent that is not one of `OFFER_KINDS`:
@@ -114,7 +116,6 @@ def plan_turn(
     unavailable: str | None = None,
     chosen_standard: str | None = None,
     stop_kind: str | None = None,
-    turn_id: UUID | None = None,
 ) -> TurnPlan:
     """Pick the conversation this turn goes into and build this turn's app note.
 
@@ -134,7 +135,6 @@ def plan_turn(
         unavailable: Why an allow-listed account's route could not be used, or None. Set, the turn stops.
         chosen_standard: The kind an allow-listed reader chose the standard model after (`chosen_reason`), or None.
         stop_kind: The kind a turn stopped at routing raises; None is `unavailable`.
-        turn_id: The turn's id when routing already holds a place under it (a reader's own key); None is a fresh one.
 
     Returns:
         The plan for one turn, with a fresh turn id.
@@ -151,7 +151,7 @@ def plan_turn(
     return TurnPlan(
         ctx=ctx,
         note=note,
-        turn_id=turn_id or uuid4(),
+        turn_id=uuid4(),
         route=route,
         offered=offered,
         today=today,
@@ -241,6 +241,7 @@ async def run_turn(
     *,
     open_conversation: Opener,
     on_event: Callable[[str, str], None] | None = None,
+    on_send: Callable[[], None] | None = None,
 ) -> TurnResult:
     """Run one turn: send it to the mesh, store both messages, collect the turn's book rows.
 
@@ -260,6 +261,7 @@ async def run_turn(
         open_conversation: Opens the backend conversation for this turn; called with one
             `TurnRequest` and returns a `ChatConversation`. A backend's `open` is one.
         on_event: Receives the mesh's live activity as `(kind, detail)`.
+        on_send: Handed to the backend (`TurnRequest.on_send`): told right before the first request to the vendor.
 
     Returns:
         The reply and the book rows the turn presented, and its brief if it kept one. A failure
@@ -303,6 +305,7 @@ async def run_turn(
                 history=plan.ctx.history,
                 on_event=on_event,
                 route=plan.route,
+                **({} if on_send is None else {"on_send": on_send}),
             )
             agent_message = compose_agent_message(plan.note, message)
             conv = await open_conversation(request)

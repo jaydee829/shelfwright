@@ -69,12 +69,114 @@ def test_todays_count_is_unchanged_and_the_free_count_leaves_out_own_key_turns()
 
 
 def test_the_own_key_count_is_todays_distinct_turns_on_the_readers_key() -> None:
-    sql = _sql(budgets.own_key_turn_ids_statement(READER))
+    sql = _sql(budgets.own_key_turns_statement(READER))
 
-    assert sql.startswith("SELECT DISTINCT usage.turn_id")
+    assert sql.startswith("SELECT count(DISTINCT usage.turn_id)")
     assert "usage.key_source = 'reader'" in sql and "usage.turn_id IS NOT NULL" in sql
     assert str(READER) in sql or READER.hex in sql
     assert "usage.created_at >=" in sql
+    assert "vendor" not in sql  # the placeholder counts: it is the turn's place until its calls' rows come
+
+
+def test_the_readers_lock_is_a_transaction_scoped_advisory_lock_on_a_key_derived_from_the_reader() -> None:
+    import hashlib
+
+    expected = int.from_bytes(
+        hashlib.sha256(b"shelfwright/own_key_turns/v1/" + READER.bytes).digest()[:8], "big", signed=True
+    )
+    assert budgets.own_key_lock_id(READER) == expected
+    assert -(2**63) <= expected < 2**63
+    assert budgets.own_key_lock_id(uuid4()) != expected
+    assert (
+        _sql(budgets.own_key_lock_statement(READER))
+        == f"SELECT pg_advisory_xact_lock({expected}) AS pg_advisory_xact_lock_1"
+    )
+
+
+def test_giving_back_deletes_the_turns_placeholder_and_never_a_real_row() -> None:
+    turn = uuid4()
+    sql = _sql(budgets.drop_statement(READER, turn))
+    assert sql.startswith("DELETE FROM usage WHERE")
+    assert f"usage.vendor = '{budgets.PLACEHOLDER_VENDOR}'" in sql
+    assert (str(turn) in sql or turn.hex in sql) and (str(READER) in sql or READER.hex in sql)
+
+
+class Recording:
+    """A session as `DatabaseManager.get_session` yields it: records statements, rows added, commit and rollback."""
+
+    def __init__(self, dialect: str, counted: int, fail_on: str | None = None) -> None:
+        self.dialect, self.counted, self.fail_on = dialect, counted, fail_on
+        self.log: list[str] = []
+        self.added: list = []
+
+    def get_bind(self):
+        return type("Bind", (), {"dialect": type("D", (), {"name": self.dialect})()})()
+
+    def execute(self, statement):
+        text = _sql(statement)
+        kind = "lock" if "pg_advisory_xact_lock" in text else "count" if "count(DISTINCT" in text else "delete"
+        self.log.append(kind)
+        if kind == self.fail_on:
+            raise RuntimeError("database down")
+        return type("R", (), {"scalar_one": lambda _self: self.counted})()
+
+    def add(self, row) -> None:
+        self.log.append("add")
+        self.added.append(row)
+
+    def flush(self) -> None:
+        self.log.append("flush")
+
+
+def _manager(session: Recording):
+    @contextlib.contextmanager
+    def get_session():
+        try:
+            yield session
+            session.log.append("commit")
+        except Exception:
+            session.log.append("rollback")
+            raise
+
+    return type("M", (), {"get_session": staticmethod(get_session)})()
+
+
+@pytest.mark.parametrize(("counted", "placed"), [(0, True), (2, True), (3, False), (7, False)])
+def test_holding_a_turn_locks_counts_and_writes_the_placeholder_in_one_transaction(
+    monkeypatch, counted, placed
+) -> None:
+    session = Recording("postgresql", counted)
+    monkeypatch.setattr(budgets, "db_manager", _manager(session))
+    turn = uuid4()
+
+    assert budgets.hold_own_key_turn(READER, turn, 3) is placed
+
+    if placed:
+        assert session.log == ["lock", "count", "add", "flush", "commit"]
+        (row,) = session.added
+        assert (row.user_id, row.turn_id, row.key_source) == (READER, turn, "reader")
+        assert (row.vendor, row.model, row.input_tokens, row.output_tokens) == (
+            budgets.PLACEHOLDER_VENDOR, budgets.PLACEHOLDER_MODEL, 0, 0
+        )  # fmt: skip
+        assert row.conversation_id is None and "cache_read_input_tokens" not in row.__dict__
+    else:
+        assert session.log == ["lock", "count", "commit"] and session.added == []  # at the limit nothing is written
+
+
+@pytest.mark.parametrize("fail_on", ["lock", "count"])
+def test_a_failed_hold_rolls_back_so_the_lock_ends_with_the_transaction(monkeypatch, fail_on: str) -> None:
+    session = Recording("postgresql", 0, fail_on=fail_on)
+    monkeypatch.setattr(budgets, "db_manager", _manager(session))
+    with pytest.raises(RuntimeError):
+        budgets.hold_own_key_turn(READER, uuid4(), 3)
+    assert session.log[-1] == "rollback" and session.added == []
+
+
+def test_the_advisory_lock_is_asked_only_of_postgres(monkeypatch) -> None:
+    session = Recording("sqlite", 0)
+    monkeypatch.setattr(budgets, "db_manager", _manager(session))
+    assert budgets.hold_own_key_turn(READER, uuid4(), 3) is True
+    assert session.log == ["count", "add", "flush", "commit"]
 
 
 def test_the_free_limit_check_counts_with_the_free_count_only_when_asked(monkeypatch) -> None:
@@ -98,14 +200,14 @@ def test_the_free_limit_check_counts_with_the_free_count_only_when_asked(monkeyp
     assert calls == ["today", "free"]
 
 
-def test_the_own_key_count_fails_closed(monkeypatch) -> None:
+def test_the_own_key_hold_fails_closed(monkeypatch) -> None:
     class Broken:
         def get_session(self):
             raise RuntimeError("database down")
 
     monkeypatch.setattr(budgets, "db_manager", Broken())
     with pytest.raises(RuntimeError):
-        budgets.own_key_turn_ids_today(READER)
+        budgets.hold_own_key_turn(READER, uuid4(), 3)
 
 
 @pytest.mark.parametrize(("key_source", "in_turn", "named"), [("reader", True, True), ("reader", False, False),

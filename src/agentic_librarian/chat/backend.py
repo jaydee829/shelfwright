@@ -94,6 +94,8 @@ class TurnRequest:
             Reader text, so it is left out of ``repr`` and must stay out of logs.
         on_event: Progress callback taking an event name and its detail, or None.
         route: The provider and key source chosen for this turn.
+        on_send: Called by a backend right before its first request to the vendor, or None. A turn on a reader's own
+            key counts against the reader's cap from that moment (GH #192); a backend that never sends never calls it.
     """
 
     user_id: str
@@ -101,6 +103,7 @@ class TurnRequest:
     history: list[dict] = field(repr=False)
     on_event: Callable[[str, str], None] | None
     route: Route
+    on_send: Callable[[], None] | None = field(default=None, repr=False)
 
 
 @runtime_checkable
@@ -141,6 +144,7 @@ ErrorKind = Literal[
     "call_ceiling",
     "unavailable",
     "daily_cap",
+    "key_unread",
 ]
 
 ERROR_KINDS: frozenset[str] = frozenset(
@@ -159,6 +163,8 @@ ERROR_KINDS: frozenset[str] = frozenset(
         "unavailable",
         # A reader's own key at its daily cap or Shelfwright's bound (GH #192): the turn stopped at routing, nothing sent.
         "daily_cap",
+        # While the feature is on, the reader's key row could not be read: nobody can tell whether a key is on (GH #192).
+        "key_unread",
     }
 )
 

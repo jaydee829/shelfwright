@@ -18,16 +18,16 @@ default, and empty, every turn is Gemini's exactly as before.
 **A reader's own Claude key (GH #192 slice 3, ADR-151)** comes first, and only while `CLAUDE_OWN_KEYS=enabled` (off,
 nothing of a key is read; the steps above are today's exactly). Then the reader's `anthropic` row is read (slice 2's
 column-explicit status read, never the ciphertext): no row, or the key switched off, and the steps above decide as
-before (an allow-listed account keeps the app's key). A key switched on wins over the list: marked "not working", the
-turn stops with the stored kind; a preset that is not offered, a setting the route refuses or a failed warm-up stop it
-too; otherwise the route is the reader's key with the preset's models. `hold_turn`, called after the standard-model
-press is applied, then counts today's own-key turns (`budgets.own_key_turn_ids_today`) against the reader's cap and
-Shelfwright's bound of 200, and at either stops the turn (`daily_cap`); under both it holds a place for this turn (its
-id) until the stream ends (`let_go`) or `HOLD_SECONDS` pass, under a lock for the reader, so two messages at once at the
-cap minus one cannot both run on this instance. Every one of those stops happens before any key is opened or any
-vendor is asked: the key is opened by the Claude backend, last. A fault reading the row is today's turn (the plan's
-row 6: a routing fault never costs an ordinary reader the turn); a fault after the row was found switched on stops
-(`key_state`): the reader's key is never used uncounted.
+before (an allow-listed account keeps the app's key). A row that cannot be read stops the turn for every reader
+(`key_unread`): nobody can tell whether a key is on, and no other model answers without the reader's press. A key
+switched on wins over the list: marked "not working", the turn stops with the stored kind; a preset that is not
+offered, a setting the route refuses or a failed warm-up stop it too; otherwise the route is the reader's key with the
+preset's models, and `turn_hold` gives the stream what it needs to count the turn: the stream, once it runs, takes the
+turn's place under the reader's cap and Shelfwright's bound of 200 with `take_place` (one database transaction under
+the reader's advisory lock: exact across instances; at either limit the turn stops as `daily_cap`), and gives it back
+with `give_back` when no call was sent. Every one of those stops happens before any key is opened or any vendor is
+asked: the key is opened by the Claude backend, last. A fault after the row was found switched on stops (`key_state`):
+the reader's key is never used uncounted.
 
 A request for the standard model (the reader pressed the button after a stopped turn) is applied to the choice
 afterwards by `chosen_standard`: it moves a listed account, or a reader whose own key is on, to Gemini and changes
@@ -50,11 +50,10 @@ import logging
 import os
 import re
 import threading
-import time
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Route
 from agentic_librarian.core import claude_models
@@ -73,7 +72,9 @@ _ACCOUNT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 # lazy import of the SDK would block the loop on a cold instance's first Claude turn).
 _WARM_MODULES = ("anthropic", "google.adk.models.anthropic_llm", "agentic_librarian.agents.claude_chat")
 
-Unavailable = Literal["no_key", "settings", "warm_failed", "routing_failed", "key_marked", "daily_cap", "key_state"]
+Unavailable = Literal[
+    "no_key", "settings", "warm_failed", "routing_failed", "key_marked", "daily_cap", "key_state", "key_unread"
+]
 
 # A reader's own key (GH #192): the feature gate, as `api.claude_key.own_keys_on` reads it (a test ties the two).
 OWN_KEYS_SETTING = "CLAUDE_OWN_KEYS"
@@ -81,9 +82,6 @@ OWN_KEYS_SETTING = "CLAUDE_OWN_KEYS"
 DAILY_BOUND = 200
 # The kinds a marked key stops with: what the vendor said about the key itself (slice 2's `KEY_FINDINGS`).
 KEY_KINDS = frozenset({"key_invalid", "key_no_permission", "no_credit", "spend_limit"})
-# A place held for a turn on a reader's key lapses after this long, in case the stream that should let go of it never
-# ran: the longest turn (240 s) plus opening the key (10 s) and some margin, under Cloud Run's 300 s.
-HOLD_SECONDS = 300.0
 # The route of a turn of a reader's own key that stopped at routing: nothing is opened on it (`run_turn` raises first);
 # it says whose key the stop is about.
 READER_STOP_ROUTE = Route(provider=CLAUDE, key_source="reader")
@@ -100,8 +98,7 @@ class RouteChoice:
         standard: True when an allow-listed reader asked for the standard model for this turn.
         stop_kind: For a turn that stops at routing, the kind it stops with: `unavailable`, or for a reader's own key
             the marked key's stored kind or `daily_cap`. None when the turn runs.
-        daily_cap: On a reader's own key, the reader's cap, for `hold_turn`.
-        turn_id: On a reader's own key, the id of the turn `hold_turn` holds a place for; the plan takes it.
+        daily_cap: On a reader's own key, the reader's cap, for `turn_hold`.
     """
 
     route: Route
@@ -109,7 +106,6 @@ class RouteChoice:
     standard: bool = False
     stop_kind: str | None = None
     daily_cap: int | None = None
-    turn_id: UUID | None = None
 
     @property
     def listed(self) -> bool:
@@ -250,11 +246,9 @@ def _own_key_choice(user_id: UUID, env: Mapping[str, str]) -> RouteChoice | None
         from agentic_librarian.api import claude_key  # noqa: PLC0415 - only with the gate on
 
         row = claude_key.rows.read(user_id)
-    except Exception as error:  # noqa: BLE001 - the plan's row 6: a fault before the row is read is today's turn
-        logger.warning(
-            "own key routing could not read the key's row (%s); the turn is routed as before", type(error).__name__
-        )
-        return None
+    except Exception as error:  # noqa: BLE001 - whose key is on is unknown: stop and ask, never answer elsewhere
+        logger.warning("own key routing could not read the key's row (%s); the turn stops", type(error).__name__)
+        return _stop("key_unread", "key_unread")
     if row is None or row.enabled is not True:
         return None
     try:
@@ -284,97 +278,72 @@ def _own_key_choice(user_id: UUID, env: Mapping[str, str]) -> RouteChoice | None
         return _stop("key_state")
 
 
-class _Holds:
-    """The turns on a reader's own key running on this instance, by reader: turn id -> when its place lapses."""
+@dataclass
+class TurnHold:
+    """A turn on a reader's own key, for the stream to count under the reader's cap (`take_place`, `give_back`).
 
-    lock = threading.Lock()
-    readers: dict[UUID, threading.Lock] = {}  # noqa: RUF012 - process state, by design
-    held_by: dict[UUID, dict[UUID, float]] = {}  # noqa: RUF012
-
-    @classmethod
-    def lock_for(cls, user_id: UUID) -> threading.Lock:
-        with cls.lock:
-            return cls.readers.setdefault(user_id, threading.Lock())
-
-    @classmethod
-    def live(cls, user_id: UUID, now: float) -> dict[UUID, float]:
-        """The reader's places that have not lapsed (the caller holds the reader's lock)."""
-        with cls.lock:
-            places = cls.held_by.setdefault(user_id, {})
-            for turn_id in [t for t, until in places.items() if until <= now]:
-                del places[turn_id]
-            return places
-
-    @classmethod
-    def take(cls, user_id: UUID, turn_id: UUID, until: float) -> None:
-        """Hold a place for the turn (the caller holds the reader's lock and has counted)."""
-        with cls.lock:
-            cls.held_by.setdefault(user_id, {})[turn_id] = until
-
-    @classmethod
-    def held(cls, user_id: UUID) -> set[UUID]:
-        with cls.lock:
-            return set(cls.held_by.get(user_id, {}))
-
-    @classmethod
-    def release(cls, user_id: UUID, turn_id: UUID) -> None:
-        with cls.lock:
-            cls.held_by.get(user_id, {}).pop(turn_id, None)
-
-    @classmethod
-    def clear(cls) -> None:
-        with cls.lock:
-            cls.readers.clear()
-            cls.held_by.clear()
-
-
-def hold_turn(choice: RouteChoice, user_id: UUID) -> RouteChoice:
-    """For a turn about to run on a reader's own key: today's own-key turns against the cap, and a place for this one.
-
-    Today's turns are the distinct turn ids of today's `reader` usage rows (a turn counts once one of its calls has
-    returned) together with the turns on this instance that hold a place (a turn counts from the moment it is let
-    through). At the reader's cap or at `DAILY_BOUND` the turn stops (`daily_cap`); under both a new turn id is held.
-    The count and the hold happen under one lock for the reader, so two messages at once cannot both pass at the cap
-    minus one on this instance. Any other choice is returned as it is, with nothing read.
-
-    Args:
-        choice: The turn's choice, after the standard-model press was applied.
+    Attributes:
         user_id: The reader.
+        turn_id: The turn's id (the plan's), which its placeholder row and its real usage rows share.
+        limit: The reader's cap, at most `DAILY_BOUND`.
+        placed: Whether the placeholder row is written.
+        sent: Whether a request went to the vendor (set by the backend right before the first send): from then on the
+            turn counts, whether or not an answer came back.
+    """
+
+    user_id: UUID
+    turn_id: UUID
+    limit: int
+    placed: bool = False
+    sent: bool = False
+
+    def note_sent(self) -> None:
+        self.sent = True
+
+
+def turn_hold(choice: RouteChoice, user_id: UUID, turn_id: UUID) -> TurnHold | None:
+    """The hold of a turn about to run on a reader's own key; None for every other choice. Reads nothing."""
+    if choice.route.key_source != "reader" or choice.unavailable is not None:
+        return None
+    cap = choice.daily_cap if choice.daily_cap is not None else DAILY_BOUND
+    return TurnHold(user_id=user_id, turn_id=turn_id, limit=min(cap, DAILY_BOUND))
+
+
+def take_place(hold: TurnHold) -> tuple[Unavailable, str] | None:
+    """Take the turn's place under the reader's cap: one database transaction (`budgets.hold_own_key_turn`), so call it
+    in a worker thread.
 
     Returns:
-        The choice with the held turn's id, a `daily_cap` stop, or a `key_state` stop when counting failed. Never raises.
+        None when the turn may run (its placeholder is written); `("daily_cap", "daily_cap")` at the reader's cap or the
+        bound; `("key_state", "unavailable")` when counting failed (the cap fails closed). Never raises.
     """
-    if choice.route.key_source != "reader" or choice.unavailable is not None:
-        return choice
     try:
         from agentic_librarian.core import budgets  # noqa: PLC0415 - only for a reader's own key
 
-        limit = min(choice.daily_cap if choice.daily_cap is not None else DAILY_BOUND, DAILY_BOUND)
-        with _Holds.lock_for(user_id):
-            done = budgets.own_key_turn_ids_today(user_id)
-            now = time.monotonic()
-            places = _Holds.live(user_id, now)
-            if len(set(done) | set(places)) >= limit:
-                logger.warning("chat turn on a reader's own key stopped: the key's daily limit is reached")
-                return _stop("daily_cap", "daily_cap")
-            turn_id = uuid4()
-            _Holds.take(user_id, turn_id, now + HOLD_SECONDS)
+        placed = budgets.hold_own_key_turn(hold.user_id, hold.turn_id, hold.limit)
     except Exception as error:  # noqa: BLE001 - the cap protects the reader's money: it fails closed
         logger.warning("own key routing could not count today's turns (%s); the turn stops", type(error).__name__)
-        return _stop("key_state")
+        return ("key_state", "unavailable")
+    if not placed:
+        logger.warning("chat turn on a reader's own key stopped: the key's daily limit is reached")
+        return ("daily_cap", "daily_cap")
+    hold.placed = True
     logger.info("chat turn on claude (own key)")
-    return replace(choice, turn_id=turn_id)
+    return None
 
 
-def let_go(user_id: UUID, turn_id: UUID | None) -> None:
-    """Give back the place `hold_turn` held for a turn, when it has ended (however it ended). Harmless for any other
-    turn: its usage rows, if it made a call, count it from now on. Never raises."""
-    if turn_id is None:
+def give_back(hold: TurnHold) -> None:
+    """When the turn has ended: its placeholder is deleted unless a request was sent, so a turn that sent nothing does
+    not count; one that sent a request counts once, by its placeholder and its real rows alike. Never raises."""
+    if not hold.placed or hold.sent:
         return
     try:
-        _Holds.release(user_id, turn_id)
-    except Exception:  # noqa: BLE001 - the place lapses by itself
-        logger.warning("could not give back an own-key turn's place; it lapses by itself")
+        from agentic_librarian.core import budgets  # noqa: PLC0415
+
+        budgets.drop_own_key_turn_hold(hold.user_id, hold.turn_id)
+        hold.placed = False
+    except Exception as error:  # noqa: BLE001 - it then counts one turn: errs toward the reader's cap
+        logger.warning("could not give back an own-key turn's place (%s); it counts one turn", type(error).__name__)
 
 
 def chosen_standard(choice: RouteChoice) -> RouteChoice:

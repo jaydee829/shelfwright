@@ -667,7 +667,10 @@ async def _open_reader_key(reader: str) -> tuple[ReaderKey, bytes, UUID] | None:
     except TimeoutError:
         why = "opening the key took too long"
     except Exception as error:  # noqa: BLE001 - the store's refusal or the row's read: a reason, never a message
-        why = getattr(error, "reason", None) or type(error).__name__
+        from agentic_librarian.core import claude_keys  # noqa: PLC0415 - loaded by `_open_key_now` already
+
+        # Only the store's own reason, a fixed word: another error's `.reason` can carry any text.
+        why = error.reason if isinstance(error, claude_keys.KeyStoreError) else type(error).__name__
     if opened is None:
         logger.warning("a reader's own key could not be opened for their turn (%s)", why)
         return None
@@ -808,8 +811,10 @@ class ClaudeConversation:
         async with contextlib.AsyncExitStack() as stack:
             try:
                 key = self._reader_key.reveal() if self._reader_key is not None else self._api_key
-                clients = await stack.enter_async_context(turn_clients(key or "", http_clients=self._http_clients))
-                key = None
+                try:
+                    clients = await stack.enter_async_context(turn_clients(key or "", http_clients=self._http_clients))
+                finally:
+                    key = None  # not in this frame, whatever is raised
                 helper = search_helper(
                     clients, key_source=self._request.route.key_source, cache=self._cache, thinking=self._thinking
                 )
@@ -843,6 +848,8 @@ class ClaudeConversation:
             if not started:
                 failure = ChatBackendError("unavailable", "the Claude route could not start the turn", tools_ran=False)
                 return failure
+            if self._request.on_send is not None:
+                self._request.on_send()  # the first request goes now: a turn on a reader's key counts from here
             self._reply = await conversation.asend(message)
         if watch is not None and watch.librarian_refused and self._reply == runtime.NO_RESPONSE:
             return ChatBackendError("refused", "the model declined to answer", tools_ran=self._tools_called)

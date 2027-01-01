@@ -67,29 +67,96 @@ def free_chat_turns_today(session, user_id: UUID) -> int:
     )
 
 
-def own_key_turn_ids_statement(user_id: UUID):
-    """The distinct turn ids of today's usage rows on the reader's own key: one per turn that made a call."""
-    from sqlalchemy import select  # noqa: PLC0415
+# A turn on a reader's own key holds its place under the reader's daily cap with one usage row of its own, written when
+# the turn is let through and before any call (GH #192, ADR-151): no tokens, the turn's id, and this vendor and model,
+# which no provider writes, so every cost, token and call count that reads by vendor, model or key source leaves it out.
+PLACEHOLDER_VENDOR = "shelfwright"
+PLACEHOLDER_MODEL = "own_key_turn_hold"
+
+
+def own_key_lock_id(user_id: UUID) -> int:
+    """The advisory lock key of one reader's own-key turns: the first 8 bytes of SHA-256 over a fixed prefix and the
+    reader's 16 bytes, as a signed 64-bit integer (Postgres's bigint). Two readers sharing a key only wait for each
+    other; they never share a count."""
+    import hashlib  # noqa: PLC0415
+
+    digest = hashlib.sha256(b"shelfwright/own_key_turns/v1/" + user_id.bytes).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def own_key_lock_statement(user_id: UUID):
+    """`pg_advisory_xact_lock` on the reader's key: held until the transaction ends, however it ends."""
+    from sqlalchemy import func, select  # noqa: PLC0415
+
+    return select(func.pg_advisory_xact_lock(own_key_lock_id(user_id)))
+
+
+def own_key_turns_statement(user_id: UUID):
+    """How many turns the reader ran on their own key today (UTC): distinct turn ids of today's `reader` usage rows, so
+    a turn counts once whether it made one call, many, or none that returned (its placeholder)."""
+    from sqlalchemy import distinct, func, select  # noqa: PLC0415
+
+    from agentic_librarian.db.models import Usage
+
+    return select(func.count(distinct(Usage.turn_id))).where(
+        Usage.user_id == user_id,
+        Usage.key_source == "reader",
+        Usage.created_at >= _utc_day_start(),
+        Usage.turn_id.is_not(None),
+    )
+
+
+def hold_own_key_turn(user_id: UUID, turn_id: UUID, limit: int) -> bool:
+    """Let one turn on the reader's own key through, or not, exactly across instances (GH #192, the daily cap).
+
+    One transaction: the reader's advisory lock (Postgres only; the lock ends with the transaction), today's turns, and
+    under `limit` the placeholder row for `turn_id`, committed as the session ends. At the limit nothing is written.
+
+    Returns:
+        True when the turn holds its place; False at the limit.
+
+    Raises:
+        Exception: Whatever the database raised; the caller fails CLOSED (the cap protects the reader's money).
+    """
+    from agentic_librarian.db.models import Usage
+
+    with db_manager.get_session() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(own_key_lock_statement(user_id))
+        if session.execute(own_key_turns_statement(user_id)).scalar_one() >= limit:
+            return False
+        session.add(
+            Usage(
+                user_id=user_id,
+                key_source="reader",
+                vendor=PLACEHOLDER_VENDOR,
+                model=PLACEHOLDER_MODEL,
+                input_tokens=0,
+                output_tokens=0,
+                turn_id=turn_id,
+            )
+        )
+        session.flush()
+    return True
+
+
+def drop_statement(user_id: UUID, turn_id: UUID):
+    """The placeholder of one turn, and nothing else (never a row of a real call)."""
+    from sqlalchemy import delete  # noqa: PLC0415
 
     from agentic_librarian.db.models import Usage
 
     return (
-        select(Usage.turn_id)
-        .where(
-            Usage.user_id == user_id,
-            Usage.key_source == "reader",
-            Usage.created_at >= _utc_day_start(),
-            Usage.turn_id.is_not(None),
-        )
-        .distinct()
+        delete(Usage)
+        .where(Usage.user_id == user_id, Usage.turn_id == turn_id, Usage.vendor == PLACEHOLDER_VENDOR)
+        .execution_options(synchronize_session=False)
     )
 
 
-def own_key_turn_ids_today(user_id: UUID) -> set[UUID]:
-    """Today's turns on the reader's own key (GH #192, the daily cap). Raises on failure: the caller fails CLOSED, as the
-    cap protects the reader's money (unlike the checks below, which protect cost and fail open)."""
+def drop_own_key_turn_hold(user_id: UUID, turn_id: UUID) -> None:
+    """Give back the place of a turn that sent nothing to the vendor: it then counts nothing. Raises on failure."""
     with db_manager.get_session() as session:
-        return {row[0] for row in session.execute(own_key_turn_ids_statement(user_id))}
+        session.execute(drop_statement(user_id, turn_id))
 
 
 def grounded_calls_today(session, user_id: UUID | None) -> int:

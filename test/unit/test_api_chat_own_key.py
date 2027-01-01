@@ -80,6 +80,16 @@ class Own:
     wire: Wire
     budget_calls: list[tuple[UUID, dict]] = field(default_factory=list)
     done_before: set[UUID] = field(default_factory=set)
+    # The usage table's placeholders (`budgets.hold_own_key_turn`, `drop_own_key_turn_hold`), by turn id.
+    placeholders: set[UUID] = field(default_factory=set)
+    holds: list[tuple[UUID, int]] = field(default_factory=list)
+    drops: list[UUID] = field(default_factory=list)
+    real_rows: list = field(default_factory=list)
+
+    def turns(self) -> set[UUID]:
+        """Today's own-key turns as the count reads them: distinct turn ids of placeholders and real `reader` rows."""
+        real = {r.__dict__.get("turn_id") for r in self.real_rows if r.key_source == "reader"}
+        return self.done_before | self.placeholders | (real - {None})
 
     def seed(self, user_id: UUID = USER, key: str = CANARY, **settings: object) -> bytes:
         sealed = self.store.seal(ReaderKey(key), user_id=user_id, vendor=claude_key.VENDOR)
@@ -121,18 +131,22 @@ def own(client, mesh, monkeypatch: pytest.MonkeyPatch) -> Iterator[Own]:
         return True, ""
 
     monkeypatch.setattr(budgets, "chat_turn_allowed", allowed)
-    # Today's own-key turns, as the usage rows the turn writes name them (plus any seeded before the test's turn).
-    monkeypatch.setattr(
-        budgets,
-        "own_key_turn_ids_today",
-        lambda user_id: (
-            made.done_before
-            | {r.__dict__.get("turn_id") for r in mesh.rows if r.key_source == "reader" and r.__dict__.get("turn_id")}
-        ),
-    )
-    routing._Holds.clear()
+    made.real_rows = mesh.rows
+
+    def hold(user_id: UUID, turn_id: UUID, limit: int) -> bool:
+        made.holds.append((turn_id, limit))
+        if len(made.turns()) >= limit:
+            return False
+        made.placeholders.add(turn_id)
+        return True
+
+    def drop(user_id: UUID, turn_id: UUID) -> None:
+        made.drops.append(turn_id)
+        made.placeholders.discard(turn_id)
+
+    monkeypatch.setattr(budgets, "hold_own_key_turn", hold)
+    monkeypatch.setattr(budgets, "drop_own_key_turn_hold", drop)
     yield made
-    routing._Holds.clear()
     claude_keys.set_default_store(None)
 
 
@@ -198,7 +212,8 @@ def test_a_turn_runs_on_the_readers_key_and_writes_who_paid_everywhere(client, m
     }
     assert len(mesh.rows) == 2 and mesh.received() == []  # no Gemini model was asked
     assert own.budget_calls == []  # an own-key turn never meets the free limit
-    assert routing._Holds.held(USER) == set()  # its place was given back; its rows count it now
+    assert own.holds == [(turn_id, 30)] and own.drops == []  # its place kept: a request was sent
+    assert own.turns() == {turn_id}  # one turn, by its placeholder and its two rows alike
     assert route_lines(capsys) == [
         {"severity": "INFO", "message": "chat_route", "provider": "anthropic", "why": "own_key", "outcome": "answered"}
     ]
@@ -251,7 +266,8 @@ def test_a_failure_before_any_tool_stops_and_asks_and_only_a_finding_about_the_k
         assert (row["status"], row["status_reason"]) == ("working", None)  # a transient failure never marks
         assert own.rows.calls == [("read", USER), ("sealed", USER)]
     assert row["encrypted_key"] == ciphertext and row["enabled"] is True  # the key and the switch are the reader's
-    assert own.budget_calls == [] and routing._Holds.held(USER) == set()
+    assert own.budget_calls == [] and own.drops == []
+    assert own.turns() == {opened.plans[-1].turn_id}  # a request was sent: the stopped turn counts once
     assert route_lines(capsys) == [
         {"severity": "WARNING", "message": "chat_route", "provider": "anthropic", "why": "own_key",
          "outcome": "stopped", "kind": kind, "offered": True}
@@ -294,7 +310,7 @@ def test_a_marked_key_stops_at_routing_with_its_kind_without_opening_the_key(
     assert frames[-1] == _error(kind, offer=True)
     assert own.kms_calls() == [] and own.wire.claude.sent == [] and opened.routes == []
     assert mesh.stored == [] and mesh.rows == [] and mesh.received() == []
-    assert own.rows.calls == [("read", USER)] and own.budget_calls == []
+    assert own.rows.calls == [("read", USER)] and own.budget_calls == [] and own.holds == []
     assert route_lines(capsys) == [
         {"severity": "WARNING", "message": "chat_route", "provider": "none", "why": "own_key:key_marked",
          "outcome": "stopped", "kind": kind, "offered": True}
@@ -317,7 +333,7 @@ def test_at_the_cap_or_the_bound_the_turn_stops_as_daily_cap_without_opening_the
     assert frames[-1] == _error("daily_cap", offer=True)
     assert own.kms_calls() == [] and own.wire.claude.sent == [] and opened.routes == []
     assert mesh.stored == [] and mesh.rows == [] and own.budget_calls == []
-    assert routing._Holds.held(USER) == set()
+    assert len(own.holds) == 1 and own.placeholders == set()  # asked once, nothing written
     assert route_lines(capsys)[0]["why"] == "own_key:daily_cap"
 
 
@@ -423,7 +439,8 @@ def test_a_key_that_cannot_be_opened_stops_as_unavailable_and_is_never_marked_no
         assert row["encrypted_key"] == ciphertext
     if how in ("logging_scope", "grpc_trace", "not_configured", "key_name", "row_gone", "row_read_fails"):
         assert own.kms_calls() == []  # refused before any KMS call
-    assert routing._Holds.held(USER) == set()
+    turn_id = opened.plans[-1].turn_id
+    assert own.drops == [turn_id] and own.turns() == set()  # no request was sent: the turn does not count
     line = route_lines(capsys)[0]
     assert (line["why"], line["kind"], line["offered"]) == ("own_key", "unavailable", True)
 
@@ -614,7 +631,7 @@ def test_the_readers_key_is_in_no_log_output_frame_row_span_or_error_of_any_path
         "frames": body,
         "plans": repr(opened.plans) + repr(opened.requests),
         "key_row": repr({k: v for k, v in own.row().items() if k != "encrypted_key"}),
-        "holds": repr(routing._Holds.held_by),
+        "holds": repr(own.placeholders) + repr(own.holds),
     }
     for place, text in left.items():
         assert CANARY not in text and CANARY_MARK not in text, place
@@ -667,7 +684,7 @@ def test_with_the_gate_unset_a_reader_with_a_key_switched_on_gets_todays_turn_by
     budget = budgets.chat_turn_allowed
     monkeypatch.setattr(budgets, "chat_turn_allowed", lambda *a, **k: order.append("budget") or budget(*a, **k))
     counted: list[UUID] = []
-    monkeypatch.setattr(budgets, "own_key_turn_ids_today", lambda user_id: counted.append(user_id) or set())
+    monkeypatch.setattr(budgets, "hold_own_key_turn", lambda *args: counted.append(args) or True)
 
     if listed:
         own.wire.claude.scripts["Librarian"] = list(claude_script)
@@ -715,7 +732,7 @@ def test_with_the_gate_on_a_reader_over_the_free_limit_still_runs_on_their_own_k
     assert client.post("/api/chat", json={"message": MESSAGE}).status_code == 429
 
 
-def test_a_plan_that_cannot_be_made_gives_the_held_place_back(client, own: Own, monkeypatch) -> None:
+def test_a_plan_that_cannot_be_made_takes_no_place(client, own: Own, monkeypatch) -> None:
     from agentic_librarian.chat import turn as chat_turn
 
     own.seed(daily_cap=1)
@@ -726,7 +743,167 @@ def test_a_plan_that_cannot_be_made_gives_the_held_place_back(client, own: Own, 
     monkeypatch.setattr(chat_turn, "plan_turn", broken)
     with pytest.raises(RuntimeError):
         client.post("/api/chat", json={"message": MESSAGE})
-    assert routing._Holds.held(USER) == set()
+    assert own.holds == [] and own.turns() == set()
+
+
+def test_a_response_whose_body_never_starts_takes_no_place(own: Own, mesh) -> None:
+    """The client gone before the first send: the stream's body never runs, so nothing was counted to give back."""
+    from fastapi.responses import StreamingResponse
+
+    from agentic_librarian.api import auth
+    from agentic_librarian.api import main as api_main
+
+    own.seed()
+    response = api_main.chat(
+        user=auth.AuthenticatedUser(id=USER, email="reader@example.test"),
+        message=MESSAGE,
+        conversation_id=None,
+        time_zone=None,
+        standard_model=False,
+        standard_model_reason=None,
+    )
+    asyncio.run(response.body_iterator.aclose())
+
+    assert isinstance(response, StreamingResponse)
+    assert own.holds == [] and own.turns() == set() and own.kms_calls() == []
+
+
+# --- 9. The reader leaving: a turn counts once if it sent a request, not at all if it did not -------------------------
+
+
+def _plan():
+    from agentic_librarian.chat import turn as chat_turn
+    from agentic_librarian.chat.transcript import TurnContext
+
+    return chat_turn.TurnPlan(
+        ctx=TurnContext(conversation_id=CONVERSATION, history=[]), note="", turn_id=uuid4(), route=READER_ROUTE
+    )
+
+
+@pytest.mark.parametrize("sent", [True, False], ids=["sent_a_request", "sent_nothing"])
+def test_the_reader_leaving_mid_turn_leaves_the_turn_counted_once_or_not_at_all(own: Own, capsys, sent: bool) -> None:
+    from agentic_librarian.chat import stream
+
+    plan = _plan()
+    hold = routing.TurnHold(user_id=USER, turn_id=plan.turn_id, limit=3)
+
+    async def leave_mid_turn() -> None:
+        running = asyncio.Event()
+
+        async def opener(request):
+            class Conversation:
+                async def asend(self, message: str) -> str:
+                    if sent:
+                        request.on_send()
+                    running.set()
+                    await asyncio.sleep(60)  # the reader leaves first
+                    return REPLY
+
+                def close(self) -> None:
+                    pass
+
+            return Conversation()
+
+        frames = stream.sse_turn(plan, MESSAGE, USER, open_conversation=opener, hold=hold)
+        assert (await frames.__anext__()).startswith("event: conversation")
+        consumer = asyncio.ensure_future(frames.__anext__())
+        await running.wait()
+        consumer.cancel()  # the client went away: Starlette cancels the response's task
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+
+    with as_user(USER):
+        asyncio.run(leave_mid_turn())
+
+    if sent:
+        assert own.turns() == {plan.turn_id} and own.drops == []
+    else:
+        assert own.turns() == set() and own.drops == [plan.turn_id]
+    assert own.holds == [(plan.turn_id, 3)]
+    assert route_lines(capsys)[-1]["outcome"] == "left"
+
+
+def test_a_stream_closed_before_the_place_is_taken_counts_nothing(own: Own) -> None:
+    from agentic_librarian.chat import stream
+
+    plan = _plan()
+    hold = routing.TurnHold(user_id=USER, turn_id=plan.turn_id, limit=3)
+
+    async def close_at_the_first_frame() -> None:
+        frames = stream.sse_turn(plan, MESSAGE, USER, open_conversation=None, hold=hold)
+        await frames.__anext__()
+        await frames.aclose()
+
+    asyncio.run(close_at_the_first_frame())
+    assert own.holds == [] and own.turns() == set() and own.drops == []
+
+
+# --- 10. The reader's row cannot be read: stop and ask, for every reader ----------------------------------------------
+
+
+def test_a_row_that_cannot_be_read_stops_and_asks_and_the_press_then_answers_on_the_standard_model(
+    client, mesh, opened, own: Own, capsys
+) -> None:
+    own.rows.fail = RuntimeError("database down")
+    _reply_script(own)
+    mesh.script("Librarian", [Reply(REPLY, 12, 2)])
+    capsys.readouterr()
+
+    frames = frames_of(_post(client))
+
+    assert frames[-1] == _error("key_unread", offer=True)
+    assert opened.routes == [] and own.wire.claude.sent == [] and mesh.received() == [] and mesh.stored == []
+    assert own.kms_calls() == [] and own.holds == [] and own.budget_calls == []
+    assert route_lines(capsys)[0]["why"] == "own_key:key_unread"
+
+    body = {"message": MESSAGE, "standard_model": True, "standard_model_reason": "key_unread"}
+    again = frames_of(_post(client, body))  # the row still cannot be read: the press must not loop to the stop
+
+    assert again[-1] == ("done", {}) and opened.routes == [GEMINI_APP_ROUTE]
+    assert own.budget_calls == [(USER, {"leave_out_own_key_turns": True})]  # a standard turn, on the free limit
+    assert mesh.stored.answered_by[-1].fallback_reason == "key_unread" and own.wire.claude.sent == []
+
+
+# --- 11. The review's two frames -----------------------------------------------------------------------------------
+
+
+def test_only_the_key_stores_own_reason_is_logged_never_another_errors_reason(own: Own, monkeypatch, caplog) -> None:
+    class OddError(Exception):
+        reason = "REASON-CANARY any text an error may carry"
+
+    def odd(user_id: UUID):
+        raise OddError()
+
+    monkeypatch.setattr(claude_chat, "_open_key_now", odd)
+    caplog.set_level(logging.DEBUG)
+
+    async def open_it():
+        with as_user(USER):
+            return await claude_chat.ClaudeWebChatBackend().open(_request())
+
+    with pytest.raises(ChatBackendError):
+        asyncio.run(open_it())
+    assert "REASON-CANARY" not in caplog.text and "(OddError)" in caplog.text
+
+
+def test_the_key_is_in_no_frame_of_an_error_raised_while_building_the_turns_clients(own: Own, monkeypatch) -> None:
+    def broken(*args, **kwargs):
+        del args, kwargs  # the builder's own frame is not what this test reads
+        raise RuntimeError("the client could not be built")
+
+    monkeypatch.setattr(claude_chat, "_open_key_now", lambda user_id: (ReaderKey(CANARY), b"sealed"))
+    monkeypatch.setattr(claude_chat, "turn_clients", broken)
+
+    async def turn() -> None:
+        with as_user(USER):
+            conversation = await claude_chat.ClaudeWebChatBackend().open(_request())
+            await conversation.asend("hello")
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(turn())
+    walked = _walk_error(raised.value)
+    assert "_run" in walked  # the control: the turn's own frame is in what was walked
+    assert CANARY not in walked and CANARY_MARK not in walked
 
 
 def test_a_fresh_process_loads_no_key_store_kms_or_sdk_with_the_gate_unset_and_no_store_with_it_on() -> None:
