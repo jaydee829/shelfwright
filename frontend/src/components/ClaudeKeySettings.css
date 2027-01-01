@@ -119,3 +119,6 @@
 .ck__status { font-size: var(--fs-sm); color: var(--text-soft); line-height: 1.5; }
 /* Empty, it takes no room but stays in the page, so a live region announces what is put in it later. */
 .ck__status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* The key field is a text field masked here, not a password field (see the component). */
+.ck__input--masked { -webkit-text-security: disc; font-family: var(--font-body); letter-spacing: .08em; }

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClaudeKeyStatus, SavedClaudeKeyStatus } from '../api/client'
@@ -34,6 +34,8 @@ const spies: { name: string; spy: ReturnType<typeof vi.spyOn> }[] = []
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // A browser that masks text fields (Chrome, Edge, Safari, Firefox 114+); jsdom has no CSS.supports of its own.
+  vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-text-security' })
   spies.length = 0
   for (const [name, target, method] of [
     ['localStorage.setItem', Storage.prototype, 'setItem'],
@@ -48,6 +50,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   // Nothing the page called with the key: storage, the console, the URL.
   for (const { name, spy } of spies) {
     expect(JSON.stringify(spy.mock.calls), name).not.toContain('CANARY')
@@ -58,10 +61,15 @@ afterEach(() => {
   expect(JSON.stringify({ ...sessionStorage })).not.toContain('CANARY')
 })
 
-async function shown(status: ClaudeKeyStatus) {
+async function shownIn(status: ClaudeKeyStatus) {
   vi.mocked(client.getClaudeKey).mockResolvedValue(status)
-  render(<ClaudeKeySection />)
+  const rendered = render(<ClaudeKeySection />)
   await screen.findByRole('heading', { name: 'Your own Claude key' })
+  return rendered
+}
+
+async function shown(status: ClaudeKeyStatus) {
+  await shownIn(status)
 }
 
 const field = () => screen.getByLabelText('Paste your Claude key') as HTMLInputElement
@@ -88,15 +96,35 @@ describe('ClaudeKeySection: when it shows', () => {
   })
 })
 
-describe('ClaudeKeySection: saving a key', () => {
-  it('with no key: the steps, a password field that no browser fills, and a switch that cannot be pressed', async () => {
+describe('ClaudeKeySection: what the key pays for', () => {
+  it('says the key pays for each whole reply, its searches included, under its own daily limit', async () => {
     await shown(NONE)
+    const lead = screen.getByText(/your key pays for each whole reply/)
+    expect(lead).toHaveTextContent(
+      'When it is on, your key pays for each whole reply: the Librarian, its agents and their web searches, which ' +
+        'Anthropic bills separately.',
+    )
+    expect(lead).toHaveTextContent(
+      "Those replies do not count toward Shelfwright's daily limit; your own daily limit applies instead.",
+    )
+    expect(lead.closest('section')?.querySelector('.ck__head')?.nextElementSibling).toBe(lead) // beside the switch
+  })
+})
+
+describe('ClaudeKeySection: saving a key', () => {
+  it('with no key: the steps, a masked text field in no form, and a switch that cannot be pressed', async () => {
+    const { container } = await shownIn(NONE)
     expect(screen.getByText(/create a key at/i)).toBeInTheDocument()
     const input = field()
-    expect(input).toHaveAttribute('type', 'password')
-    expect(input).toHaveAttribute('autocomplete', 'new-password')
-    expect(input).toHaveAttribute('data-lpignore', 'true')
-    expect(input.closest('form')).toHaveAttribute('autocomplete', 'off')
+    // Not a login form: no <form>, no password field, so no browser offers to save the key as a password.
+    expect(container.querySelector('form')).toBeNull()
+    expect(container.querySelector('input[type="password"]')).toBeNull()
+    expect(input).toHaveAttribute('type', 'text')
+    expect(input).toHaveClass('ck__input--masked')
+    expect(input).toHaveAttribute('autocomplete', 'off')
+    expect(input).toHaveAttribute('autocorrect', 'off')
+    expect(input).toHaveAttribute('autocapitalize', 'off')
+    expect(input).toHaveAttribute('spellcheck', 'false')
     expect(screen.getByRole('switch')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Check and save' })).toBeDisabled()
   })
@@ -313,5 +341,56 @@ describe('ClaudeKeySection: a saved key', () => {
     await user.keyboard(`${CANARY}{Enter}`)
     expect(client.saveClaudeKey).toHaveBeenCalledWith(CANARY)
     expect(await screen.findByRole('switch')).toHaveAttribute('aria-checked', 'true')
+  })
+})
+
+
+describe('ClaudeKeySection: the key field (the security pass on #468)', () => {
+  it('two Enter presses in one frame send the key once', async () => {
+    await shown(NONE)
+    vi.mocked(client.saveClaudeKey).mockReturnValue(deferred<ClaudeKeyStatus>().promise)
+    fireEvent.change(field(), { target: { value: CANARY } })
+
+    act(() => {
+      fireEvent.keyDown(field(), { key: 'Enter' })
+      fireEvent.keyDown(field(), { key: 'Enter' })
+    })
+
+    expect(client.saveClaudeKey).toHaveBeenCalledTimes(1)
+    expect(field().value).toBe('')
+  })
+
+  it('Enter sends once, and the button sends once', async () => {
+    const user = userEvent.setup()
+    await shown(NONE)
+    vi.mocked(client.saveClaudeKey).mockRejectedValue(error(422, 'key_invalid'))
+    await user.type(field(), `${CANARY}{Enter}`)
+    expect(client.saveClaudeKey).toHaveBeenCalledTimes(1)
+    await screen.findByRole('alert')
+    await user.type(field(), CANARY)
+    await user.click(screen.getByRole('button', { name: 'Check and save' }))
+    expect(client.saveClaudeKey).toHaveBeenCalledTimes(2)
+  })
+
+  it('a browser that cannot mask a text field gets a password field, never a visible key', async () => {
+    vi.stubGlobal('CSS', { supports: () => false })
+    const { container } = await shownIn(NONE)
+    expect(field()).toHaveAttribute('type', 'password')
+    expect(field()).toHaveAttribute('autocomplete', 'new-password')
+    expect(container.querySelector('form')).toBeNull()
+  })
+
+  it('says only what the server does with the key, and what goes to Anthropic', async () => {
+    await shown(NONE)
+    expect(screen.getByText(/we store it encrypted/i)).toHaveTextContent(
+      'We check that the key works. We do not check your credit balance. We store it encrypted and use it only ' +
+        'for your own chats. It is never shown again, not even to you.',
+    )
+    expect(document.body.textContent).not.toMatch(/nobody can read it back/i)
+    expect(screen.getByText(/go to Anthropic/)).toHaveTextContent(
+      'When your key is on, your messages, the conversation so far, the book details the Librarian looks up, and ' +
+        'what it reads of your reading history, ratings, To Read list and past suggestions go to Anthropic, under ' +
+        'your own agreement with them.',
+    )
   })
 })

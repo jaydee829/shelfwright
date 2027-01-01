@@ -1,6 +1,7 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ClaudePreset, SavedClaudeKeyStatus } from '../api/client'
 import { CAP_CHAT, NOT_WORKING_CHAT, notWorkingSentence } from '../lib/claudeKeyWords'
+import { canMaskText } from '../lib/maskText'
 import './ClaudeKeySettings.css'
 
 // The "Your own Claude key" section (#192). Lifted from the approved mock-up (PR #275) and wired by
@@ -117,12 +118,21 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
   const showPasteField = !hasKey || replacing
   const selected = PRESETS.find((p) => p.id === (savedKey?.preset ?? 'balanced')) ?? PRESETS[1]
   const titleId = `${uid}-title`
+  const [masked] = useState(canMaskText)
+
+  // One send per press: two Enter presses in one frame read the same render, so `working` cannot stop the second.
+  const sending = useRef(false)
+  useEffect(() => {
+    if (!working) sending.current = false
+  }, [working])
 
   function submit() {
     const pasted = draft.trim()
     // Cleared now, before any answer: the key is in no state of this page once it has been sent.
     setDraft('')
-    if (pasted && !working) props.onCheckAndSave(pasted)
+    if (!pasted || working || sending.current) return
+    sending.current = true
+    props.onCheckAndSave(pasted)
   }
 
   function commitCap() {
@@ -156,8 +166,9 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
         </div>
       </div>
       <p className="ck__lead">
-        Run the Librarian and its agents on Claude, billed by Anthropic to your key. Filling in book details for
-        the catalog still runs on Shelfwright's own models.
+        When it is on, your key pays for each whole reply: the Librarian, its agents and their web searches, which
+        Anthropic bills separately. Those replies do not count toward Shelfwright's daily limit; your own daily limit
+        applies instead. Filling in book details for the catalog still runs on Shelfwright's own models.
       </p>
 
       {hasKey && !savedKey.enabled && (
@@ -227,16 +238,17 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
       )}
 
       {showPasteField && (
-        <form className="ck__paste" autoComplete="off" onSubmit={(e) => { e.preventDefault(); submit() }}>
+        // No <form> and no password field: a password field in a form that is sent and then disappears is what a
+        // browser reads as a login, and it would offer to save the key as this site's password. The text field is
+        // masked with CSS; Enter and the button send it.
+        <div className="ck__paste">
           <label htmlFor={`${uid}-key`} className="ck__sr">Paste your Claude key</label>
-          {/* new-password: browsers ignore "off" on a password field but do not fill a saved password into a
-              new-password one; the data- attributes ask the common password managers to leave it alone. */}
           <input
             id={`${uid}-key`}
             name="claude-api-key"
-            className="ck__input"
-            type="password"
-            autoComplete="new-password"
+            className={`ck__input${masked ? ' ck__input--masked' : ''}`}
+            type={masked ? 'text' : 'password'}
+            autoComplete={masked ? 'off' : 'new-password'}
             autoCorrect="off"
             autoCapitalize="off"
             spellCheck={false}
@@ -249,8 +261,14 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
             disabled={working}
             aria-describedby={`${uid}-fine`}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                submit()
+              }
+            }}
           />
-          <button type="submit" className="btn" disabled={working || !draft.trim()}>
+          <button type="button" className="btn" disabled={working || !draft.trim()} onClick={submit}>
             {busy === 'save' ? 'Checking…' : 'Check and save'}
           </button>
           {replacing && !working && (
@@ -258,12 +276,12 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
               Cancel
             </button>
           )}
-        </form>
+        </div>
       )}
       {showPasteField && (
         <p id={`${uid}-fine`} className="ck__fine">
-          We check that the key works. We do not check your credit balance. We store it encrypted. Nobody can
-          read it back, including you.
+          We check that the key works. We do not check your credit balance. We store it encrypted and use it only
+          for your own chats. It is never shown again, not even to you.
         </p>
       )}
 
@@ -323,8 +341,9 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
       )}
 
       <p className="ck__fine">
-        When your key is on, your messages, the conversation so far and the book details the Librarian looks up
-        go to Anthropic, under your own agreement with them.
+        When your key is on, your messages, the conversation so far, the book details the Librarian looks up, and
+        what it reads of your reading history, ratings, To Read list and past suggestions go to Anthropic, under
+        your own agreement with them.
       </p>
     </section>
   )
