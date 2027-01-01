@@ -20,9 +20,13 @@ the SDK client's own `models.generate_content`. No reader's data: every idea is 
     PYTHONPATH=src python scripts/gemini_web_timing_trial.py --model gemini-helium --thinking-level minimal --rounds 1 --run --cap 0.31
     PYTHONPATH=src python scripts/gemini_web_timing_trial.py --model gemini-helium --run --out helium-web.json
 
-Without `--run` nothing is sent (as `scripts/critic_trial.py`). The key is read from `GEMINI_API_KEY`, where the helper
-reads it (`.env` is loaded first, as `librarian-eval` does), and is never printed; an error is printed by its kind and
-HTTP status alone, never its message, which can quote the request. The trial refuses to start with a chat switch or a
+Without `--run` nothing is sent (as `scripts/critic_trial.py`). The key is found as the helper finds it
+(`core.api_keys.gemini_api_key`): `GEMINI_API_KEY`, else the deprecated `GOOGLE_SEARCH_API_KEY` of an old local `.env`.
+`.env` is loaded first, as `librarian-eval` does (python-dotenv's `load_dotenv()`, which never replaces a variable
+already set): it looks in this script's folder, then in each folder above it, and takes the first `.env` it finds, so
+from a worktree under `.claude/worktrees` it reaches the main checkout's unless a folder on the way has its own. The key
+is never printed; an error is printed by its kind and HTTP status alone, never its message, which can quote the
+request. The trial refuses to start with a chat switch or a
 helper model setting in the environment that the configuration does not set (`evals.config.refuse_stray_switches`),
 with a model that `evals/prices.toml` does not price, or with `--seconds` under the cycle's own limit.
 
@@ -81,7 +85,7 @@ from typing import Any
 from agentic_librarian.agents import gemini_helper
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run
 from agentic_librarian.core import ideas_models
-from agentic_librarian.core.api_keys import GEMINI_KEY_ENV
+from agentic_librarian.core.api_keys import GEMINI_KEY_ENV, gemini_api_key
 from agentic_librarian.core.provider_errors import status_code_of
 from agentic_librarian.evals.config import (
     EXPLORER_AGENT_NAME,
@@ -716,7 +720,7 @@ def _main(args: argparse.Namespace, client: Callable[[], Any] | None = None) -> 
         if args.dry_run or not args.run:
             print("Nothing was sent." + ("" if args.dry_run else " Add --run to send the requests."))
             return 0
-        if not os.environ.get(GEMINI_KEY_ENV):
+        if not gemini_api_key():  # as the helper finds it: GEMINI_API_KEY, else the deprecated GOOGLE_SEARCH_API_KEY
             raise RefusedError(f"{GEMINI_KEY_ENV} is not set. Nothing was sent.")
         rows: list[Row] = []
         ended = "stopped by an error or an interrupt"

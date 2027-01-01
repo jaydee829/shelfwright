@@ -584,3 +584,38 @@ def test_a_level_in_the_environment_alone_is_refused(monkeypatch: pytest.MonkeyP
     out = capsys.readouterr().out
 
     assert code == 1 and "EXPLORER_IDEAS_THINKING" in out and "Refused" in out
+
+
+# --- where the key is found: as the helper finds it (core.api_keys.gemini_api_key) ---------------------------------------
+
+LEGACY_FAKE_KEY = "FAKE-LEGACY-SEARCH-KEY-9e107d9d372b"
+
+
+def test_the_legacy_key_name_alone_is_enough_as_it_is_for_the_helper(
+    monkeypatch: pytest.MonkeyPatch, capsys, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """The helper takes GOOGLE_SEARCH_API_KEY when GEMINI_API_KEY is unset (an old local .env): so does the pre-check."""
+    monkeypatch.setenv("GOOGLE_SEARCH_API_KEY", LEGACY_FAKE_KEY)
+    caplog.set_level(logging.DEBUG)
+    fake = FakeClient(lambda kwargs: _response())
+    out_file = tmp_path / "report.json"
+
+    code = trial.main(
+        ["--model", MODEL, "--rounds", "1", "--run", "--cap", "0.31", "--out", str(out_file)], client=lambda: fake
+    )
+    out, err = capsys.readouterr()
+
+    assert code == 0 and len(fake.calls) == 3
+    assert "GEMINI_API_KEY is not set" not in out and "Ended: done." in out
+    for text in (out, err, caplog.text, out_file.read_text(encoding="utf-8")):
+        assert LEGACY_FAKE_KEY not in text
+
+
+def test_with_neither_key_name_it_refuses_naming_gemini_api_key(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(gemini_helper, "_client", _refuse_to_build)
+
+    code = trial.main(["--model", MODEL, "--rounds", "1", "--run", "--cap", "0.31"], client=_refuse_to_build)
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert "Refused: GEMINI_API_KEY is not set" in out and "\nRound 1:" not in out
