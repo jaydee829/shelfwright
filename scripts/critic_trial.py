@@ -518,10 +518,15 @@ def main(argv: list[str] | None = None) -> int:
         os.environ[critic.MODELS["gemini"][0]] = args.model
     if args.thinking_level:
         os.environ[ideas_models.CRITIC_THINKING_SETTING] = args.thinking_level
+    # The level every call will carry: the flag's, or the environment's without it, as the Critic reads it.
+    try:
+        thinking = ideas_models.thinking_level_of("critic", os.environ)
+    except ValueError as error:
+        raise SystemExit(f"{error}. Nobody was asked.") from None
     made = cases()
     planned = plan(made, critic.model_name("gemini"), args.repeats)
-    if args.thinking_level:
-        planned["thinking_level"] = args.thinking_level
+    if thinking is not None:
+        planned["thinking_level"] = thinking
     print(f"Plan, estimated: {json.dumps(planned)}")
     if not args.run:
         return 0
