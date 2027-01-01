@@ -89,13 +89,25 @@ def test_split_authors_multiple_authors_batch():
     [
         ("1/7/2020", None, date(2020, 1, 7)),
         ("4-Jan", 2020, date(2020, 1, 4)),
-        ("4-Jan", None, date(2026, 1, 4)),  # Current year (2026 in system context)
         ("1/24/2020", 2021, date(2020, 1, 24)),  # Explicit year trumps fallback
         (None, 2020, None),
     ],
 )
 def test_parse_completion_date(input_date, fallback, expected):
     assert parse_completion_date(input_date, fallback_year=fallback) == expected
+
+
+def test_a_date_without_a_year_takes_the_current_year(monkeypatch):
+    # The clock is fixed: with the real one this case named 2026 and failed on 1 Jan 2027.
+    class _Today(date):
+        @classmethod
+        def today(cls):
+            return date(2031, 6, 15)
+
+    monkeypatch.setattr("agentic_librarian.etl.cleaning.date", _Today)
+
+    assert parse_completion_date("4-Jan") == date(2031, 1, 4)
+    assert parse_completion_date("4-Jan", fallback_year=2020) == date(2020, 1, 4)
 
 
 def test_split_narrators():
