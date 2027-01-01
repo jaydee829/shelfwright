@@ -12207,3 +12207,85 @@ the place in the endpoint (a body that never starts would keep it); counting cal
 - **Executed on the build host:** each touched unit file on its own. **CI only:** the full unit suite and the
   `db_integration` tests (the two-pool race, `pg_locks`, the real delete). **Reasoned, not run:** no real KMS or
   Anthropic call; the survey of `usage` readers above is by reading the code.
+
+### ADR-152: A reader's own Claude key is switched on by one repo Variable, for every account at once; unset, the deploy is today's (GH #192 slice 6, 2027-01-01)
+
+**Context:**
+- Slice 6 of `docs/superpowers/plans/2026-12-31-own-claude-key.md` (section 2 "S6", section 6). The owner's decision 3
+  of 31 Dec 2026: no pilot. `CLAUDE_OWN_KEYS` has two states, off for every account and on for every account; nothing
+  limits it to the allow-list. He uses his own key in production before readers are told, and accepted that between
+  the switch and his announcement the only gate is that readers have not been told.
+- Slices 1 to 5 (ADR-149, ADR-150, ADR-151 and the chat's words) are dark until the service has `CLAUDE_OWN_KEYS=enabled`
+  and `KMS_KEY_NAME`. `--set-env-vars` replaces the whole set on every deploy, so a setting made by hand would be wiped
+  by the next deploy: the switch must live in the workflow, as `CLAUDE_WEB_SECRETS` does (ADR-144).
+
+**Decision:**
+- **The gate** is one block at the end of `--set-env-vars` in `deploy.yml`:
+  `${{ vars.CLAUDE_OWN_KEYS == 'enabled' && format(',CLAUDE_OWN_KEYS=enabled,KMS_KEY_NAME=projects/{0}/locations/us-central1/keyRings/librarian/cryptoKeys/reader-keys', vars.GCP_PROJECT_ID) || '' }}`.
+  **Off** (unset, empty, or any value but `enabled`): it renders nothing, so the flags are today's byte for byte and
+  neither setting exists on the service. **On**: exactly two plain settings are added; no secret, no other flag.
+- **The service is told the literal `enabled`, never the Variable's value.** GitHub's `==` ignores case and does not
+  strip; the app (`api.claude_key.own_keys_on`, `chat.routing.own_keys_on`) strips and compares exactly. Because only
+  the literal reaches the service, the two always agree: `enabled`, `Enabled`, `ENABLED` turn it on (the same rule as
+  `CLAUDE_WEB_SECRETS`); ` enabled `, `true`, `on` and everything else leave it off. GitHub expressions have no
+  case-sensitive comparison, so refusing `Enabled` would need a script step that reads the Variable; not worth a new
+  place that handles a `CLAUDE_` setting.
+- **The key name** is built from `vars.GCP_PROJECT_ID` and the ring, key and region `infra/14-kms.sh` creates. It is a
+  resource name, not a secret, and is printed in the public Actions log. A test derives the expected name from the
+  script and `infra/00-config.sh` and compares; the name must never change once a key is stored (ADR-149).
+- **Switching off** is deleting the Variable and deploying: `--set-env-vars` removes both settings. Stored rows stay
+  sealed and open again when the switch comes back. The emergency stop is disabling the KMS key's version(s): every
+  stored key becomes unreadable at once and a reader's turn stops and asks (ADR-148, ADR-151), never another model
+  without the press.
+- **Operator rule, pinned:** neither of the two logging variables of ADR-149's rule appears anywhere in `deploy.yml` or
+  `Dockerfile.api` (not even in a comment, so a plain search finds none).
+- The owner's steps: `docs/runbooks/own-claude-key-switch-on.md` (O3 to O7, proofs, manual checks, switching off,
+  emergency stop, what stays unproven).
+
+**Pinned by:** `test/unit/test_claude_web_deploy_wiring.py`: the workflow source is today's plus the three blocks; every
+off value, in both states of `CLAUDE_WEB_SECRETS`, renders exactly the expected flags (built from today's text, not
+from the workflow); `enabled` in any case adds exactly the two settings at the end of the list and changes no other flag
+or secret; the app's gate, fed the rendered setting, is on exactly for the on values; the key name equals the one
+`infra/14-kms.sh` prints and is accepted by `KeyStore`; no `--update-env-vars` or similar that would keep a setting
+after switch-off; no other step names `KMS_KEY_NAME`; the two logging variables absent from `deploy.yml` and
+`Dockerfile.api` and from the rendered settings; whole pairs in all four combinations; the runbook names the Variable,
+settings, key and commands. **Mutations run** (each fails a test): the compare loosened to any non-empty value or to
+`contains`; the service told the Variable's own value; the wrong Variable; the key or ring name changed in the workflow,
+or the key name changed in `infra/14-kms.sh`; an `--update-env-vars` added; `--set-env-vars` turned into
+`--update-env-vars`; a logging variable added to a step's environment.
+
+**Rejected:** a pilot value limited to the allow-list (decision 3); a secret for the key name (it is not secret, and a
+missing secret would fail the deploy); setting the two by hand with `gcloud run services update` (wiped by the next
+deploy); a script step to make the compare case-sensitive (see above).
+
+**Decided by the owner, 1 Jan 2027** (the three questions of the PR):
+1. **Proof (a) is not run.** A manual proof against production with a temporary decrypt grant to a person is not
+   standard practice and costs more than it buys here: the binding is a documented property of Google's KMS that every
+   user of it relies on; only the owner can write to the database; about 15 readers. Shelfwright's own side is evidenced
+   at every seal: the store keeps a key only when KMS's encrypt response has
+   `verified_additional_authenticated_data_crc32c is True` (with the plaintext and ciphertext checks;
+   `core/claude_keys.py`, the request at lines 302 to 312, the check at 317 to 324). The unrehearsed procedure stays in
+   the runbook's optional appendix, for a later explicit decision only.
+2. **`Enabled` and `ENABLED` count as on,** as for `CLAUDE_WEB_SECRETS` (kept as recommended).
+3. **Switching off answers readers who have a key on with the standard model without asking: accepted.** It concerns
+   the operator switching the whole feature off for everyone (the Variable), never one reader's own choice: a reader who
+   switches their own key off or removes it in Settings has chosen the standard model themselves. A planned switch-off
+   tells readers first; the emergency stop keeps stop-and-ask.
+
+**Residuals:**
+- The gate is read at deploy time: changing the Variable does nothing until a deploy runs.
+- A switch-off deploy whose live smoke fails is rolled back to the revision before it, which still has the feature on;
+  the runbook's emergency stop covers that.
+- Between the switch and the owner's announcement, any signed-in reader who opens Settings can paste a key (accepted).
+- **The binding against Google's real KMS stays unseen (accepted, decision 1):** that the real service refuses a
+  ciphertext with a mismatched binding has been seen only against the fake; every seal confirms KMS received the
+  binding, not that it would refuse another.
+- **Switching off answers readers who have a key on with the standard model, without a press (accepted, decision 3):**
+  the one exception to the owner's rule of 31 Dec. With the gate off (and the allow-list empty) their message is a plain standard turn, with
+  no label, and their earlier own-key replies lose the label on reload (`transcript.py` reads it back only while the
+  allow-list or the gate is on). It is the operator's deliberate act and the feature is then off as before it existed,
+  so the runbook's order for a planned switch-off is: tell readers first, then switch off. The emergency stop (disabling
+  the KMS key's versions) keeps stop-and-ask. Nothing is built for it.
+- That the key check (`GET /v1/models`) is free is read from the Console by the owner, which can lag.
+- **Executed on the build host:** this test file and the other deploy wiring tests. **CI only:** the full unit suite.
+  **Not run:** any deploy, any `gcloud` command, the runbook itself.

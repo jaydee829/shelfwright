@@ -11,6 +11,12 @@ What this pins, which no runtime test can see:
 The flags are rendered the way GitHub evaluates `${{ }}` (`_render`): an unset Variable is `''`, `&&` and `||` give one
 of their operands, `==` ignores case, `format` fills `{0}`, `fromJSON` reads JSON, and `contains` on an array is true
 when an element equals the item, ignoring case.
+
+A reader's own Claude key (GH #192 slice 6, ADR-152) is the second switch here, the repo Variable CLAUDE_OWN_KEYS. It
+adds two plain settings and no secret: `CLAUDE_OWN_KEYS=enabled` and `KMS_KEY_NAME`, the name of the KMS key
+`infra/14-kms.sh` creates. Pinned below: unset or any other value leaves the flags as they are; the two switches
+combine in all four ways; switching off removes both settings (`--set-env-vars` replaces the whole set); the key name is
+the script's; the two variables that would make Google's KMS client log keys are never set by the deploy.
 """
 
 from __future__ import annotations
@@ -59,6 +65,16 @@ NEW_SECRETS = [
     "CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest",
     "CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest",
 ]
+
+# A reader's own key (GH #192 slice 6). The service is told the literal word `enabled`, never the Variable's value.
+OWN_KEYS_BLOCK = (
+    "${{ vars.CLAUDE_OWN_KEYS == 'enabled' && format(',CLAUDE_OWN_KEYS=enabled,"
+    "KMS_KEY_NAME=projects/{0}/locations/us-central1/keyRings/librarian/cryptoKeys/reader-keys', vars.GCP_PROJECT_ID)"
+    " || '' }}"
+)
+ROOT = Path(__file__).resolve().parents[2]
+# The two variables that make Google's KMS client, or gRPC under it, write a reader's plaintext key to a log (ADR-149).
+KMS_LOGGING_VARIABLES = ("GOOGLE_SDK_PYTHON_LOGGING_SCOPE", "GRPC_TRACE")
 
 # Stand-ins for the Variables production has; none is a real value.
 BASE_VARS = {
@@ -183,13 +199,13 @@ def _vars(**overrides: str | None) -> dict[str, str]:
     return variables
 
 
-def test_the_source_is_todays_with_the_two_blocks_added_after_the_lists_they_extend():
+def test_the_source_is_todays_with_the_blocks_added_after_the_lists_they_extend():
     flags = _flags()
-    assert flags.count(SECRETS_BLOCK) == 1 and flags.count(PRESET_BLOCK) == 1
-    assert flags.replace(SECRETS_BLOCK, "").replace(PRESET_BLOCK, "") == TODAY
+    assert flags.count(SECRETS_BLOCK) == 1 and flags.count(PRESET_BLOCK) == 1 and flags.count(OWN_KEYS_BLOCK) == 1
+    assert flags.replace(SECRETS_BLOCK, "").replace(PRESET_BLOCK, "").replace(OWN_KEYS_BLOCK, "") == TODAY
     # Each sits at the end of its list, with no space before it: rendered empty, it leaves no trace.
     assert f"'' }}}}{SECRETS_BLOCK} --set-env-vars=" in flags
-    assert f"|| '25' }}}}{PRESET_BLOCK} --max-instances=2" in flags
+    assert f"|| '25' }}}}{PRESET_BLOCK}{OWN_KEYS_BLOCK} --max-instances=2" in flags
 
 
 @pytest.mark.parametrize("access", ["enabled", None])
@@ -312,3 +328,194 @@ def test_the_runbook_names_the_same_secrets_and_variables():
         assert name in runbook
     # The key goes in by the owner's own hand, from standard input: never as an argument or through a file.
     assert "gcloud secrets create librarian-claude-chat-key --replication-policy=automatic --data-file=-" in runbook
+
+
+# --- A reader's own Claude key (GH #192 slice 6, ADR-152) ---------------------------------------------------------
+
+OWN_OFF = [
+    None,
+    "",
+    "disabled",
+    "off",
+    "on",
+    "true",
+    "1",
+    "yes",
+    "enable",
+    "enabled ",
+    " enabled",
+    "'enabled'",
+    "enabled,",
+]
+OWN_ON = ["enabled", "Enabled", "ENABLED"]  # GitHub's `==` ignores case; the service is still told `enabled`
+WEB = [None, "enabled"]
+
+
+def _kms_key_name(project: str) -> str:
+    """The key name `infra/14-kms.sh` prints, built from the script's own ring, key and region, not from the workflow."""
+    script = (ROOT / "infra" / "14-kms.sh").read_text(encoding="utf-8")
+    config = (ROOT / "infra" / "00-config.sh").read_text(encoding="utf-8")
+    (ring,) = re.findall(r'^KEY_RING="([^"]+)"$', script, re.M)
+    (key,) = re.findall(r'^KEY="([^"]+)"$', script, re.M)
+    (region,) = re.findall(r'^export REGION="\$\{REGION:-([^}]+)\}"$', config, re.M)
+    # What the script tells the owner the deploy will set: the same shape, so the two cannot drift apart unseen.
+    printed = "KMS_KEY_NAME=projects/${PROJECT_ID}/locations/${REGION}/keyRings/${KEY_RING}/cryptoKeys/${KEY}"
+    assert f'echo "{printed}"' in script
+    return f"projects/{project}/locations/{region}/keyRings/{ring}/cryptoKeys/{key}"
+
+
+def _expected(variables: dict[str, str]) -> str:
+    """Today's flags plus what each switch adds, built from TODAY alone (not from the workflow under test)."""
+    today = _render(TODAY, variables)
+    secrets, env = _rendered_flag(today, "set-secrets"), _rendered_flag(today, "set-env-vars")
+    web_on = variables.get("CLAUDE_WEB_SECRETS", "").casefold() == "enabled"
+    preset = variables.get("CLAUDE_WEB_PRESET", "")
+    added_env = f",CLAUDE_WEB_PRESET={preset}" if web_on and preset.casefold() in PRESETS else ""
+    if variables.get("CLAUDE_OWN_KEYS", "").casefold() == "enabled":
+        added_env += f",CLAUDE_OWN_KEYS=enabled,KMS_KEY_NAME={_kms_key_name(variables['GCP_PROJECT_ID'])}"
+    added_secrets = "," + ",".join(NEW_SECRETS) if web_on else ""
+    return today.replace(f"--set-secrets={secrets} ", f"--set-secrets={secrets}{added_secrets} ", 1).replace(
+        f"--set-env-vars={env} ", f"--set-env-vars={env}{added_env} ", 1
+    )
+
+
+def _env_names(rendered: str) -> list[str]:
+    return [pair.split("=", 1)[0] for pair in _rendered_flag(rendered, "set-env-vars").split(",")]
+
+
+@pytest.mark.parametrize("web", WEB)
+@pytest.mark.parametrize("own", OWN_OFF)
+def test_own_keys_unset_or_any_other_value_adds_nothing_with_either_state_of_the_web_chat_switch(own, web):
+    variables = _vars(CLAUDE_OWN_KEYS=own, CLAUDE_WEB_SECRETS=web, CLAUDE_WEB_PRESET="balanced")
+    rendered = _render(_flags(), variables)
+
+    assert rendered == _expected(variables)
+    names = _env_names(rendered)
+    assert "CLAUDE_OWN_KEYS" not in names and "KMS_KEY_NAME" not in names
+    if web is None:
+        assert rendered == _render(TODAY, variables)  # byte for byte today's
+
+
+@pytest.mark.parametrize("web", WEB)
+@pytest.mark.parametrize("own", OWN_ON)
+def test_own_keys_enabled_adds_exactly_the_two_settings_with_either_state_of_the_web_chat_switch(own, web):
+    variables = _vars(CLAUDE_OWN_KEYS=own, CLAUDE_WEB_SECRETS=web, CLAUDE_WEB_PRESET="balanced")
+    rendered = _render(_flags(), variables)
+    without = _render(_flags(), _vars(CLAUDE_OWN_KEYS=None, CLAUDE_WEB_SECRETS=web, CLAUDE_WEB_PRESET="balanced"))
+
+    assert rendered == _expected(variables)
+    # Exactly two more settings, at the end of the list, and no other flag or secret changed.
+    assert _env_names(rendered) == [*_env_names(without), "CLAUDE_OWN_KEYS", "KMS_KEY_NAME"]
+    env = dict(pair.split("=", 1) for pair in _rendered_flag(rendered, "set-env-vars").split(","))
+    assert env["CLAUDE_OWN_KEYS"] == "enabled"
+    assert env["KMS_KEY_NAME"] == _kms_key_name("proj")
+    assert _rendered_flag(rendered, "set-secrets") == _rendered_flag(without, "set-secrets")
+    strip = re.compile(r"--set-env-vars=\S*")
+    assert strip.sub("", rendered) == strip.sub("", without)
+
+
+@pytest.mark.parametrize("own", [*OWN_ON, *OWN_OFF])
+def test_the_service_gate_is_on_exactly_when_the_deploy_says_so(own, monkeypatch):
+    # The workflow compares ignoring case and without stripping; the app strips and compares exactly. They agree because
+    # the service is only ever told the literal `enabled`, or nothing: whatever the Variable holds never reaches it.
+    from agentic_librarian.api import claude_key
+
+    rendered = _render(_flags(), _vars(CLAUDE_OWN_KEYS=own))
+    env = dict(pair.split("=", 1) for pair in _rendered_flag(rendered, "set-env-vars").split(","))
+    monkeypatch.delenv("CLAUDE_OWN_KEYS", raising=False)
+    if "CLAUDE_OWN_KEYS" in env:
+        monkeypatch.setenv("CLAUDE_OWN_KEYS", env["CLAUDE_OWN_KEYS"])
+
+    assert claude_key.own_keys_on() is (own in OWN_ON)
+
+
+def test_the_key_name_is_the_one_infra_creates_and_the_key_store_accepts():
+    from agentic_librarian.core import claude_keys
+
+    rendered = _render(_flags(), _vars(CLAUDE_OWN_KEYS="enabled", GCP_PROJECT_ID="some-project-1"))
+    env = dict(pair.split("=", 1) for pair in _rendered_flag(rendered, "set-env-vars").split(","))
+    assert claude_keys.KEY_NAME_SETTING == "KMS_KEY_NAME"
+    assert env["KMS_KEY_NAME"] == _kms_key_name("some-project-1")
+    # Built from the deploy's own project Variable and in the deploy's region.
+    steps = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))["jobs"]["deploy"]["steps"]
+    (deploy,) = [s for s in steps if s.get("id") == "deploy"]
+    assert f"/locations/{deploy['with']['region']}/" in env["KMS_KEY_NAME"]
+    # The store takes it as a crypto key's name (building the store makes no KMS call).
+    assert claude_keys.KeyStore(env["KMS_KEY_NAME"]).kms_key_name == env["KMS_KEY_NAME"]
+
+
+def test_switching_off_removes_both_settings_because_the_whole_list_is_replaced():
+    # `--set-env-vars` removes every setting not listed; an `--update-env-vars` (or `--remove-env-vars` left out) would
+    # keep CLAUDE_OWN_KEYS and KMS_KEY_NAME on the service after the Variable is deleted.
+    flags = _flags()
+    for flag in ("--update-env-vars", "--remove-env-vars", "--clear-env-vars", "--env-vars-file", "--update-secrets"):
+        assert flag not in flags
+    assert flags.count("--set-env-vars=") == 1
+    # The two names appear in the deploy only inside the switch's block.
+    text = DEPLOY.read_text(encoding="utf-8")
+    for name in ("CLAUDE_OWN_KEYS=enabled", "KMS_KEY_NAME"):
+        assert text.count(name) == OWN_KEYS_BLOCK.count(name) + _comment_mentions(text, name)
+    rendered = _render(flags, _vars(CLAUDE_OWN_KEYS=None))
+    assert "CLAUDE_OWN_KEYS" not in rendered and "KMS_KEY_NAME" not in rendered
+
+
+def _comment_mentions(text: str, name: str) -> int:
+    return sum(line.count(name) for line in text.splitlines() if line.lstrip().startswith("#"))
+
+
+def test_the_own_keys_block_holds_only_names():
+    literals = {match.group(0) for match in re.finditer(r"'(?:[^']|'')*'", OWN_KEYS_BLOCK)}
+    assert literals == {
+        "'enabled'",
+        "''",
+        "',CLAUDE_OWN_KEYS=enabled,KMS_KEY_NAME=projects/{0}/locations/us-central1/keyRings/librarian/cryptoKeys/"
+        "reader-keys'",
+    }
+    assert set(re.findall(r"vars\.\w+", OWN_KEYS_BLOCK)) == {"vars.CLAUDE_OWN_KEYS", "vars.GCP_PROJECT_ID"}
+    assert "secrets." not in OWN_KEYS_BLOCK
+
+
+def test_no_other_step_reads_or_prints_the_key_name():
+    steps = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))["jobs"]["deploy"]["steps"]
+    for step in steps:
+        if step.get("id") != "deploy":
+            assert "KMS_KEY_NAME" not in yaml.safe_dump(step), step.get("name")
+
+
+@pytest.mark.parametrize("path", [".github/workflows/deploy.yml", "Dockerfile.api"])
+def test_the_deploy_never_sets_the_variables_that_make_the_kms_client_log_keys(path):
+    # The key store refuses every KMS call while either is set (`logging_unsafe`): set by the deploy, every own-key turn
+    # would stop; set on an older image, keys would reach the logs. Not even named in a comment, so a grep finds none.
+    text = (ROOT / path).read_text(encoding="utf-8")
+    for name in KMS_LOGGING_VARIABLES:
+        assert name not in text, f"{name} in {path}"
+
+
+@pytest.mark.parametrize("own", [None, "enabled"])
+@pytest.mark.parametrize("web", WEB)
+def test_the_rendered_flags_split_into_whole_pairs_in_all_four_combinations(own, web):
+    rendered = _render(_flags(), _vars(CLAUDE_OWN_KEYS=own, CLAUDE_WEB_SECRETS=web, CLAUDE_WEB_PRESET="balanced"))
+    for name in ("set-secrets", "set-env-vars"):
+        pairs = _rendered_flag(rendered, name).split(",")
+        assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*=\S*", pair) for pair in pairs), name
+        keys = [pair.split("=", 1)[0] for pair in pairs]
+        assert len(keys) == len(set(keys)), name
+        for variable in KMS_LOGGING_VARIABLES:
+            assert variable not in keys
+
+
+def test_the_own_key_runbook_names_the_same_variable_settings_and_key():
+    runbook = (ROOT / "docs" / "runbooks" / "own-claude-key-switch-on.md").read_text(encoding="utf-8")
+    for name in (
+        "CLAUDE_OWN_KEYS",
+        "KMS_KEY_NAME",
+        "infra/14-kms.sh",
+        "librarian-api-runtime",
+        "reader-keys",
+        "keyRings/librarian",
+        "gh variable set CLAUDE_OWN_KEYS --body enabled",
+        "gh variable delete CLAUDE_OWN_KEYS",
+        "gh workflow run deploy.yml --ref main",
+        *KMS_LOGGING_VARIABLES,
+    ):
+        assert name in runbook, name
