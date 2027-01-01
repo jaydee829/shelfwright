@@ -96,7 +96,9 @@ def _cycle_request(web_request: web.WebRequest) -> HelperRequest:
 # --- fakes of the SDK ----------------------------------------------------------------------------------------------------
 
 
-def _response(books: int = 2, queries: int = 2, tokens_in: int = 2_500, tokens_out: int = 600) -> Any:
+def _response(
+    books: int = 2, queries: int = 2, tokens_in: int = 2_500, tokens_out: int = 600, usage: bool = True
+) -> Any:
     found = {"books": [WebBook(title=f"Made-up Book {n}", author="Nobody", year=2020, pages_say="x").model_dump()
                        for n in range(books)]}  # fmt: skip
     return types.GenerateContentResponse(
@@ -109,7 +111,9 @@ def _response(books: int = 2, queries: int = 2, tokens_in: int = 2_500, tokens_o
         ],
         usage_metadata=types.GenerateContentResponseUsageMetadata(
             prompt_token_count=tokens_in - 500, tool_use_prompt_token_count=500, candidates_token_count=tokens_out
-        ),
+        )
+        if usage
+        else None,
         model_version=MODEL,
     )
 
@@ -342,7 +346,7 @@ def test_our_time_out_is_charged_its_worst_case_though_the_response_came_later(a
 
     (row,) = rows
     assert row.outcome == "our time-out" and not row.answered
-    assert row.watch.usages, "the grace did not wait for the late response's usage"
+    assert row.watch.responses, "the grace did not wait for the late response's usage"
     assert money.measured(row.watch) == pytest.approx(2_000 * 1.5e-6 + 400 * 7.5e-6 + 0.028)
     assert money.charged(row) == pytest.approx(CEILING)  # at least its worst case, the later usage notwithstanding
 
@@ -619,3 +623,139 @@ def test_with_neither_key_name_it_refuses_naming_gemini_api_key(monkeypatch: pyt
 
     assert code == 1
     assert "Refused: GEMINI_API_KEY is not set" in out and "\nRound 1:" not in out
+
+
+# --- a round that is interrupted or loses a worker is reported whole (review of #474) --------------------------------------
+
+MEASURED = 2_500 * 1.5e-6 + 600 * 7.5e-6 + 2 * 0.014  # `_response()`'s defaults, priced by the eval's rule
+
+
+def _one_held_back(release: threading.Event) -> FakeClient:
+    """Answers at once, but for the request on the cozy village idea (A1), which waits for `release`."""
+
+    def answer(kwargs: dict) -> Any:
+        if "cozy village mystery" in kwargs["contents"]:
+            release.wait(10)
+        return _response()
+
+    return FakeClient(answer)
+
+
+def _interrupt_when(done: int):
+    """In the place of `wait_all`: Ctrl-C once `done` requests of the round have come back."""
+
+    def interrupted(futures: list) -> None:
+        deadline = time.monotonic() + 5
+        while sum(f.done() for f in futures) < done and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    return interrupted
+
+
+def test_an_interrupt_keeps_every_sent_request_in_the_rows(applied: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    fake = _one_held_back(release)
+    monkeypatch.setattr(trial, "wait_all", _interrupt_when(2))
+    money = _money()
+    try:
+        with trial.watching(lambda: fake):
+            rows, ended = trial.run_trial(
+                trial.plan_requests(60.0, TODAY), together=3, money=money, make_run=trial.helper_run, out=lambda s: None
+            )
+    finally:
+        release.set()
+
+    assert len(fake.calls) == 3 and len(rows) == 3  # round 2 never went
+    done = [row for row in rows if row.answered]
+    (out,) = [row for row in rows if not row.answered]
+    assert len(done) == 2 and all(money.charged(row) == pytest.approx(MEASURED) for row in done)
+    assert out.label == "A1" and out.outcome == "interrupted (still out)"
+    assert money.charged(out) == pytest.approx(CEILING)  # its one try started, at the worst case
+    assert money.charged_total(rows) == pytest.approx(2 * MEASURED + CEILING)
+    assert ended == "interrupted in round 1: 1 of 3 requests still out, each charged its worst case"
+
+
+def test_an_interrupted_run_reports_the_round_in_the_summary_and_the_json(
+    monkeypatch: pytest.MonkeyPatch, capsys, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
+    release = threading.Event()
+    fake = _one_held_back(release)
+    monkeypatch.setattr(trial, "wait_all", _interrupt_when(2))
+    out_file = tmp_path / "report.json"
+    try:
+        code = trial.main(
+            ["--model", MODEL, "--rounds", "1", "--run", "--cap", "0.31", "--out", str(out_file)], client=lambda: fake
+        )
+    finally:
+        release.set()
+    out = capsys.readouterr().out
+    report = json.loads(out_file.read_text(encoding="utf-8"))
+
+    assert code == 130
+    assert "Ended: interrupted in round 1: 1 of 3 requests still out" in out
+    assert "Summary of the 3 requests measured:" in out and "Answered: 2 of 3 sent." in out
+    assert report["ended"].startswith("interrupted in round 1") and len(report["requests"]) == 3
+    assert report["summary"]["charged_usd"] == pytest.approx(2 * MEASURED + CEILING, abs=1e-4)
+    assert sorted(r["charged_usd"] for r in report["requests"]) == pytest.approx(
+        sorted([MEASURED, MEASURED, CEILING]), abs=1e-6
+    )
+
+
+def test_an_exception_in_one_worker_loses_none_of_the_others(applied: object) -> None:
+    fake = FakeClient(lambda kwargs: _response())
+    made = iter(range(99))
+
+    def make_run(watch: object):
+        if next(made) == 1:
+            raise RuntimeError(f"broken before sending {MARKER}")
+        return trial.helper_run(watch)
+
+    money = _money()
+    with trial.watching(lambda: fake):
+        rows, ended = trial.run_trial(
+            trial.plan_requests(60.0, TODAY)[:3], together=3, money=money, make_run=make_run, out=lambda s: None
+        )
+
+    assert len(rows) == 3 and len(fake.calls) == 2
+    broken = [row for row in rows if not row.answered]
+    assert [row.outcome for row in broken] == ["error RuntimeError"]
+    assert money.charged(broken[0]) == pytest.approx(CEILING)  # whether it sent is not known: its worst case
+    assert money.charged_total(rows) == pytest.approx(2 * MEASURED + CEILING)
+    assert ended == "done"
+    assert MARKER not in trial.table(rows, money)
+
+
+# --- each response keeps its own usage and its own searches (review of #474) ----------------------------------------------
+
+
+def test_a_response_without_usage_is_priced_at_worst_case_tokens_with_its_own_searches() -> None:
+    money = _money()
+    watch = trial.Watch()
+    for usage, queries in (((2_000, 500), 1), (None, 3), ((3_000, 600), 2)):
+        attempt = watch.begin_try()
+        watch.end_try(attempt, 1.0, "response", trial.Response(answered_by=MODEL, tokens=usage, queries=queries))
+
+    first = 2_000 * 1.5e-6 + 500 * 7.5e-6 + 2 * 0.014  # one search on the record, billed at the eval's floor of two
+    middle = 8_000 * 1.5e-6 + 8_192 * 7.5e-6 + 3 * 0.014  # no usage: the worst case for its tokens, its own 3 searches
+    last = 3_000 * 1.5e-6 + 600 * 7.5e-6 + 2 * 0.014
+    assert [r.queries for r in watch.responses] == [1, 3, 2]
+    assert money.measured(watch) == pytest.approx(first + middle + last)
+    assert watch.searches() == 6
+    assert watch.tokens() == (5_000, 1_100)  # the known tokens only
+    assert watch.responses_without_usage == 1
+
+
+def test_on_the_wire_a_response_without_usage_metadata_is_charged_at_worst_case(applied: object) -> None:
+    fake = FakeClient(lambda kwargs: _response(queries=3, usage=False))
+    money = _money()
+    with trial.watching(lambda: fake):
+        rows, _ended = trial.run_trial(
+            trial.plan_requests(60.0, TODAY)[:1], together=1, money=money, make_run=trial.helper_run, out=lambda s: None
+        )
+
+    (row,) = rows
+    assert row.answered
+    assert [(r.tokens, r.queries) for r in row.watch.responses] == [(None, 3)]
+    assert money.charged(row) == pytest.approx(8_000 * 1.5e-6 + 8_192 * 7.5e-6 + 3 * 0.014)

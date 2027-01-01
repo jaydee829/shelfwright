@@ -62,6 +62,11 @@ What the estimate cannot bound:
 So the cost can pass the cap by up to one round's cost, twice over with every second try. The run also ends after a
 whole round without any answer. What is measured is not added to the eval's monthly ledger (`scripts/critic_trial.py`
 adds nothing to it either).
+
+Every request that was sent is in the summary and the report, whatever happens after: a Ctrl-C while a round is out
+keeps the requests that came back with their figures and those still out as not answered, each try they started at its
+worst case, and the summary says how many were still out; a worker that raised is a failed request at its worst case.
+A response without usage metadata is priced at the worst case for its tokens, with its own searches.
 """
 
 from __future__ import annotations
@@ -76,7 +81,8 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_all
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -87,6 +93,7 @@ from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run
 from agentic_librarian.core import ideas_models
 from agentic_librarian.core.api_keys import GEMINI_KEY_ENV, gemini_api_key
 from agentic_librarian.core.provider_errors import status_code_of
+from agentic_librarian.core.search_log import response_model_version
 from agentic_librarian.evals.config import (
     EXPLORER_AGENT_NAME,
     HELPER_TOKENS,
@@ -106,7 +113,7 @@ from agentic_librarian.ideas import web
 from agentic_librarian.ideas.answer import Idea
 from agentic_librarian.ideas.cycle import LIMITS
 from agentic_librarian.ideas.web import WebFinds, WebRequest
-from agentic_librarian.scouts.grounded_llm import _extract_grounding
+from agentic_librarian.scouts.grounded_llm import _extract_grounding, gemini_token_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "evals" / "configs" / "models-web.toml"
@@ -119,6 +126,7 @@ ROUNDS = 2
 # for a whole web request (`HELPER_TOKENS`); the rest is room for what the search returns. Nothing enforces it (see (a)).
 ASSUMED_INPUT_TOKENS = 8_000
 ASSUMED_SEARCHES = SEARCHES_PER_GROUNDED_REQUEST
+INTERRUPTED = "interrupted"  # the detail of a request still out when the run was interrupted
 
 
 class RefusedError(Exception):
@@ -256,6 +264,18 @@ def plan_requests(seconds: float, today: date, count: int = TOGETHER * ROUNDS) -
 # --- what each request did ---------------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Response:
+    """What one response reported: the model that answered, its tokens (None without usage metadata), its searches.
+
+    One record for each response, so that no count is matched to another response's by position.
+    """
+
+    answered_by: str | None
+    tokens: tuple[int, int] | None  # (input, output) as the helper's meter counts them (`gemini_token_counts`)
+    queries: int  # the searches its grounding record shows (cited ones only)
+
+
 @dataclass
 class Attempt:
     """One try the helper sent: how long it took and how it ended (None while it is still out)."""
@@ -270,14 +290,15 @@ class Watch:
     def __init__(self) -> None:
         self._lock = threading.Condition()
         self.attempts: list[Attempt] = []
-        self.usages: list[tuple[str, int, int]] = []  # (the model that answered, input tokens, output tokens)
-        self.queries: list[int] = []  # each response's grounding record: searches it shows
+        self.responses: list[Response] = []
+        self.metered = 0  # usage rows the helper's meter would have written
         self._busy = 0
 
-    def meter(self, *, model: str, input_tokens: int, output_tokens: int, **_more: Any) -> None:
-        """In the place of `core.usage.record_llm_call`: sums in memory, writes no usage row."""
+    def meter(self, **_usage: Any) -> None:
+        """In the place of `core.usage.record_llm_call`: counts in memory, writes no usage row. The figures are read
+        from each response itself (`_WatchedModels`), by the same counting rule, so that none is lost or mismatched."""
         with self._lock:
-            self.usages.append((model, int(input_tokens or 0), int(output_tokens or 0)))
+            self.metered += 1
 
     def begin_try(self) -> Attempt:
         attempt = Attempt()
@@ -285,11 +306,11 @@ class Watch:
             self.attempts.append(attempt)
         return attempt
 
-    def end_try(self, attempt: Attempt, seconds: float, outcome: str, queries: int | None = None) -> None:
+    def end_try(self, attempt: Attempt, seconds: float, outcome: str, response: Response | None = None) -> None:
         with self._lock:
             attempt.seconds, attempt.outcome = seconds, outcome
-            if queries is not None:
-                self.queries.append(queries)
+            if response is not None:
+                self.responses.append(response)
 
     def working(self, run: Run) -> Run:
         """`run`, counted as busy until the helper's whole call has returned, metering included."""
@@ -317,16 +338,27 @@ class Watch:
             return sum(1 for attempt in self.attempts if attempt.outcome != "response")
 
     def tokens(self) -> tuple[int, int]:
+        """The tokens of the responses that reported them."""
         with self._lock:
-            return sum(u[1] for u in self.usages), sum(u[2] for u in self.usages)
+            known = [r.tokens for r in self.responses if r.tokens is not None]
+        return sum(t[0] for t in known), sum(t[1] for t in known)
+
+    @property
+    def responses_without_usage(self) -> int:
+        with self._lock:
+            return sum(1 for r in self.responses if r.tokens is None)
 
     def largest_input(self) -> int:
         with self._lock:
-            return max((u[1] for u in self.usages), default=0)
+            return max((r.tokens[0] for r in self.responses if r.tokens is not None), default=0)
+
+    def most_searches(self) -> int:
+        with self._lock:
+            return max((r.queries for r in self.responses), default=0)
 
     def searches(self) -> int:
         with self._lock:
-            return sum(self.queries)
+            return sum(r.queries for r in self.responses)
 
 
 _CURRENT = threading.local()
@@ -351,8 +383,7 @@ class _WatchedModels:
                 watch.end_try(attempt, time.monotonic() - started, outcome_of_error(error))
             raise
         if watch is not None and attempt is not None:
-            queries, _uris = _extract_grounding(response)
-            watch.end_try(attempt, time.monotonic() - started, "response", queries=len(queries))
+            watch.end_try(attempt, time.monotonic() - started, "response", response_record(response))
         return response
 
 
@@ -368,6 +399,17 @@ class _WatchedClient:
 
     def __repr__(self) -> str:
         return "<watched Gemini client>"
+
+
+def response_record(response: Any) -> Response:
+    """One response's figures, counted as the helper's meter counts them (`gemini_helper._meter`)."""
+    queries, _uris = _extract_grounding(response)
+    usage = getattr(response, "usage_metadata", None)
+    return Response(
+        answered_by=response_model_version(response),
+        tokens=gemini_token_counts(usage) if usage is not None else None,
+        queries=len(queries),
+    )
 
 
 def outcome_of_error(error: BaseException) -> str:
@@ -439,6 +481,8 @@ class Row:
         if self.answered:
             return "answered"
         detail = self.answer.detail
+        if detail == INTERRUPTED:
+            return "interrupted (still out)"
         if detail == "TimeoutError":  # `helpers.ask` stopped waiting at our limit
             return "our time-out"
         parts = detail.split()
@@ -468,6 +512,7 @@ class Money:
         self.thinking_level = request.thinking_level  # as the request carries it; None is the model's default
         self.cap = cap
         self._prices = prices
+        self._max_output = request.max_output_tokens
         self.ceiling = self._usd(ASSUMED_INPUT_TOKENS, request.max_output_tokens, ASSUMED_SEARCHES)
         self.estimate = self._usd(*HELPER_TOKENS[EXPLORER_AGENT_NAME], SEARCHES_PER_GROUNDED_REQUEST)
 
@@ -484,12 +529,13 @@ class Money:
         return cost.usd + cost.search_usd
 
     def measured(self, watch: Watch) -> float:
-        """What the metered responses cost, by the eval's pricing rule (searches: the record, at least the floor)."""
-        queries = list(watch.queries)
-        return sum(
-            self._usd(tokens_in, tokens_out, queries[n] if n < len(queries) else 0, answered_by)
-            for n, (answered_by, tokens_in, tokens_out) in enumerate(list(watch.usages))
-        )
+        """What the responses cost, by the eval's pricing rule (searches: each one's record, at least the floor). A
+        response without usage metadata is priced at the worst case for its tokens, with its own searches."""
+        total = 0.0
+        for response in list(watch.responses):
+            tokens = response.tokens or (ASSUMED_INPUT_TOKENS, self._max_output)
+            total += self._usd(*tokens, response.queries, response.answered_by)
+        return total
 
     def charged(self, row: Row) -> float:
         """Its metered cost, plus the worst case of each try without a response; at least one worst case unanswered."""
@@ -531,12 +577,26 @@ def run_trial(
                 f" {len(one_round)} x ${money.ceiling:.4f}, could pass the cap of ${money.cap:.2f}"
             )
         watches = [Watch() for _ in one_round]
-        with ThreadPoolExecutor(max_workers=len(one_round)) as pool:
-            futures = [
-                pool.submit(_send, one, number, make_run, clock, watch)
-                for one, watch in zip(one_round, watches, strict=True)
-            ]
-            sent = [future.result() for future in futures]
+        started = clock()
+        pool = ThreadPoolExecutor(max_workers=len(one_round))
+        futures = [
+            pool.submit(_send, one, number, make_run, clock, watch)
+            for one, watch in zip(one_round, watches, strict=True)
+        ]
+        try:
+            wait_all(futures)
+        except KeyboardInterrupt:
+            # What was sent is paid for: it goes into the rows, those still out at their worst case.
+            pool.shutdown(wait=False, cancel_futures=True)
+            sent = _collected(one_round, number, futures, watches, clock() - started)
+            rows.extend(sent)
+            out(f"\nRound {number} (interrupted):\n{table(sent, money)}")
+            still = sum(1 for row in sent if row.answer.detail == INTERRUPTED)
+            return rows, (
+                f"interrupted in round {number}: {still} of {len(sent)} requests still out, each charged its worst case"
+            )
+        pool.shutdown(wait=True)
+        sent = _collected(one_round, number, futures, watches, clock() - started)
         rows.extend(sent)
         for row in sent:
             if not row.watch.wait_idle(grace):
@@ -552,13 +612,35 @@ def run_trial(
                 f"round {number + 1} not sent: a response read {largest:,} input tokens, more than the worst case"
                 f" assumes ({ASSUMED_INPUT_TOKENS:,})"
             )
-        most = max(max(row.watch.queries, default=0) for row in sent)
+        most = max(row.watch.most_searches() for row in sent)
         if most > ASSUMED_SEARCHES:
             return rows, (
                 f"round {number + 1} not sent: a grounding record shows {most} searches, more than the worst case"
                 f" assumes ({ASSUMED_SEARCHES})"
             )
     return rows, "done"
+
+
+def _collected(
+    one_round: Sequence[Planned], number: int, futures: Sequence[Future[Row]], watches: Sequence[Watch], seconds: float
+) -> list[Row]:
+    """Every request of a round that was sent: one that came back as it went; one whose worker raised as failed by the
+    exception's kind (whether it sent is not known, so it is charged its worst case); one still out as interrupted,
+    charged its worst case for each try it started. One that never started was not sent, and is left out."""
+    rows = []
+    for one, future, watch in zip(one_round, futures, watches, strict=True):
+        if future.cancelled():
+            continue
+        if future.done():
+            error = future.exception()
+            if error is None:
+                rows.append(future.result())
+                continue
+            answer: HelperAnswer[WebFinds] = HelperAnswer(problem="failed", detail=type(error).__name__)
+        else:
+            answer = HelperAnswer(problem="failed", detail=INTERRUPTED)
+        rows.append(Row(one.label, number, seconds, answer, watch))
+    return rows
 
 
 def _send(one: Planned, number: int, make_run: Callable[[Watch], Run], clock: Callable[[], float], watch: Watch) -> Row:
@@ -644,6 +726,7 @@ def report(rows: Sequence[Row], money: Money, *, seconds: float, together: int, 
                 "titles": row.titles,
                 "input_tokens": tokens_in,
                 "output_tokens": tokens_out,
+                "responses_without_usage": row.watch.responses_without_usage,
                 "measured_usd": round(money.measured(row.watch), 6),
                 "charged_usd": round(money.charged(row), 6),
             }
@@ -744,7 +827,7 @@ def _main(args: argparse.Namespace, client: Callable[[], Any] | None = None) -> 
                 made = report(rows, money, seconds=args.seconds, together=args.together, ended=ended)
                 args.out.write_text(json.dumps(made, indent=2, ensure_ascii=False), encoding="utf-8")
                 _flushed(f"Report: {args.out}")
-    return 0
+    return 130 if ended.startswith(INTERRUPTED) else 0
 
 
 def _flushed(line: str) -> None:
