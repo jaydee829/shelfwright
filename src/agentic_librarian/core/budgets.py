@@ -72,6 +72,9 @@ def free_chat_turns_today(session, user_id: UUID) -> int:
 # which no provider writes, so every cost, token and call count that reads by vendor, model or key source leaves it out.
 PLACEHOLDER_VENDOR = "shelfwright"
 PLACEHOLDER_MODEL = "own_key_turn_hold"
+# How long the hold's transaction may wait for the reader's advisory lock: while it waits it holds a pooled connection, so
+# the wait is bounded (a lock timeout ends the hold as a stop, nothing written).
+LOCK_TIMEOUT_MS = 5000
 
 
 def own_key_lock_id(user_id: UUID) -> int:
@@ -82,6 +85,13 @@ def own_key_lock_id(user_id: UUID) -> int:
 
     digest = hashlib.sha256(b"shelfwright/own_key_turns/v1/" + user_id.bytes).digest()
     return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def own_key_lock_timeout_statement():
+    """`SET LOCAL lock_timeout`: for this transaction only, a wait for a lock longer than `LOCK_TIMEOUT_MS` fails."""
+    from sqlalchemy import text  # noqa: PLC0415
+
+    return text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT_MS}ms'")
 
 
 def own_key_lock_statement(user_id: UUID):
@@ -111,8 +121,9 @@ def own_key_turns_statement(user_id: UUID):
 def hold_own_key_turn(user_id: UUID, turn_id: UUID, limit: int, *, manager: DatabaseManager | None = None) -> bool:
     """Let one turn on the reader's own key through, or not, exactly across instances (GH #192, the daily cap).
 
-    One transaction: the reader's advisory lock (Postgres only; the lock ends with the transaction), today's turns, and
-    under `limit` the placeholder row for `turn_id`, committed as the session ends. At the limit nothing is written.
+    One transaction: a lock timeout of `LOCK_TIMEOUT_MS` for it, the reader's advisory lock (both Postgres only; the
+    lock ends with the transaction), today's turns, and under `limit` the placeholder row for `turn_id`, committed as the
+    session ends. At the limit nothing is written; a lock timeout raises, rolls back and writes nothing.
 
     Args:
         user_id: The reader.
@@ -130,6 +141,7 @@ def hold_own_key_turn(user_id: UUID, turn_id: UUID, limit: int, *, manager: Data
 
     with (manager or db_manager).get_session() as session:
         if session.get_bind().dialect.name == "postgresql":
+            session.execute(own_key_lock_timeout_statement())
             session.execute(own_key_lock_statement(user_id))
         if session.execute(own_key_turns_statement(user_id)).scalar_one() >= limit:
             return False
