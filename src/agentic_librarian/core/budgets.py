@@ -45,6 +45,53 @@ def chat_turns_today(session, user_id: UUID) -> int:
     )
 
 
+def free_chat_turns_today(session, user_id: UUID) -> int:
+    """Today's turns against the free daily limit while a reader's own key may be in use (GH #192, ADR-151): as
+    `chat_turns_today`, leaving out the reader messages of turns on the reader's own key (`key_source = 'reader'`, set
+    on the user message of such a turn). A turn the reader chose the standard model for counts as any. Only called while
+    `CLAUDE_OWN_KEYS=enabled`, so with the gate off the count's SQL is today's (it names no label column)."""
+    from sqlalchemy import or_  # noqa: PLC0415
+
+    from agentic_librarian.db.models import Conversation, Message
+
+    return (
+        session.query(Message.id)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .filter(
+            Conversation.user_id == user_id,
+            Message.role == "user",
+            Message.created_at >= _utc_day_start(),
+            or_(Message.key_source.is_(None), Message.key_source != "reader"),
+        )
+        .count()
+    )
+
+
+def own_key_turn_ids_statement(user_id: UUID):
+    """The distinct turn ids of today's usage rows on the reader's own key: one per turn that made a call."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from agentic_librarian.db.models import Usage
+
+    return (
+        select(Usage.turn_id)
+        .where(
+            Usage.user_id == user_id,
+            Usage.key_source == "reader",
+            Usage.created_at >= _utc_day_start(),
+            Usage.turn_id.is_not(None),
+        )
+        .distinct()
+    )
+
+
+def own_key_turn_ids_today(user_id: UUID) -> set[UUID]:
+    """Today's turns on the reader's own key (GH #192, the daily cap). Raises on failure: the caller fails CLOSED, as the
+    cap protects the reader's money (unlike the checks below, which protect cost and fail open)."""
+    with db_manager.get_session() as session:
+        return {row[0] for row in session.execute(own_key_turn_ids_statement(user_id))}
+
+
 def grounded_calls_today(session, user_id: UUID | None) -> int:
     """App-key grounded-model usage rows today — per-user, or global when user_id is None."""
     from agentic_librarian.db.models import Usage
@@ -59,13 +106,20 @@ def grounded_calls_today(session, user_id: UUID | None) -> int:
     return q.count()
 
 
-def chat_turn_allowed(user_id: UUID) -> tuple[bool, str]:
-    """(allowed, human_message). Fail-open on any error."""
+def chat_turn_allowed(user_id: UUID, *, leave_out_own_key_turns: bool = False) -> tuple[bool, str]:
+    """(allowed, human_message). Fail-open on any error.
+
+    `leave_out_own_key_turns` (GH #192): count with `free_chat_turns_today`, which the endpoint asks for only while
+    `CLAUDE_OWN_KEYS=enabled`; off, the count is today's."""
     try:
         with db_manager.get_session() as session:
             tier = tiers.effective_tier(session, user_id)
             limit = tiers.chat_turns_per_day(tier)
-            used = chat_turns_today(session, user_id)
+            used = (
+                free_chat_turns_today(session, user_id)
+                if leave_out_own_key_turns
+                else chat_turns_today(session, user_id)
+            )
         if used >= limit:
             return False, (
                 f"You've reached today's chat limit ({limit} messages). "

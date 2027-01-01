@@ -640,6 +640,13 @@ def new_conversation(user: AuthenticatedUser = Depends(get_current_user)):  # no
     return {"id": str(ctx.conversation_id), "messages": ctx.history}
 
 
+def _refuse_over_free_limit(user_id: UUID, **count: bool) -> None:
+    """The free daily chat limit: a 429 before the stream exists (SSE cannot carry an HTTP 429)."""
+    allowed, why = budgets.chat_turn_allowed(user_id, **count)
+    if not allowed:
+        raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
+
+
 @api_router.post("/chat")
 def chat(
     user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
@@ -666,22 +673,34 @@ def chat(
             status_code=422,
             detail={"code": "message_too_long", "message": f"Message too long (max {max_chars} characters)."},
         )
-    allowed, why = budgets.chat_turn_allowed(user.id)
-    if not allowed:
-        # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
-        raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    # GH #190: Gemini for every reader unless the account is on the allow-list (empty by default).
+    own_keys = routing.own_keys_on()
+    if not own_keys:
+        # Today's order, byte for byte, while a reader's own key cannot be in use.
+        _refuse_over_free_limit(user.id)
+    # GH #190: Gemini for every reader unless the account is on the allow-list (empty by default). GH #192: first, while
+    # CLAUDE_OWN_KEYS=enabled, a reader's own key switched on.
     choice = routing.web_route(user.id)
     if standard_model:
         choice = routing.chosen_standard(choice)
-    plan = turn.plan_turn(
-        user.id,
-        continue_conversation=conversation_id,
-        today=reader_date.today_in(time_zone),
-        route=choice.route,
-        unavailable=choice.unavailable,
-        chosen_standard=turn.chosen_reason(standard_model_reason) if choice.standard else None,
-    )
+    if own_keys and choice.route.key_source != "reader":
+        # The free limit for every route but the reader's own key (which never counts toward it), after routing.
+        _refuse_over_free_limit(user.id, leave_out_own_key_turns=True)
+    # The reader's own daily cap, counted and held for this turn; any other choice passes untouched.
+    choice = routing.hold_turn(choice, user.id)
+    try:
+        plan = turn.plan_turn(
+            user.id,
+            continue_conversation=conversation_id,
+            today=reader_date.today_in(time_zone),
+            route=choice.route,
+            unavailable=choice.unavailable,
+            chosen_standard=turn.chosen_reason(standard_model_reason) if choice.standard else None,
+            stop_kind=choice.stop_kind,
+            turn_id=choice.turn_id,
+        )
+    except BaseException:
+        routing.let_go(user.id, choice.turn_id)
+        raise
     prior = None
     if plan.ctx.moved:
         # The thread the turn was moved into, with its book rows, for the opening event. A failure

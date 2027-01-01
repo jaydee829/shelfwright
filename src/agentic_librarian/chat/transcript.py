@@ -326,6 +326,7 @@ def append_message(
     content: str,
     turn_id: UUID | None = None,
     answered_by: AnsweredBy | None = None,
+    key_source: str | None = None,
 ) -> None:
     """Store one message of the current user's conversation.
 
@@ -342,6 +343,8 @@ def append_message(
         turn_id: The turn that produced an assistant message (GH #163).
         answered_by: Who answered the reply, only when it was not a plain Gemini turn (GH #190). None leaves the four
             columns out of the INSERT, so a plain turn's row is written as before and on a schema without them.
+        key_source: For the reader message of a turn on the reader's own key, `reader` (GH #192), so the free daily
+            limit can leave the turn out. None leaves the column out of the INSERT, as for every other message.
 
     Raises:
         PermissionError: The conversation is not the current user's. Nothing is written.
@@ -356,9 +359,10 @@ def append_message(
         )
         if conv is None:
             raise PermissionError(f"conversation {conversation_id} not found for this user")
-        if answered_by is None or not _stored_with_labels(
-            session, conversation_id, role, content, turn_id, answered_by
-        ):
+        labels = _columns(answered_by) if answered_by is not None else None
+        if labels is None and key_source is not None:
+            labels = {"key_source": key_source}
+        if labels is None or not _stored_with_labels(session, conversation_id, role, content, turn_id, labels):
             # The plain INSERT: every plain Gemini turn's, and a labelled reply's when its columns are missing.
             session.add(Message(conversation_id=conversation_id, role=role, content=content, turn_id=turn_id))
             session.flush()
@@ -407,7 +411,12 @@ _UNDEFINED_COLUMN = "42703"
 
 
 def _stored_with_labels(
-    session: Session, conversation_id: UUID, role: str, content: str, turn_id: UUID | None, answered_by: AnsweredBy
+    session: Session,
+    conversation_id: UUID,
+    role: str,
+    content: str,
+    turn_id: UUID | None,
+    labels: dict[str, str | None],
 ) -> bool:
     """Store the reply with who answered it, in a savepoint; False when the four columns are missing.
 
@@ -425,7 +434,7 @@ def _stored_with_labels(
                     role=role,
                     content=content,
                     turn_id=turn_id,
-                    **_columns(answered_by),
+                    **labels,
                 )
             )
             session.flush()

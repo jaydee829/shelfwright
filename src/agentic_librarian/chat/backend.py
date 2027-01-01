@@ -140,6 +140,7 @@ ErrorKind = Literal[
     "refused",
     "call_ceiling",
     "unavailable",
+    "daily_cap",
 ]
 
 ERROR_KINDS: frozenset[str] = frozenset(
@@ -156,6 +157,8 @@ ERROR_KINDS: frozenset[str] = frozenset(
         # The route could not start and sent nothing: its client refused to build, or `open` refused its settings
         # (GH #190 slice 7, S2).
         "unavailable",
+        # A reader's own key at its daily cap or Shelfwright's bound (GH #192): the turn stopped at routing, nothing sent.
+        "daily_cap",
     }
 )
 

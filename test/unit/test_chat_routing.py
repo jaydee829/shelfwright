@@ -175,7 +175,8 @@ def test_for_a_reader_not_on_the_list_nothing_but_the_list_is_read(allowed: str 
     settings = Reads(_settings(allowed, CLAUDE_WEB_PRESET="best", CLAUDE_THINKING="on"))
 
     assert routing.web_route(OWNER, settings) is routing.GEMINI_CHOICE
-    assert set(settings.read) == {routing.ALLOW_SETTING}
+    # GH #192: the own-key gate is read first (unset here: nothing of a key is read; test_own_key_routing.py).
+    assert set(settings.read) == {routing.OWN_KEYS_SETTING, routing.ALLOW_SETTING}
     assert routing.KEY_SETTING not in settings.read
 
 

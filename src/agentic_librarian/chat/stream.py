@@ -106,6 +106,9 @@ async def sse_turn(
                 failed["kind"] = error.kind
                 if turn.offers_standard_model(error):
                     failed["offer"] = OFFER_STANDARD_MODEL
+                # GH #192: whose key it was, when it was the reader's own (slice 5 words the block by it).
+                if turn.reader_key(plan):
+                    failed["key_source"] = "reader"
             outcome = _stopped(plan, error)
             yield _sse("error", failed)
             return
@@ -127,6 +130,10 @@ async def sse_turn(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        if turn.reader_key(plan):
+            # The turn has ended: its place under the reader's daily cap is given back; its usage rows count it if it
+            # made a call (GH #192).
+            routing.let_go(user_id, plan.turn_id)
         if why is not None:
             # A turn that finished while the stream was paused at a frame, before the reader went away, is logged as it
             # ended: `left` means only that the turn itself did not end.

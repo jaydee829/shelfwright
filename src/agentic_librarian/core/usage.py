@@ -16,6 +16,7 @@ import operator
 from decimal import Decimal
 from uuid import UUID
 
+from agentic_librarian.core.turn_context import get_turn
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.models import Usage
 from agentic_librarian.db.session import DatabaseManager
@@ -106,6 +107,12 @@ def record_llm_call(
             )
         else:
             counts[name] = count
+    # GH #192 (the daily cap): a row paid by a reader's own key names its turn, so the cap counts turns, not calls. Only
+    # such rows set it, so every other row's INSERT names no `turn_id` and stays as it was.
+    if key_source == "reader":
+        turn_id = get_turn()[1]
+        if turn_id is not None:
+            counts["turn_id"] = turn_id  # type: ignore[assignment]
     try:
         user_id = get_required_user_id()
         with db_manager.get_session() as session:

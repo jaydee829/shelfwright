@@ -53,17 +53,32 @@ What a turn on it is:
   build, end as `unavailable` (nothing was sent). The eval's `ClaudeChatBackend` keeps none of these: its own limits
   and its ceiling detection (ADK's error by name) are the eval's.
 
-Not yet: the reader's own key (#192).
+- **A reader's own key** (GH #192 slice 3, ADR-151): a web route whose key source is `reader` (made by
+  `chat.routing.web_route` only while `CLAUDE_OWN_KEYS=enabled`, for a reader whose own key is switched on, working and
+  under its cap) is opened here, and only here: the settings and models are checked first, then the reader's row is read
+  and the key opened by the key store (`core.claude_keys`), in a worker thread, for the session's reader only (the
+  request's reader must be the turn's signed-in one), within `OPEN_KEY_SECONDS`; what that took comes off the turn's
+  240 s. The key is held as a `ReaderKey` and revealed only where the turn's two clients are built; it is dropped when
+  `asend` ends. A row that is gone or a key that cannot be opened (the store's refusal: `logging_unsafe`,
+  `not_configured`, KMS down, a binding or key-name mismatch, a failed integrity check) is `unavailable`, and the key is
+  left as it is: that is Shelfwright's side failing, not the key. The app's key is never used for such a route. A turn
+  that fails with a kind that is a finding about the key (`KEY_KINDS`), before or after a tool, marks the key not working
+  with slice 2's mark, which names the ciphertext the turn opened, so a key replaced or removed meanwhile keeps its own
+  state. Rate limits, busy or failing servers and the time limit never mark.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
+import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from agentic_librarian.agents import (
     claude_client,
@@ -85,6 +100,10 @@ if TYPE_CHECKING:
     import anthropic
     import httpx2
     from google.adk.runners import Runner
+
+    from agentic_librarian.core.claude_keys import ReaderKey
+
+logger = logging.getLogger(__name__)
 
 PROVIDER = "claude"
 CLAUDE_APP_ROUTE: Route = Route(provider=PROVIDER, key_source="app")
@@ -112,6 +131,12 @@ WEB_MAX_LLM_CALLS = 30
 _CALL_CEILING_ERROR = "LlmCallsLimitExceededError"
 # The Librarian's agent name (`services.LibrarianAgent`), whose refusal alone ends a turn as `refused`.
 _LIBRARIAN = "Librarian"
+# Opening a reader's own key at the start of their turn: the row's read and the key store's KMS call (its own deadline
+# is 5 s), in a worker thread. Whatever it takes comes off the turn's `WEB_TURN_SECONDS`, so a turn on a reader's key
+# ends within the same whole as one on the app's key.
+OPEN_KEY_SECONDS = 10.0
+# The failures that are findings about the key itself (slice 2's `claude_key_check.KEY_FINDINGS`): they mark it.
+KEY_KINDS = frozenset({"key_invalid", "key_no_permission", "no_credit", "spend_limit"})
 # The most searches of one Claude Explorer call; a web request of the search for books names its own
 # (`ideas.web.CLAUDE_SEARCHES`).
 EXPLORER_SEARCHES = 3
@@ -560,16 +585,94 @@ class ClaudeWebChatBackend(ClaudeChatBackend):
     async def open(self, request: TurnRequest) -> ClaudeConversation:
         """As `ClaudeChatBackend.open`, but a refusal of the route's settings, key or models is
         `ChatBackendError("unavailable")`: nothing was sent, so the web chat may offer the standard model (ADR-148).
+        A route of the reader's own key is opened on that reader's key (the module says how), never on the app's.
 
         Raises:
             ChatBackendError: Kind `unavailable`, with a fixed message, linked to nothing.
         """
+        if request.route.key_source == "reader":
+            return await self._open_reader(request)
         try:
             return await super().open(request)
         except ValueError:
             pass
         # Raised outside the handler, so that it links to nothing; the refusal's own words stay out of it.
         raise ChatBackendError("unavailable", "the Claude route refused to open the turn", tools_ran=False)
+
+    async def _open_reader(self, request: TurnRequest) -> ClaudeConversation:
+        """Open a turn on the reader's own key: everything decidable without the key first, the key last."""
+        started = time.monotonic()
+        route = request.route
+        settled: tuple[dict[str, str], Thinking, bool] | None = None
+        try:
+            if route.provider == PROVIDER and route.models:
+                chosen = claude_models.check_models(dict(route.models))
+                settled = (chosen, thinking_plan(chosen), caching_on())
+        except ValueError:
+            pass
+        if settled is None:
+            raise ChatBackendError("unavailable", "the Claude route refused to open the turn", tools_ran=False)
+        opened = await _open_reader_key(request.user_id)
+        if opened is None:
+            raise ChatBackendError("unavailable", "the reader's key could not be opened", tools_ran=False)
+        key, ciphertext, reader = opened
+        chosen, thinking, cache = settled
+        limits = replace(self.limits, turn_seconds=max(self.limits.turn_seconds - (time.monotonic() - started), 0.0))
+        return ClaudeConversation(
+            request,
+            api_key=None,
+            reader_key=key,
+            sealed=(reader, ciphertext),
+            chosen=chosen,
+            thinking=thinking,
+            cache=cache,
+            http_clients=self._http_clients,
+            on_runner=self._on_runner,
+            limits=limits,
+        )
+
+
+def _open_key_now(user_id: UUID) -> tuple[ReaderKey, bytes] | None:
+    """In a worker thread: the reader's row, and their key opened by the key store; None when no row is stored."""
+    from agentic_librarian.api import claude_key  # noqa: PLC0415 - only on a reader's route
+    from agentic_librarian.core import claude_keys  # noqa: PLC0415 - as above (the store's own import pin lists us)
+
+    stored = claude_key.rows.sealed(user_id)
+    if stored is None:
+        return None
+    ciphertext, kms_key_name = stored
+    store = claude_keys.default_store()
+    key = store.open(ciphertext=ciphertext, kms_key_name=kms_key_name, user_id=user_id, vendor=claude_key.VENDOR)
+    return key, ciphertext
+
+
+async def _open_reader_key(reader: str) -> tuple[ReaderKey, bytes, UUID] | None:
+    """The turn's reader's own key, opened at the start of their turn; None when it cannot be, with the reason logged.
+
+    The request's reader must be the signed-in reader of the turn (`as_user`, set by `run_turn` from the session): a key
+    is never opened for anyone else. Never raises but a cancellation; nothing it logs names the reader or the key."""
+    from agentic_librarian.core.user_context import get_required_user_id  # noqa: PLC0415
+
+    why = ""
+    opened = None
+    try:
+        user_id = UUID(reader)
+        if get_required_user_id() != user_id:
+            why = "not the turn's reader"
+        else:
+            async with asyncio.timeout(OPEN_KEY_SECONDS):
+                opened = await asyncio.to_thread(_open_key_now, user_id)
+            if opened is None:
+                why = "no key is stored"
+    except TimeoutError:
+        why = "opening the key took too long"
+    except Exception as error:  # noqa: BLE001 - the store's refusal or the row's read: a reason, never a message
+        why = getattr(error, "reason", None) or type(error).__name__
+    if opened is None:
+        logger.warning("a reader's own key could not be opened for their turn (%s)", why)
+        return None
+    key, ciphertext = opened
+    return key, ciphertext, user_id
 
 
 def _run_config(limits: WebLimits | None) -> Any:
@@ -588,15 +691,21 @@ class ClaudeConversation:
         self,
         request: TurnRequest,
         *,
-        api_key: str,
+        api_key: str | None,
         chosen: dict[str, str],
         thinking: Thinking,
         cache: bool,
         http_clients: HttpClients | None,
         on_runner: Callable[[Runner], None] | None,
         limits: WebLimits | None = None,
+        reader_key: ReaderKey | None = None,
+        sealed: tuple[UUID, bytes] | None = None,
     ) -> None:
-        """Creates the conversation; see `ClaudeChatBackend.open`."""
+        """Creates the conversation; see `ClaudeChatBackend.open`. On a reader's own key, `reader_key` is the key
+        (revealed only where the clients are built) and `sealed` the reader and the ciphertext it was opened from, which
+        a mark names."""
+        self._reader_key = reader_key
+        self._sealed = sealed
         self._limits = limits
         self._reply = ""
         self._tools_called = False
@@ -653,8 +762,38 @@ class ClaudeConversation:
             failure = ChatBackendError(
                 "call_ceiling", "the turn passed its model-call limit", tools_ran=self._tools_called
             )
+        finally:
+            self._reader_key = None  # one turn: the key is not kept past it
+        if failure.kind in KEY_KINDS and self._sealed is not None:
+            await self._mark(failure.kind)
         # Raised here, outside the handlers, so that it has no context leading back into the turn.
         raise failure
+
+    async def _mark(self, kind: str) -> None:
+        """Mark the reader's key not working with the failure's kind, with slice 2's mark: only the key this turn opened
+        (its ciphertext is in the WHERE), so a key replaced or removed during the turn keeps its own state. Failing
+        open: a failed write costs only the mark."""
+        from agentic_librarian.api import claude_key  # noqa: PLC0415 - only on a reader's route
+
+        assert self._sealed is not None
+        reader, ciphertext = self._sealed
+        try:
+            marked = await asyncio.to_thread(
+                claude_key.rows.mark,
+                reader,
+                ciphertext=ciphertext,
+                status=claude_key.NOT_WORKING,
+                reason=kind,
+                at=datetime.now(UTC),
+            )
+        except Exception as error:  # noqa: BLE001 - the mark is worth less than the turn's own error
+            logger.warning("could not mark a reader's own key not working (%s)", type(error).__name__)
+            return
+        logger.warning(
+            "a reader's own key was refused (%s); %s",
+            kind,
+            "marked not working" if marked else "it changed during the turn, so it was not marked",
+        )
 
     async def _run(
         self, message: str, on_event: Callable[[str, str], None], limits: WebLimits | None
@@ -668,7 +807,9 @@ class ClaudeConversation:
         watch = refusal_watch() if limits is not None else None
         async with contextlib.AsyncExitStack() as stack:
             try:
-                clients = await stack.enter_async_context(turn_clients(self._api_key, http_clients=self._http_clients))
+                key = self._reader_key.reveal() if self._reader_key is not None else self._api_key
+                clients = await stack.enter_async_context(turn_clients(key or "", http_clients=self._http_clients))
+                key = None
                 helper = search_helper(
                     clients, key_source=self._request.route.key_source, cache=self._cache, thinking=self._thinking
                 )
@@ -708,4 +849,5 @@ class ClaudeConversation:
         return None
 
     def close(self) -> None:
-        """Nothing to release: the clients were closed when `asend` ended."""
+        """The clients were closed when `asend` ended; a reader's key not yet dropped (no `asend`) is dropped here."""
+        self._reader_key = None

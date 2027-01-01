@@ -302,6 +302,8 @@ class StoredMessages(list):
     def __init__(self) -> None:
         super().__init__()
         self.answered_by: list = []
+        # GH #192: what each stored reader message was given as `key_source` ("not passed" when it was not).
+        self.key_source: list = []
 
 
 def capture_transcript(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> StoredMessages:
@@ -320,11 +322,15 @@ def capture_transcript(monkeypatch: pytest.MonkeyPatch, items: list[dict]) -> St
     def append_message(
         conversation_id: UUID, role: str, content: str, turn_id: UUID | None = None, **kwargs: object
     ) -> None:
-        unexpected = set(kwargs) - {"answered_by"}
+        unexpected = set(kwargs) - {"answered_by", "key_source"}
         assert not unexpected, f"append_message was given {sorted(unexpected)}"
         stored.append((conversation_id, role, content, turn_id))
         if role == "assistant":
+            assert "key_source" not in kwargs, "only a reader message is stored with a key source"
             stored.answered_by.append(kwargs.get("answered_by", "not passed"))
+        else:
+            assert "answered_by" not in kwargs
+            stored.key_source.append(kwargs.get("key_source", "not passed"))
 
     monkeypatch.setattr(transcript, "append_message", append_message)
     monkeypatch.setattr(transcript, "turn_recommendations", lambda turn_id: items)
