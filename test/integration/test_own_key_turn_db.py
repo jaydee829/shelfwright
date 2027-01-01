@@ -98,12 +98,13 @@ def test_many_sessions_at_once_at_the_cap_never_let_through_more_than_the_cap(ma
         instance = instances[index % 2]  # as two processes would each have their own pool
         let_through.append(budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 3, manager=instance))
 
-    threads = [threading.Thread(target=message, args=(i,)) for i in range(8)]
+    threads = [threading.Thread(target=message, args=(i,), daemon=True) for i in range(8)]
     try:
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join()
+            thread.join(timeout=60)
+        assert not [thread for thread in threads if thread.is_alive()], "a hold hung"
     finally:
         other_instance.engine.dispose()
 
@@ -122,25 +123,41 @@ def test_the_readers_lock_is_released_when_each_hold_ends_at_the_cap_or_under_it
 
 
 def test_a_hold_waiting_on_the_readers_lock_fails_at_the_lock_timeout_instead_of_hanging(manager) -> None:
+    """Bounded whatever happens: the waiting holds run on a thread joined with a deadline, and the holder has a lock
+    timeout of its own, so a lock timeout that did not fire fails this test instead of hanging the suite."""
+    import threading
     import time
-
-    from sqlalchemy.exc import OperationalError
 
     from agentic_librarian.chat import routing
 
+    outcome: dict[str, object] = {}
+
+    def wait_for_the_lock() -> None:
+        started = time.monotonic()
+        try:
+            budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 5)
+            outcome["raised"] = None
+        except Exception as error:  # noqa: BLE001 - recorded and checked below
+            outcome["raised"] = error
+        outcome["waited"] = time.monotonic() - started
+        outcome["stopped"] = routing.take_place(routing.TurnHold(user_id=DEFAULT_USER_ID, turn_id=uuid4(), limit=5))
+
     with manager.engine.connect() as holder:
         transaction = holder.begin()
+        holder.execute(text("SET LOCAL lock_timeout = '10s'"))
         holder.execute(budgets.own_key_lock_statement(DEFAULT_USER_ID))  # another message holds the reader's lock
-        started = time.monotonic()
-        with pytest.raises(OperationalError) as raised:
-            budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 5)
-        waited = time.monotonic() - started
-        stopped = routing.take_place(routing.TurnHold(user_id=DEFAULT_USER_ID, turn_id=uuid4(), limit=5))
-        transaction.rollback()
+        waiter = threading.Thread(target=wait_for_the_lock, daemon=True)
+        waiter.start()
+        waiter.join(timeout=3 * budgets.LOCK_TIMEOUT_MS / 1000 + 10)
+        hung = waiter.is_alive()
+        transaction.rollback()  # lets a hung waiter go, so the suite goes on either way
+    waiter.join(timeout=30)
 
-    assert getattr(raised.value.orig, "pgcode", None) == "55P03"  # lock_not_available
-    assert budgets.LOCK_TIMEOUT_MS / 1000 - 0.5 <= waited < budgets.LOCK_TIMEOUT_MS / 1000 + 5
-    assert stopped == ("key_state", "unavailable")
+    assert not hung, "a hold waited on the reader's lock past the lock timeout"
+    raised = outcome["raised"]
+    assert getattr(getattr(raised, "orig", None), "pgcode", None) == "55P03", repr(raised)  # lock_not_available
+    assert budgets.LOCK_TIMEOUT_MS / 1000 - 0.5 <= outcome["waited"] < budgets.LOCK_TIMEOUT_MS / 1000 + 5
+    assert outcome["stopped"] == ("key_state", "unavailable")
     assert _turns(manager, DEFAULT_USER_ID) == 0  # nothing written by either
 
 
