@@ -178,3 +178,65 @@ def test_a_model_without_a_price_is_not_asked(monkeypatch) -> None:
 
     with pytest.raises(SystemExit, match="no price"):
         trial.main(["--run", "--model", "gemini-unknown"])
+
+
+# --- the thinking level (GH #193, ADR-153) -----------------------------------------------------------------------------
+
+
+def test_a_thinking_level_without_run_prints_the_plan_and_asks_nobody(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
+    monkeypatch.setattr(helpers, "_registered", lambda _provider: pytest.fail("a model was asked"))
+
+    assert trial.main(["--thinking-level", "minimal", "--model", "gemini-helium"]) == 0
+
+    planned = json.loads(capsys.readouterr().out.split("Plan, estimated: ")[1])
+    assert planned["model"] == "gemini-helium" and planned["thinking_level"] == "minimal"
+    assert planned["calls"] == 24 and planned["usd"] == trial.plan(CASES, "gemini-helium")["usd"]
+    # What the run would send: the Critic's request at that level (built, not sent).
+    assert trial.critic.model_name("gemini") == "gemini-helium"
+    assert trial.critic.ideas_models.thinking_level_of("critic", trial.os.environ) == "minimal"
+
+
+def test_without_a_thinking_level_the_plan_is_what_it_was(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
+    monkeypatch.setattr(helpers, "_registered", lambda _provider: pytest.fail("a model was asked"))
+
+    assert trial.main([]) == 0
+
+    planned = json.loads(capsys.readouterr().out.split("Plan, estimated: ")[1])
+    assert planned == trial.plan(CASES, "gemini-3.5-flash-lite")
+    assert "thinking_level" not in planned
+
+
+def test_the_level_reaches_each_request_of_a_run(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
+    monkeypatch.setattr(gemini_helper, "record_llm_call", gemini_helper.record_llm_call)  # put back afterwards
+    judge = _critic(lambda title: "no")
+    asked: list[HelperRequest] = []
+
+    def provider(request: HelperRequest) -> HelperAnswer:
+        asked.append(request)
+        gemini_helper.record_llm_call(vendor="gemini", model=request.model, input_tokens=100, output_tokens=10)
+        return judge(request)
+
+    monkeypatch.setattr(helpers, "_registered", lambda _provider: provider)
+
+    argv = ["--run", "--thinking-level", "low", "--model", "gemini-helium", "--out", str(tmp_path / "t.json")]
+    assert trial.main(argv) == 0
+
+    report = json.loads((tmp_path / "t.json").read_text(encoding="utf-8"))
+    assert len(asked) == 24 and {(one.model, one.thinking_level) for one in asked} == {("gemini-helium", "low")}
+    assert report["plan"]["thinking_level"] == "low" and report["used"]["calls"] == 24
+
+
+def test_a_level_outside_the_levels_is_refused_by_the_options(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
+    monkeypatch.setattr(helpers, "_registered", lambda _provider: pytest.fail("a model was asked"))
+
+    with pytest.raises(SystemExit):
+        trial.main(["--thinking-level", "xhigh"])
+
+    assert "invalid choice" in capsys.readouterr().err

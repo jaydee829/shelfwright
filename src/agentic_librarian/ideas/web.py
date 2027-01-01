@@ -15,6 +15,7 @@ reader asked for and refused, and the books offered before.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -28,6 +29,8 @@ from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field, date_line
 from agentic_librarian.core import claude_models, ideas_models
 from agentic_librarian.ideas.answer import NEW_FOR_YEARS, Idea
+
+logger = logging.getLogger(__name__)
 
 HELPER = "Explorer"
 PROMPT = "explorer_ideas"
@@ -124,6 +127,13 @@ def ask_the_web(
     model = model or (MODELS[provider]() if provider in MODELS else None)
     if not model:
         return HelperAnswer(problem="failed", detail=f"no model for provider {provider!r}")
+    try:
+        # Gemini's alone: on Claude the Gemini settings are not read, as EXPLORER_IDEAS_MODEL is not (ADR-153).
+        thinking = ideas_models.thinking_level_of("web", os.environ) if provider == "gemini" else None
+    except ValueError as error:
+        # No request with a value nobody checked: the web names nothing for this idea, and the log says why.
+        logger.error("%s", error)
+        return HelperAnswer(problem="failed", detail=f"{ideas_models.WEB_THINKING_SETTING} refused")
     question = HelperRequest(
         helper=HELPER,
         model=model,
@@ -133,6 +143,7 @@ def ask_the_web(
         timeout_seconds=seconds,
         web_search=True,
         max_searches=CLAUDE_SEARCHES if provider == "claude" else None,
+        thinking_level=thinking,
     )
     answer = ask(question, provider=provider, run=run)
     if answer.data is None:

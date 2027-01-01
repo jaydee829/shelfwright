@@ -12289,3 +12289,59 @@ deploy); a script step to make the compare case-sensitive (see above).
 - That the key check (`GET /v1/models`) is free is read from the Console by the owner, which can lag.
 - **Executed on the build host:** this test file and the other deploy wiring tests. **CI only:** the full unit suite.
   **Not run:** any deploy, any `gcloud` command, the runbook itself.
+
+### ADR-153: The Critic's step and the web request for each idea may be given a Gemini thinking level by two settings; unset, each request is what it was (GH #193, 2027-01-01)
+
+**Context:**
+- On 1 Jan 2027 the Critic's step and the web request for each idea were tried on `gemini-helium` for the comparisons of
+  models (GH #193). Google answered `504 Gateway Timeout` to nearly every request inside our limits (7 s for the Critic,
+  15 s for the web); one timed Critic call took 14.8 s and wrote about 4,000 output tokens where about 500 were expected.
+- The helper sends no thinking level (`agents/gemini_helper._config`), so each model thinks at its own default. Google's
+  thinking page (https://aistudio.google.com/docs/thinking, read 2027-01-01 through Context7) says:
+  `gemini-3.5-flash-lite` defaults to `minimal`; `gemini-helium` defaults to `high` and takes `minimal` ("near-off
+  thinking, lowest latency"), `low`, `medium`, `high` and `xhigh`; `minimal` is not supported on the other Gemini 4
+  models (400 INVALID_ARGUMENT) nor on `gemini-3.8-flash`. So `models-critic.toml` and `models-web.toml` compared helium
+  thinking high against today's model thinking minimal. The owner wants helium tried at minimal.
+
+**Decision:**
+- **Two settings, beside the two model settings:** `CRITIC_IDEAS_THINKING` (the Critic's step, `ideas/critic.py`) and
+  `EXPLORER_IDEAS_THINKING` (the web request for each idea, `ideas/web.py`). The names, the levels and the rule live in
+  `core/ideas_models.py` (`THINKING_LEVELS`, `thinking_level_of`), which the eval's configuration may import.
+- **Levels:** `minimal`, `low`, `medium`, `high`. Not `xhigh`: google-genai 2.34.0's `types.ThinkingLevel` has no such
+  member (the SDK warns and passes an unknown string through), so it is not offered until the lock moves.
+- **Unset or empty: no thinking config is sent at all.** `HelperRequest.thinking_level` defaults to None and
+  `gemini_helper._config` adds `thinking_config` only when the request carries a level; the key is absent, not null.
+  Tests pin the Critic's and the web request's `HelperRequest`, the SDK config and the HTTP body against today's.
+- **Set, that one request carries the level and nothing else changes.** The look-up scouts, the Explorer for one named
+  book, the page reader, the ideas Analyst and every chat agent never read either setting.
+- **A value outside the levels is refused before any request is built.** In the app, the helper call logs an error that
+  names the setting, the place and the levels (not the value) and answers `failed` with the detail
+  `<SETTING> refused`; `HelperRequest` itself also refuses an unknown level. In the eval, the configuration is refused
+  on load. It is never sent and never ignored.
+- **Claude is not touched.** On a Claude turn the Gemini settings are not read, as `CRITIC_IDEAS_MODEL` and
+  `EXPLORER_IDEAS_MODEL` are not. Claude's helper refuses (sends nothing, answers `failed`,
+  `thinking_level:not_on_this_provider`) any request that carries a level, rather than drop it.
+- **The eval:** both are known settings, recorded as `env.CRITIC_IDEAS_THINKING` / `env.EXPLORER_IDEAS_THINKING`,
+  refused when set only around a run, refused on a Claude configuration (they joined `GEMINI_HELPER_SETTINGS`);
+  `EXPLORER_IDEAS_THINKING` only with `CHAT_IDEAS` on, `CRITIC_IDEAS_THINKING` only with `CHAT_CYCLE_CRITIC` on. Two
+  configurations, each one settings line from its sibling: `models-critic-minimal.toml` and `models-web-minimal.toml`.
+- **`scripts/critic_trial.py --thinking-level`** sets `CRITIC_IDEAS_THINKING` for the run, as `--model` sets the model,
+  and the plan and report name the level when one is given.
+
+**Consequences and residuals:**
+- **A level the model does not take** comes back from Google as an error (400 INVALID_ARGUMENT by Google's page), and the
+  helper call fails like any other failure (`failed`, detail `ClientError 400`; a 4xx is not tried again; nothing is
+  metered, since no answer came). What the reader gets, from `ideas/cycle.py`: for the Critic, the books come back
+  unchecked in code's order and the Librarian is told "The Critic did not answer this time"; for the web request, the
+  web names nothing for that idea (with the finding scouts on, what the book sources named is still looked up).
+- **Operator rule: set a level only with a model that takes it** (by Google's page: minimal with helium or 3.5
+  Flash-Lite, not with another Gemini 4 model or 3.8 Flash). Nothing checks the pair before a call: the model list would
+  have to be kept by hand, and Google's page is the authority. The rule for the web request's model ("set it only to a
+  model no chat agent uses") stands.
+- **The eval's estimate does not see the level.** It counts a fixed number of output tokens a helper call
+  (`HELPER_TOKENS`: the Critic 670, a web request 700); thinking is billed as output, so a high level costs more than
+  estimated, and minimal perhaps less. What is charged is what the usage rows say. The `-minimal` configurations are
+  estimated exactly as their siblings.
+- Production sets neither setting; this changes nothing a reader sees until someone sets one.
+- **Executed on the build host:** the new and touched unit tests with fakes. **CI only:** the full unit suite. **Not
+  run:** anything against Google or Anthropic, any eval, any trial with `--run`.
