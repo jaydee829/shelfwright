@@ -326,12 +326,22 @@ class CheckLimit:
         self._seen: dict[UUID, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
+    def _current(self, user_id: UUID, now: float) -> deque[float]:
+        seen = self._seen[user_id]
+        while seen and now - seen[0] >= self.window:
+            seen.popleft()
+        return seen
+
+    def full(self, user_id: UUID, now: float | None = None) -> bool:
+        """Whether the reader's slots are used up; takes none."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            return len(self._current(user_id, now)) >= self.limit
+
     def take(self, user_id: UUID, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
         with self._lock:
-            seen = self._seen[user_id]
-            while seen and now - seen[0] >= self.window:
-                seen.popleft()
+            seen = self._current(user_id, now)
             if len(seen) >= self.limit:
                 return False
             seen.append(now)
@@ -392,7 +402,8 @@ def _store_that_can_take_a_key(claude_keys: Any) -> Any:
     """The process's key store, if it is configured and its KMS client could not log a key now; else a 503."""
     try:
         store = claude_keys.default_store()
-        if claude_keys.logging_unsafe():
+        # Pin, then ask: the client (which pins on its build) is not built before this question any more.
+        if claude_keys.logging_unsafe_after_pin():
             raise claude_keys.KeyStoreError("logging_unsafe")
     except claude_keys.KeyStoreError as error:
         logger.warning("claude key: the key store cannot take a key (%s)", error.reason)
@@ -495,6 +506,9 @@ def try_again(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, 
     from agentic_librarian.agents import claude_key_check  # noqa: PLC0415
     from agentic_librarian.core import claude_keys  # noqa: PLC0415
 
+    # No read and no decrypt for a reader whose slots are used up; the slot itself is taken right before the request.
+    if check_limit.full(user.id):
+        raise _refuse(429, _TOO_MANY)
     stored = _write(lambda: rows.sealed(user.id))
     if stored is None:
         raise _refuse(404, _NO_KEY)

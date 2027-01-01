@@ -184,6 +184,7 @@ def seat_harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
     claude_keys.set_default_store(store)
     monkeypatch.setattr(claude_key_check, "http_client_factory", wire.client)
     monkeypatch.setattr(claude_key, "check_limit", claude_key.CheckLimit())
+    monkeypatch.setattr(claude_keys, "_pinned", False)  # each test starts from a process that has not pinned yet
     made = Harness(client=TestClient(app), rows=rows, kms=kms, wire=wire, store=store)
     made.sign_in(READER)
     yield made

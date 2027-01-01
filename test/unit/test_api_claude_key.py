@@ -819,3 +819,60 @@ def test_the_mark_names_the_ciphertext_it_checked() -> None:
         "AND user_credentials.encrypted_key = %(encrypted_key_1)s"
     )
     assert params["encrypted_key_1"] == b"checked" and params["vendor_1"] == "anthropic"
+
+
+# --- The pre-check pins before it asks; a reader with no slots left costs no read and no decrypt (the delta review) --
+
+
+def _fresh_kms_loggers(monkeypatch) -> None:
+    monkeypatch.setattr(claude_keys, "_pinned", False)
+    for name in claude_keys.KMS_LOGGERS:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+        logging.getLogger(name).propagate = True
+
+
+def test_a_fresh_process_with_the_root_logger_at_debug_saves_and_checks_again(
+    harness: Harness, monkeypatch, caplog
+) -> None:
+    _fresh_kms_loggers(monkeypatch)
+    caplog.set_level(logging.DEBUG)
+
+    assert harness.client.put(URL, json={"api_key": CANARY}).status_code == 200
+    assert harness.client.post(URL + "/check").status_code == 200
+    assert len(harness.wire.sent) == 2
+
+
+def test_a_kms_logger_set_to_debug_after_the_pin_still_refuses_without_a_slot_or_a_request(
+    harness: Harness, monkeypatch
+) -> None:
+    _fresh_kms_loggers(monkeypatch)
+    assert harness.client.put(URL, json={"api_key": CANARY}).status_code == 200
+    taken = len(claude_key.check_limit._seen[READER])
+    logging.getLogger(claude_keys.TRANSPORT_LOGGER).setLevel(logging.DEBUG)
+
+    for answer in (harness.client.put(URL, json={"api_key": OTHER_KEY}), harness.client.post(URL + "/check")):
+        assert answer.status_code == 503 and answer.json()["detail"]["code"] == "store_unavailable"
+    assert len(harness.wire.sent) == 1 and len(claude_key.check_limit._seen[READER]) == taken
+
+
+def test_try_again_with_no_slots_left_is_429_before_the_row_is_read_or_opened(harness: Harness) -> None:
+    harness.seed(READER)
+    for _ in range(claude_key.CHECKS_PER_WINDOW):
+        assert claude_key.check_limit.take(READER)
+    harness.rows.calls.clear()
+    kms_calls = len(harness.kms.calls)
+
+    answer = harness.client.post(URL + "/check")
+
+    assert answer.status_code == 429 and answer.json()["detail"]["code"] == "too_many_checks"
+    assert harness.rows.calls == [] and len(harness.kms.calls) == kms_calls and harness.wire.sent == []
+
+
+def test_full_reads_the_window_without_taking_a_slot() -> None:
+    limit = claude_key.CheckLimit(limit=2, window=600.0)
+    assert not limit.full(READER, now=0.0)
+    limit.take(READER, now=0.0)
+    limit.take(READER, now=1.0)
+    assert limit.full(READER, now=2.0) and limit.full(READER, now=2.0)  # reading takes nothing
+    assert not limit.full(READER, now=600.0)  # the first slot has left the window
+    assert len(limit._seen[READER]) == 1
