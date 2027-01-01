@@ -22,6 +22,9 @@
 }
 /* Long button names wrap inside the button instead of pushing it past a 360px screen. */
 .chat-offer__actions .btn { white-space: normal; text-align: left; line-height: 1.3; }
+/* "Open Settings" is a link that looks like the buttons beside it (#192). */
+.chat-offer__actions a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+.chat-offer__actions a.btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 
 @media (max-width: 767px) {
   .chat-offer { max-width: 100%; }

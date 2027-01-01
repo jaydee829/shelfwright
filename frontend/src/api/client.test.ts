@@ -207,7 +207,8 @@ describe('api client', () => {
       ['provider_error', "Claude could not answer this message: something went wrong on Anthropic's side."],
       ['unavailable', 'Claude could not be started for this message.'],
       ['call_ceiling', 'Claude took too long to answer this message.'],
-      ['a_kind_from_the_future', 'Claude could not answer this message.'],
+      // A frame that does not say the turn was on a reader's key may not have been a Claude turn: no vendor named.
+      ['a_kind_from_the_future', 'This message could not be answered just now.'],
     ])('passes on the offer of the standard model with the %s failure, in its own sentence', async (kind, sentence) => {
       vi.mocked(fetch).mockResolvedValue(sseStream([failure({ kind, offer: 'standard_model' })]))
       const seen: unknown[] = []
@@ -216,6 +217,51 @@ describe('api client', () => {
       expect(chatOfferSentence(kind)).toBe(sentence)
       expect(sentence).not.toMatch(/partway|_/)
     })
+
+    it.each([
+      ['key_invalid', 'Claude could not answer this message: Anthropic did not accept your Claude key.'],
+      ['daily_cap', 'Claude did not answer this message: your Claude key has reached your daily limit.'],
+      ['key_unread', 'Shelfwright could not check your settings for this message.'],
+      ['unavailable', 'Claude could not be started for this message: Shelfwright could not use your key just now.'],
+      ['provider_busy', 'Claude could not answer this message: Anthropic is busy right now.'],
+      ['a_kind_from_the_future', 'Claude could not answer this message.'],
+    ])("passes on a stop on the reader's own key (#192), %s, with whose key it was", async (kind, sentence) => {
+      vi.mocked(fetch).mockResolvedValue(sseStream([failure({ kind, offer: 'standard_model', key_source: 'reader' })]))
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onError: (d, offer) => seen.push([d, offer]) })
+      expect(seen).toEqual([[sentence, { kind, keySource: 'reader' }]])
+    })
+
+    it("says nothing of whose key on the app's key: the offer is the kind alone", async () => {
+      vi.mocked(fetch).mockResolvedValue(sseStream([failure({ kind: 'no_credit', offer: 'standard_model', key_source: 'app' })]))
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onError: (_d, offer) => seen.push(offer) })
+      expect(seen).toEqual([{ kind: 'no_credit' }])
+      expect(Object.keys(seen[0] as object)).toEqual(['kind'])
+    })
+
+    it.each([
+      ['key_invalid', 'Anthropic did not accept your Claude key, so the Librarian had to stop partway through this reply.'],
+      ['key_no_permission', 'Your Claude key is not allowed to do this, so the Librarian had to stop partway through this reply.'],
+      ['no_credit', 'Anthropic says your Claude key has no credit left, so the Librarian had to stop partway through this reply.'],
+      ['spend_limit', 'Your Claude key has reached its spend limit, so the Librarian had to stop partway through this reply.'],
+      ['provider_busy', 'Anthropic is busy right now. Please try again in a few minutes.'],
+    ])("a failure after a tool on the reader's own key, %s, reads: %s", async (kind, sentence) => {
+      vi.mocked(fetch).mockResolvedValue(sseStream([failure({ kind, key_source: 'reader' })]))
+      let detail = ''
+      await streamChat('hi', { ...noop, onError: (d) => (detail = d) })
+      expect(detail).toBe(sentence)
+    })
+
+    it.each(['app', 'READER', 'reader ', true, 1, {}])(
+      "keeps the app's words after a tool when the key source is %s, not exactly 'reader'",
+      (keySource) => {
+        expect(chatErrorSentence('no_credit', keySource)).toBe(chatErrorSentence('no_credit'))
+        expect(chatErrorSentence('no_credit', keySource)).toBe(
+          'Anthropic says the Claude key has no credit left, so the Librarian had to stop partway through this reply.',
+        )
+      },
+    )
 
     it('offers Try again for every offered kind but unavailable, which a second try cannot change', () => {
       const kinds = ['key_invalid', 'key_no_permission', 'no_credit', 'spend_limit', 'rate_limited', 'provider_busy',
