@@ -554,8 +554,12 @@ MAY_IMPORT = frozenset(
         "src/agentic_librarian/agents/claude_key_check.py",
     }
 )
-# Who names it today (slice 2): the endpoints and the check; the chat backend joins in slice 3.
-NAMING_NOW = ["src/agentic_librarian/agents/claude_key_check.py", "src/agentic_librarian/api/claude_key.py"]
+# Who names it today (slice 3): the endpoints, the check, and the chat backend (a reader's own turn opens the key).
+NAMING_NOW = [
+    "src/agentic_librarian/agents/claude_chat.py",
+    "src/agentic_librarian/agents/claude_key_check.py",
+    "src/agentic_librarian/api/claude_key.py",
+]
 TARGET = "agentic_librarian.core.claude_keys"
 # What the pin reads: the package, the operator scripts and the migrations. Tests are not read (they must name it).
 SCANNED = (SRC / "agentic_librarian", REPO / "scripts", REPO / "alembic")

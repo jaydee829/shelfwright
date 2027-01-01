@@ -94,6 +94,8 @@ class TurnRequest:
             Reader text, so it is left out of ``repr`` and must stay out of logs.
         on_event: Progress callback taking an event name and its detail, or None.
         route: The provider and key source chosen for this turn.
+        on_send: Called by a backend right before its first request to the vendor, or None. A turn on a reader's own
+            key counts against the reader's cap from that moment (GH #192); a backend that never sends never calls it.
     """
 
     user_id: str
@@ -101,6 +103,7 @@ class TurnRequest:
     history: list[dict] = field(repr=False)
     on_event: Callable[[str, str], None] | None
     route: Route
+    on_send: Callable[[], None] | None = field(default=None, repr=False)
 
 
 @runtime_checkable
@@ -140,6 +143,8 @@ ErrorKind = Literal[
     "refused",
     "call_ceiling",
     "unavailable",
+    "daily_cap",
+    "key_unread",
 ]
 
 ERROR_KINDS: frozenset[str] = frozenset(
@@ -156,6 +161,10 @@ ERROR_KINDS: frozenset[str] = frozenset(
         # The route could not start and sent nothing: its client refused to build, or `open` refused its settings
         # (GH #190 slice 7, S2).
         "unavailable",
+        # A reader's own key at its daily cap or Shelfwright's bound (GH #192): the turn stopped at routing, nothing sent.
+        "daily_cap",
+        # While the feature is on, the reader's key row could not be read: nobody can tell whether a key is on (GH #192).
+        "key_unread",
     }
 )
 
@@ -198,7 +207,8 @@ class ChatBackendError(Exception):
 
 # Module and class are named, not imported, so loading this module never loads ADK or the
 # agents; the evaluation harness relies on that.
-# `claude` is opened only for a route `chat.routing.web_route` made (an allow-listed account) or the eval's opener.
+# `claude` is opened only for a route `chat.routing.web_route` made (an allow-listed account, or a reader's own key
+# switched on, GH #192) or the eval's opener.
 _BACKENDS: dict[str, tuple[str, str]] = {
     "gemini": ("agentic_librarian.agents.gemini_chat", "GeminiChatBackend"),
     "claude": ("agentic_librarian.agents.claude_chat", "ClaudeWebChatBackend"),

@@ -1623,3 +1623,10 @@ This file tracks work history and ticket references.
 - **Description**: four nullable `messages` columns, written only for a non-plain turn; `answered_by` stored, streamed
   and returned (ADR-146).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
+### 2026-12-31 - GH #192 slice 3: a turn on the reader's own Claude key
+- **Status**: In review (branch `feat/192-own-key-turn`, stacked on `feat/192-key-endpoints`). Dark: nothing runs
+  without `CLAUDE_OWN_KEYS=enabled` (slice 6). No migration.
+- **Description**: routing to the reader's key (marked key, cap and bound of 200 stop at routing with the offer; kind
+  `daily_cap`); the key opened last by the Claude backend; the mark on key findings; `usage.turn_id`; the free limit
+  leaves own-key turns out (ADR-151).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/192
