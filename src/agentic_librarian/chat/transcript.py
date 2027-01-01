@@ -489,7 +489,7 @@ def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
     """`ctx.history` as the client receives it: each assistant message that presented
     books gains `recommendations` (live state, so a reload shows what the reader has done
     since). The key is absent when there are none. An assistant message whose turn was not a plain Gemini turn gains
-    `answered_by` (GH #190, `AnsweredBy.as_dict`), read only while the allow-list is in use (`routing.claude_in_use`);
+    `answered_by` (GH #190, `AnsweredBy.as_dict`), read only while the allow-list is in use (`routing.claude_in_use`) or a reader's own key may be (`routing.own_keys_on`);
     absent otherwise, so a plain turn's message, and the statements a load makes, are as they always were."""
     user_id = get_required_user_id()
     turn_ids = [t for t in ctx.message_turn_ids if t is not None]
@@ -498,9 +498,10 @@ def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
     if turn_ids:
         with db_manager.get_session() as session:
             by_turn = _book_rows(session, user_id, turn_ids)
-        # Only while an account can be on Claude: with the allow-list empty a conversation loads with the statements it
-        # always did, and a reply stored with who answered shows it again once the list is in use (ADR-146).
-        if routing.claude_in_use():
+        # Only while an account can be on Claude: with the allow-list empty and no reader's own key possible (GH #192) a
+        # conversation loads with the statements it always did, and a reply stored with who answered shows it again once
+        # either is in use (ADR-146, ADR-151).
+        if routing.claude_in_use() or routing.own_keys_on():
             who = _answered_by(ctx.conversation_id, turn_ids)
     messages = []
     for index, message in enumerate(ctx.history):
