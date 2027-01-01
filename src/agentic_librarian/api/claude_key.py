@@ -81,6 +81,7 @@ _NOT_AVAILABLE = {"code": "not_available", "message": "Your own Claude key is no
 _STORE_DOWN = {"code": "store_unavailable", "message": "Shelfwright cannot store a key right now. Try again later."}
 _CHECK_DOWN = {"code": "check_unavailable", "message": "Anthropic could not check the key just now. Try again later."}
 _NO_KEY = {"code": "no_key", "message": "No Claude key is saved."}
+_KEY_CHANGED = {"code": "key_changed", "message": "The key changed while it was being checked. Check it again."}
 _TOO_MANY = {"code": "too_many_checks", "message": "Too many key checks. Try again in a few minutes."}
 
 
@@ -165,7 +166,7 @@ class Rows(Protocol):
     def save(self, user_id: UUID, *, ciphertext: bytes, kms_key_name: str, hint: str, status: str,
              reason: str | None, at: datetime) -> KeyRow: ...  # fmt: skip
     def settings(self, user_id: UUID, values: dict[str, Any]) -> bool: ...
-    def mark(self, user_id: UUID, *, status: str, reason: str | None, at: datetime) -> bool: ...
+    def mark(self, user_id: UUID, *, ciphertext: bytes, status: str, reason: str | None, at: datetime) -> bool: ...
     def delete(self, user_id: UUID) -> bool: ...
 
 
@@ -240,15 +241,17 @@ def settings_statement(user_id: UUID, values: dict[str, Any]) -> Any:
     )
 
 
-def mark_statement(user_id: UUID, *, status: str, reason: str | None, at: datetime) -> Any:
-    """The app's finding about the key; not the switch (the reader's) and not the saved date."""
+def mark_statement(user_id: UUID, *, ciphertext: bytes, status: str, reason: str | None, at: datetime) -> Any:
+    """The app's finding about the key that was checked, and only that key: a row whose ciphertext changed meanwhile (a
+    replace, or a remove and a new save) is not matched, so an old key's result never lands on the new one. Not the
+    switch (the reader's) and not the saved date."""
     from sqlalchemy import update  # noqa: PLC0415
 
     from agentic_librarian.db.models import UserCredential as C  # noqa: N817, PLC0415
 
     return (
         update(C)
-        .where(C.user_id == user_id, C.vendor == VENDOR)
+        .where(C.user_id == user_id, C.vendor == VENDOR, C.encrypted_key == ciphertext)
         .values(status=status, status_reason=reason, status_at=at, updated_at=C.updated_at)
         .execution_options(synchronize_session=False)
     )
@@ -292,9 +295,10 @@ class PostgresRows:
         with self.manager.get_session() as session:
             return session.execute(settings_statement(user_id, values)).rowcount == 1
 
-    def mark(self, user_id: UUID, *, status: str, reason: str | None, at: datetime) -> bool:
+    def mark(self, user_id: UUID, *, ciphertext: bytes, status: str, reason: str | None, at: datetime) -> bool:
         with self.manager.get_session() as session:
-            return session.execute(mark_statement(user_id, status=status, reason=reason, at=at)).rowcount == 1
+            statement = mark_statement(user_id, ciphertext=ciphertext, status=status, reason=reason, at=at)
+            return session.execute(statement).rowcount == 1
 
     def delete(self, user_id: UUID) -> bool:
         with self.manager.get_session() as session:
@@ -512,8 +516,8 @@ def try_again(user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, 
         status, reason = NOT_WORKING, found.outcome
     else:
         raise _refuse(503, _CHECK_DOWN)
-    if not _write(lambda: rows.mark(user.id, status=status, reason=reason, at=_now())):
-        raise _refuse(404, _NO_KEY)  # removed while it was being checked
+    if not _write(lambda: rows.mark(user.id, ciphertext=ciphertext, status=status, reason=reason, at=_now())):
+        raise _refuse(409, _KEY_CHANGED)  # replaced or removed while it was being checked: its state stays its own
     logger.info("claude key: checked again (%s)", status)
     return status_of(_read(user.id))
 

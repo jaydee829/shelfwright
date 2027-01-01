@@ -11951,6 +11951,9 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
   parked code's savepoint-and-retry).
 - **Settings and marks** never move the saved date (`updated_at = updated_at`, against the column's `onupdate`); the
   switch is changed only by `PATCH`; a mark is set only for a finding about the key and cleared by a successful check.
+  A mark names the ciphertext it checked in its WHERE (the automated reviews of `ba0151b3`): a key replaced or removed
+  while try again waited on Anthropic is not matched, the route answers 409 `key_changed`, and the new key keeps its
+  own state.
 - **Rate limit:** 5 checks (save and try again together) per account per 10 minutes, in process; refusals before the
   check (malformed, Admin, no key) are not counted.
 - **Order (after the security review):** a save asks for the key store and `logging_unsafe()` before it takes a slot,

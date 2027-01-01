@@ -587,11 +587,14 @@ def test_the_save_is_one_insert_that_on_conflict_overwrites_the_key_columns_only
 def test_settings_and_marks_never_set_the_key_and_keep_the_saved_date() -> None:
     settings, settings_params = _sql(claude_key.settings_statement(READER, {"enabled": False, "daily_cap": 9}))
     mark, mark_params = _sql(
-        claude_key.mark_statement(READER, status="working", reason=None, at=datetime.now(claude_key.UTC))
+        claude_key.mark_statement(
+            READER, ciphertext=b"c", status="working", reason=None, at=datetime.now(claude_key.UTC)
+        )
     )
     for sql in (settings, mark):
-        assert "updated_at=user_credentials.updated_at" in sql.replace(" ", "")
-        assert "encrypted_key" not in sql and "key_hint" not in sql and "kms_key_name" not in sql
+        assignments = sql.split(" WHERE ")[0]  # the mark names the ciphertext in its WHERE only, to match it
+        assert "updated_at=user_credentials.updated_at" in assignments.replace(" ", "")
+        assert "encrypted_key" not in assignments and "key_hint" not in sql and "kms_key_name" not in sql
         assert "WHERE user_credentials.user_id = %(user_id_1)s::UUID AND user_credentials.vendor = %(vendor_1)s" in sql
     assert "status" not in settings and "enabled" not in mark and "preset" not in mark
     assert settings_params["vendor_1"] == mark_params["vendor_1"] == "anthropic"
@@ -772,3 +775,47 @@ def test_fastapis_own_body_parse_failure_is_still_the_one_the_route_class_replac
     response = harness.client.put(URL, content=b'{"api_key": "abc\xff"}', headers={"Content-Type": "application/json"})
     assert response.status_code == 400
     assert response.json() == {"detail": {"code": "invalid_request", "message": "The request could not be read."}}
+
+
+# --- A result applies only to the key that was checked (the automated reviews of ba0151b3) ---------------------------
+
+
+@pytest.mark.parametrize("meanwhile", ["replaced", "removed"])
+def test_a_key_replaced_or_removed_during_try_again_keeps_its_own_state(
+    harness: Harness, monkeypatch, meanwhile
+) -> None:
+    """The old key's result (here: no credit) must not land on the key saved while it was being checked."""
+    from agentic_librarian.agents import claude_key_check
+
+    harness.seed(READER, key=OTHER_KEY)
+    replacement: dict = {}
+
+    def check_while_the_reader_acts(key, **kwargs):
+        if meanwhile == "replaced":
+            replacement.update(harness.seed(READER, key=CANARY, status="working", status_reason=None))
+        else:
+            harness.rows.table.pop((READER, "anthropic"))
+        return claude_key_check.KeyCheck("no_credit", 402)
+
+    monkeypatch.setattr(claude_key_check, "check_key", check_while_the_reader_acts)
+
+    response = harness.client.post(URL + "/check")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "key_changed", "message": "The key changed while it was being checked. Check it again."
+    }  # fmt: skip
+    assert harness.row() == (replacement or None)
+
+
+def test_the_mark_names_the_ciphertext_it_checked() -> None:
+    sql, params = _sql(
+        claude_key.mark_statement(
+            READER, ciphertext=b"checked", status="working", reason=None, at=datetime.now(claude_key.UTC)
+        )
+    )
+    assert sql.endswith(
+        "WHERE user_credentials.user_id = %(user_id_1)s::UUID AND user_credentials.vendor = %(vendor_1)s "
+        "AND user_credentials.encrypted_key = %(encrypted_key_1)s"
+    )
+    assert params["encrypted_key_1"] == b"checked" and params["vendor_1"] == "anthropic"

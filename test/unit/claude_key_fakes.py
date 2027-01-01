@@ -105,10 +105,10 @@ class FakeRows:
         row.update(values)
         return True
 
-    def mark(self, user_id: UUID, *, status: str, reason: str | None, at: datetime) -> bool:
+    def mark(self, user_id: UUID, *, ciphertext: bytes, status: str, reason: str | None, at: datetime) -> bool:
         self._touch("mark", user_id)
         row = self.table.get((user_id, claude_key.VENDOR))
-        if row is None:
+        if row is None or row["encrypted_key"] != ciphertext:
             return False
         row.update(status=status, status_reason=reason, status_at=at)
         return True

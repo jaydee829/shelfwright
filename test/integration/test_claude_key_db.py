@@ -187,3 +187,21 @@ def test_status_reads_a_row_written_before_any_setting_was_set(db) -> None:
         True, False, "balanced", 30, "working"
     )  # fmt: skip
     assert status["hint"] is None
+
+
+def test_a_mark_for_a_ciphertext_the_row_no_longer_holds_changes_nothing(db) -> None:
+    """Try again's result applies only to the key it checked: on Postgres a mark naming the old ciphertext matches no
+    row after a replace, and the replacement keeps its own state."""
+    h, manager = db
+    assert h.client.put(URL, json={"api_key": CANARY}).status_code == 200
+    old = _row(manager)["encrypted_key"]
+    assert h.client.put(URL, json={"api_key": OTHER_KEY}).status_code == 200
+    replaced = _row(manager)
+
+    rows = claude_key.PostgresRows(manager)
+    late = datetime(2027, 1, 1, tzinfo=UTC)
+    assert rows.mark(DEFAULT_USER_ID, ciphertext=old, status="not_working", reason="no_credit", at=late) is False
+    assert _row(manager) == replaced
+    assert rows.mark(DEFAULT_USER_ID, ciphertext=replaced["encrypted_key"], status="not_working", reason="no_credit",
+                     at=late) is True  # fmt: skip
+    assert (_row(manager)["status"], _row(manager)["status_reason"]) == ("not_working", "no_credit")
