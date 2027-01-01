@@ -35,6 +35,7 @@ Everything a reader, a model or the web wrote is put on one line without the cha
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections import Counter
@@ -61,6 +62,8 @@ from agentic_librarian.pitches import service as pitches
 from agentic_librarian.reader_profile.ranking import RankedItem
 from agentic_librarian.reader_profile.reads import load_inputs
 from agentic_librarian.reader_profile.record import ReaderRecord
+
+logger = logging.getLogger(__name__)
 
 HELPER = "Critic"
 PROMPT = "critic_ideas"
@@ -304,6 +307,13 @@ def ask_the_critic(
     model = model_name(provider)
     if model is None:
         return HelperAnswer(problem="failed", detail=f"no model for provider {provider!r}")
+    try:
+        # Gemini's alone: on Claude the Gemini settings are not read, as CRITIC_IDEAS_MODEL is not (ADR-153).
+        thinking = ideas_models.thinking_level_of("critic", os.environ) if provider == "gemini" else None
+    except ValueError as error:
+        # No request with a value nobody checked: the books come back unchecked, and the log says why.
+        logger.error("%s", error)
+        return HelperAnswer(problem="failed", detail=f"{ideas_models.CRITIC_THINKING_SETTING} refused")
     question = HelperRequest(
         helper=HELPER,
         model=model,
@@ -311,6 +321,7 @@ def ask_the_critic(
         text=request_text(request),
         answer=Verdicts,
         timeout_seconds=seconds,
+        thinking_level=thinking,
     )
     return ask(question, provider=provider, run=run)
 

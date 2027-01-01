@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.core import background
+from agentic_librarian.core.ideas_models import THINKING_LEVELS
 from agentic_librarian.core.links import address_refusal
 from agentic_librarian.core.llm_json import decode_stray_escapes_in, json_payload
 
@@ -79,6 +80,9 @@ class HelperRequest(Generic[T]):
             the address may be private to the reader.
         max_searches: With `web_search`, the most searches this request may run, where the provider's search takes
             such a limit (Claude's `max_uses`); None leaves the provider's own. Gemini's grounding takes none.
+        thinking_level: Gemini's thinking level for this call, one of `core.ideas_models.THINKING_LEVELS`; None sends
+            none, and the model thinks at its own default. Only the Critic's step and the web request for each idea
+            set it, from their settings (ADR-153). Claude's helper refuses a request that carries one.
     """
 
     helper: str
@@ -91,8 +95,11 @@ class HelperRequest(Generic[T]):
     web_search: bool = False
     read_url: str | None = field(default=None, repr=False)
     max_searches: int | None = None
+    thinking_level: str | None = None
 
     def __post_init__(self) -> None:
+        if self.thinking_level is not None and self.thinking_level not in THINKING_LEVELS:
+            raise ValueError(f"the thinking level must be one of {', '.join(THINKING_LEVELS)}, or None")
         if self.read_url is None:
             return
         if self.web_search:

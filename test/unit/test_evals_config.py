@@ -416,6 +416,8 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "claude-smoke2-sonnet.toml",
         "models-critic.toml",
         "models-web.toml",
+        "models-critic-minimal.toml",
+        "models-web-minimal.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -913,6 +915,9 @@ _COMPARED_WITH = {
     # Comparisons 1 and 2 of GH #193: one helper's model each, against the new cycle as production runs it.
     "models-critic.toml": "ideas-critic.toml",
     "models-web.toml": "ideas-critic.toml",
+    # The same two at minimal thinking (ADR-153): one setting each on top of its sibling.
+    "models-critic-minimal.toml": "models-critic.toml",
+    "models-web-minimal.toml": "models-web.toml",
 }
 # The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
 # And the two of that comparison run one case at a time, which the series rule's own, now done, did not.
@@ -984,6 +989,8 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "claude-smoke2-sonnet.toml",
         "models-critic.toml",
         "models-web.toml",
+        "models-critic-minimal.toml",
+        "models-web-minimal.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
@@ -1391,6 +1398,102 @@ def test_the_comparisons_of_models_change_one_model_each() -> None:
     assert _differences(web, base) == ["settings.EXPLORER_IDEAS_MODEL"]
     assert critic.settings["CRITIC_IDEAS_MODEL"] == web.settings["EXPLORER_IDEAS_MODEL"] == "gemini-helium"
     assert critic.models == web.models == base.models and critic.workers == web.workers == 1
+
+
+# --- the thinking levels of the Critic's step and of the web request (GH #193, ADR-153) --------------------------------
+
+_THINKING = ("CRITIC_IDEAS_THINKING", "EXPLORER_IDEAS_THINKING")
+
+
+def test_the_thinking_levels_are_known_recorded_and_refused_when_set_around_the_run() -> None:
+    from agentic_librarian.core import ideas_models
+    from agentic_librarian.evals import suite
+    from agentic_librarian.evals.config import (
+        CRITIC_THINKING_SETTING,
+        GEMINI_HELPER_SETTINGS,
+        KNOWN_SETTINGS,
+        WEB_THINKING_SETTING,
+        refuse_stray_switches,
+    )
+    from agentic_librarian.evals.constants import AMBIENT_SETTINGS
+
+    assert (CRITIC_THINKING_SETTING, WEB_THINKING_SETTING) == _THINKING
+    assert (ideas_models.CRITIC_THINKING_SETTING, ideas_models.WEB_THINKING_SETTING) == _THINKING
+    for name in _THINKING:
+        assert name in AMBIENT_SETTINGS and name in KNOWN_SETTINGS and name in GEMINI_HELPER_SETTINGS
+        assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
+        assert suite.ambient_params({name: "minimal"})[f"env.{name}"] == "minimal"
+        with pytest.raises(EvalInputError, match=f"{name} is set in the environment") as raised:
+            refuse_stray_switches(_config(), {name: "stray-value-913"})
+        assert "stray-value-913" not in str(raised.value)
+    refuse_stray_switches(
+        _config(settings={**_CRITIC, "CRITIC_IDEAS_THINKING": "minimal"}), {"CRITIC_IDEAS_THINKING": "x"}
+    )
+    refuse_stray_switches(
+        _config(settings={**_IDEAS, "EXPLORER_IDEAS_THINKING": "low"}), {"EXPLORER_IDEAS_THINKING": "x"}
+    )
+    # The other place's setting set around the run is still refused.
+    with pytest.raises(EvalInputError, match="EXPLORER_IDEAS_THINKING is set in the environment"):
+        refuse_stray_switches(
+            _config(settings={**_CRITIC, "CRITIC_IDEAS_THINKING": "minimal"}), {"EXPLORER_IDEAS_THINKING": "low"}
+        )
+
+
+@pytest.mark.parametrize("level", ["minimal", "low", "medium", "high"])
+def test_each_level_loads_where_the_chat_would_send_it(level: str) -> None:
+    critic = _config(settings={**_CRITIC, "CRITIC_IDEAS_THINKING": level})
+    web = _config(settings={**_IDEAS, "EXPLORER_IDEAS_THINKING": level})
+
+    assert critic.settings == {**_CRITIC, "CRITIC_IDEAS_THINKING": level}
+    assert web.settings == {**_IDEAS, "EXPLORER_IDEAS_THINKING": level}
+
+
+def test_a_thinking_level_loads_only_with_its_place_switched_on() -> None:
+    with pytest.raises(EvalInputError, match="CRITIC_IDEAS_THINKING needs CHAT_CYCLE_CRITIC"):
+        _config(settings={**_IDEAS, "CRITIC_IDEAS_THINKING": "minimal"})
+    with pytest.raises(EvalInputError, match="CRITIC_IDEAS_THINKING needs CHAT_CYCLE_CRITIC"):
+        _config(settings={**_IDEAS, "CHAT_CYCLE_CRITIC": "off", "CRITIC_IDEAS_THINKING": "minimal"})
+    with pytest.raises(EvalInputError, match="EXPLORER_IDEAS_THINKING needs CHAT_IDEAS"):
+        _config(settings={"EXPLORER_IDEAS_THINKING": "minimal"})
+    with pytest.raises(EvalInputError, match="EXPLORER_IDEAS_THINKING needs CHAT_IDEAS"):
+        _config(settings={"CHAT_IDEAS": "off", "EXPLORER_IDEAS_THINKING": "minimal"})
+    # Like the web request's model, neither needs to be named: unset, each request thinks at its model's default.
+    assert not set(_THINKING) & set(_config(settings=_CRITIC).settings)
+
+
+@pytest.mark.parametrize("bad", ["", "MINIMAL", "xhigh", "off", " low"])
+@pytest.mark.parametrize("setting", _THINKING)
+def test_a_thinking_level_outside_the_levels_is_refused_on_load_without_its_value(bad: str, setting: str) -> None:
+    with pytest.raises(EvalInputError) as raised:
+        _config(settings={**_CRITIC, setting: bad})
+
+    message = str(raised.value)
+    assert f"{setting} must be one of minimal, low, medium, high" in message
+    assert repr(bad) not in message
+
+
+def test_the_thinking_levels_do_not_move_the_estimate() -> None:
+    """The estimate counts a fixed number of output tokens a helper call (HELPER_TOKENS): a higher level, whose thinking
+    is billed as output, is not reflected in it, and a lower one not either. What is charged is what the rows say."""
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    cases = _ideas_cases()
+    for name in ("models-critic", "models-web"):
+        side = load_config(CONFIGS_DIR / f"{name}.toml")
+        minimal = load_config(CONFIGS_DIR / f"{name}-minimal.toml")
+        assert estimate_usd(cases, minimal, prices) == estimate_usd(cases, side, prices)
+
+
+def test_the_comparisons_at_minimal_thinking_change_one_setting_each() -> None:
+    critic, web = (load_config(CONFIGS_DIR / f"{n}.toml") for n in ("models-critic", "models-web"))
+    critic_min, web_min = (load_config(CONFIGS_DIR / f"{n}-minimal.toml") for n in ("models-critic", "models-web"))
+
+    assert (critic_min.name, web_min.name) == ("models-critic-minimal", "models-web-minimal")
+    assert _differences(critic_min, critic) == ["settings.CRITIC_IDEAS_THINKING"]
+    assert _differences(web_min, web) == ["settings.EXPLORER_IDEAS_THINKING"]
+    assert critic_min.settings["CRITIC_IDEAS_THINKING"] == web_min.settings["EXPLORER_IDEAS_THINKING"] == "minimal"
+    assert critic_min.model_dump(exclude={"name", "settings"}) == critic.model_dump(exclude={"name", "settings"})
+    assert web_min.model_dump(exclude={"name", "settings"}) == web.model_dump(exclude={"name", "settings"})
+    assert critic_min.settings["CRITIC_IDEAS_MODEL"] == web_min.settings["EXPLORER_IDEAS_MODEL"] == "gemini-helium"
 
 
 def test_the_two_new_configurations_change_one_thing_each_and_run_one_case_at_a_time() -> None:

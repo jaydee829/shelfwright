@@ -286,6 +286,10 @@ class ClaudeHelper:
         if request.read_url is not None:
             # Claude's page reader is slice 5 of GH #56; until then an answer could only come from memory (rule 7).
             return HelperAnswer(problem="unreadable", detail="unreadable:not_on_this_provider")
+        if request.thinking_level is not None:
+            # A Gemini thinking level (ADR-153). Claude's thinking is the route's own (`stops_thinking`, `effort`):
+            # dropping the level would run another call than the one asked for, so nothing is sent.
+            return HelperAnswer(problem="failed", detail="thinking_level:not_on_this_provider")
         over = time.monotonic() + request.timeout_seconds
         messages: list[dict[str, Any]] = [{"role": "user", "content": request.text}]
         most = request.max_searches or self.max_searches

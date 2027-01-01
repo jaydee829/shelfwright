@@ -234,6 +234,13 @@ def test_its_settings_reach_the_backend(isolated_environ) -> None:
         ),
         # The web request's Gemini model (GH #193): on Claude it takes CLAUDE_EXPLORER_MODEL.
         ({"settings": {"CHAT_IDEAS": "on", "EXPLORER_IDEAS_MODEL": "gemini-helium"}}, "EXPLORER_IDEAS_MODEL cannot"),
+        # The Gemini thinking levels of the Critic's step and of the web request (ADR-153): Claude's thinking is the
+        # route's own.
+        (
+            {"settings": {"CHAT_IDEAS": "on", "CHAT_CYCLE_CRITIC": "on", "CRITIC_IDEAS_THINKING": "minimal"}},
+            "CRITIC_IDEAS_THINKING cannot",
+        ),
+        ({"settings": {"CHAT_IDEAS": "on", "EXPLORER_IDEAS_THINKING": "minimal"}}, "EXPLORER_IDEAS_THINKING cannot"),
         ({"settings": {"CHAT_INTERACTIONS_API": "on"}}, "CHAT_INTERACTIONS_API"),
         ({"models": {"critic": "claude-fable-5-2"}}, "claude-fable-5-2"),
         ({"settings": {"CLAUDE_EXPLORER_MODEL": "gemini-3.5-flash-lite"}}, "explorer"),
@@ -730,6 +737,8 @@ def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, 
         ({"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "ANALYST_IDEAS_MODEL"),
         ({"CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "CRITIC_IDEAS_MODEL"),
         ({"EXPLORER_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "EXPLORER_IDEAS_MODEL"),
+        ({"CRITIC_IDEAS_THINKING": "gemini-3.5-flash-lite"}, "CRITIC_IDEAS_THINKING"),
+        ({"EXPLORER_IDEAS_THINKING": "gemini-3.5-flash-lite"}, "EXPLORER_IDEAS_THINKING"),
         (
             {"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite", "CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"},
             "ANALYST_IDEAS_MODEL, CRITIC_IDEAS_MODEL",
@@ -746,8 +755,8 @@ def test_the_ideas_models_in_the_environment_are_refused_on_claude_with_the_one_
         cfg.refuse_stray_switches(config, ambient)
 
     assert str(refused.value) == (
-        f"{named} set in the environment: configuration 'claude-ideas-critic' runs on Claude, where these settings name"
-        " Gemini's helper models, which a Claude run does not call, and its [settings] may not hold them. Unset them"
+        f"{named} set in the environment: configuration 'claude-ideas-critic' runs on Claude, where these settings are"
+        " for Gemini's helpers, which a Claude run does not call, and its [settings] may not hold them. Unset them"
         " (and remove them from .env)"
     )
     assert "gemini-3.5-flash-lite" not in str(refused.value)
