@@ -56,8 +56,9 @@ CHAT_IDEAS = "on"
 ANALYST_IDEAS_MODEL = "gemini-3.5-flash-lite"
 # Off in production until the owner decides (ADR-130). The Librarian then holds no Critic of its own.
 CHAT_CYCLE_CRITIC = "on"
-# The Critic's model, the one change of this comparison: Gemini 4's helium in place of gemini-3.5-flash-lite, what the
-# app takes when nothing is set and what the base runs.
+# The Critic's model: Gemini 4's helium in place of gemini-3.5-flash-lite, what the app takes when nothing is set and
+# what the base runs. Against the base (ideas-critic.toml) this file changes two settings, this model and the thinking
+# level below; against its sibling models-critic.toml, the thinking level alone.
 CRITIC_IDEAS_MODEL = "gemini-helium"
 # The one change from models-critic.toml: minimal thinking, which helium takes ("near-off thinking, lowest latency").
 # No other Gemini 4 model and not gemini-3.8-flash takes minimal: keep it with helium.

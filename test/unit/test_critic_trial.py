@@ -198,21 +198,8 @@ def test_a_thinking_level_without_run_prints_the_plan_and_asks_nobody(monkeypatc
     assert trial.critic.ideas_models.thinking_level_of("critic", trial.os.environ) == "minimal"
 
 
-def test_without_a_thinking_level_the_plan_is_what_it_was(monkeypatch, capsys) -> None:
-    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
-    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
-    monkeypatch.setattr(helpers, "_registered", lambda _provider: pytest.fail("a model was asked"))
-
-    assert trial.main([]) == 0
-
-    planned = json.loads(capsys.readouterr().out.split("Plan, estimated: ")[1])
-    assert planned == trial.plan(CASES, "gemini-3.5-flash-lite")
-    assert "thinking_level" not in planned
-
-
-def test_the_level_reaches_each_request_of_a_run(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
-    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
+def _paid_run(monkeypatch, capsys, tmp_path, argv: list[str]) -> tuple[list[HelperRequest], dict, dict]:
+    """A run with `--run`, answered by a made-up provider: the requests, the printed plan and the report."""
     monkeypatch.setattr(gemini_helper, "record_llm_call", gemini_helper.record_llm_call)  # put back afterwards
     judge = _critic(lambda title: "no")
     asked: list[HelperRequest] = []
@@ -223,13 +210,59 @@ def test_the_level_reaches_each_request_of_a_run(monkeypatch, tmp_path) -> None:
         return judge(request)
 
     monkeypatch.setattr(helpers, "_registered", lambda _provider: provider)
+    out = tmp_path / "t.json"
+    assert trial.main(["--run", "--model", "gemini-helium", "--out", str(out), *argv]) == 0
+    printed = json.loads(capsys.readouterr().out.split("Plan, estimated: ")[1].splitlines()[0])
+    return asked, printed, json.loads(out.read_text(encoding="utf-8"))
 
-    argv = ["--run", "--thinking-level", "low", "--model", "gemini-helium", "--out", str(tmp_path / "t.json")]
-    assert trial.main(argv) == 0
 
-    report = json.loads((tmp_path / "t.json").read_text(encoding="utf-8"))
+def test_a_level_set_in_the_environment_alone_is_recorded_and_sent(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "medium")
+
+    asked, printed, report = _paid_run(monkeypatch, capsys, tmp_path, [])
+
+    assert len(asked) == 24 and {(one.model, one.thinking_level) for one in asked} == {("gemini-helium", "medium")}
+    assert printed == report["plan"] == {**trial.plan(CASES, "gemini-helium"), "thinking_level": "medium"}
+    assert report["used"]["calls"] == 24
+
+
+def test_the_flag_wins_over_the_environment_everywhere(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "high")
+
+    asked, printed, report = _paid_run(monkeypatch, capsys, tmp_path, ["--thinking-level", "low"])
+
     assert len(asked) == 24 and {(one.model, one.thinking_level) for one in asked} == {("gemini-helium", "low")}
-    assert report["plan"]["thinking_level"] == "low" and report["used"]["calls"] == 24
+    assert printed == report["plan"] == {**trial.plan(CASES, "gemini-helium"), "thinking_level": "low"}
+    assert report["used"]["calls"] == 24
+
+
+@pytest.mark.parametrize("unset", [None, ""])
+def test_without_a_level_the_plan_and_report_are_what_they_were(monkeypatch, capsys, tmp_path, unset) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "")
+    if unset is None:
+        monkeypatch.delenv("CRITIC_IDEAS_THINKING")
+
+    asked, printed, report = _paid_run(monkeypatch, capsys, tmp_path, [])
+
+    assert len(asked) == 24 and {(one.model, one.thinking_level) for one in asked} == {("gemini-helium", None)}
+    assert printed == report["plan"] == trial.plan(CASES, "gemini-helium")
+    assert "thinking_level" not in report["plan"] and report["used"]["calls"] == 24
+
+
+@pytest.mark.parametrize("argv", [[], ["--run"]])
+def test_a_bad_level_in_the_environment_stops_the_script_before_the_plan(monkeypatch, capsys, tmp_path, argv) -> None:
+    monkeypatch.setenv("CRITIC_IDEAS_MODEL", "")
+    monkeypatch.setenv("CRITIC_IDEAS_THINKING", "xhigh")
+    monkeypatch.setattr(helpers, "_registered", lambda _provider: pytest.fail("a model was asked"))
+    out = tmp_path / "t.json"
+
+    with pytest.raises(SystemExit, match="CRITIC_IDEAS_THINKING must be one of minimal, low, medium, high"):
+        trial.main([*argv, "--out", str(out)])
+
+    assert "Plan, estimated" not in capsys.readouterr().out and not out.exists()
 
 
 def test_a_level_outside_the_levels_is_refused_by_the_options(monkeypatch, capsys) -> None:

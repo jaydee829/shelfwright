@@ -61,7 +61,8 @@ CHAT_CYCLE_CRITIC = "on"
 # (GH #360, 2026-12-29). Said here so that the run records it.
 CRITIC_IDEAS_MODEL = "gemini-3.5-flash-lite"
 # The web request for each idea (core/ideas_models.WEB_SETTING, GH #193). Unset, as in production and in the base, it
-# asks models.explorer.
+# asks models.explorer. Against the base (ideas-critic.toml) this file changes two settings, this model and the thinking
+# level below; against its sibling models-web.toml, the thinking level alone.
 EXPLORER_IDEAS_MODEL = "gemini-helium"
 # The one change from models-web.toml: minimal thinking, which helium takes ("near-off thinking, lowest latency").
 # No other Gemini 4 model and not gemini-3.8-flash takes minimal: keep it with helium.
