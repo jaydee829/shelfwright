@@ -12207,6 +12207,7 @@ the place in the endpoint (a body that never starts would keep it); counting cal
 - **Executed on the build host:** each touched unit file on its own. **CI only:** the full unit suite and the
   `db_integration` tests (the two-pool race, `pg_locks`, the real delete). **Reasoned, not run:** no real KMS or
   Anthropic call; the survey of `usage` readers above is by reading the code.
+
 ### ADR-152: A reader's own Claude key is switched on by one repo Variable, for every account at once; unset, the deploy is today's (GH #192 slice 6, 2027-01-01)
 
 **Context:**
