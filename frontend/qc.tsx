@@ -554,6 +554,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="add" element={<AddBookView />} />
             <Route path="import" element={<ImportView />} />
             <Route path="settings" element={<SettingsView />} />
+            <Route path="settings/claude-key" element={<SettingsView section="claude-key" />} />
           </Route>
         </Routes>
       </MemoryRouter>

@@ -8,7 +8,7 @@ const ITEMS: { to: string; label: string; icon: LineIconName; end: boolean }[] =
   { to: '/to-read', label: 'To Read', icon: 'bookmark', end: false },
   { to: '/analysis', label: 'Analysis', icon: 'analysis', end: false },
   { to: '/add', label: 'Add', icon: 'add', end: false },
-  { to: '/settings', label: 'Libraries', icon: 'shelf', end: false },
+  { to: '/settings', label: 'Settings', icon: 'settings', end: false },
 ]
 
 export default function Nav() {

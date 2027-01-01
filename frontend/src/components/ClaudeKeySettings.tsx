@@ -16,6 +16,8 @@ export interface KeyMessage {
 }
 
 export interface ClaudeKeySettingsProps {
+  /** The page was opened at the section's own address: bring the section into view and focus its heading. */
+  arrive?: boolean
   /** The saved key as the server describes it (never the key: its last four characters), or null for none. */
   savedKey: SavedClaudeKeyStatus | null
   presetsOffered: ClaudePreset[]
@@ -120,6 +122,16 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
   const titleId = `${uid}-title`
   const [masked] = useState(canMaskText)
 
+  // This component mounts only once the status has loaded, so there is something to land on; with the feature off it
+  // never mounts and the page stays at its top.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const arrive = props.arrive ?? false
+  useEffect(() => {
+    if (!arrive || !heading.current) return
+    heading.current.closest('section')?.scrollIntoView?.({ block: 'start' })
+    heading.current.focus({ preventScroll: true })
+  }, [arrive])
+
   // One send per press: two Enter presses in one frame read the same render, so `working` cannot stop the second.
   const sending = useRef(false)
   useEffect(() => {
@@ -147,9 +159,9 @@ export default function ClaudeKeySettings(props: ClaudeKeySettingsProps) {
   }
 
   return (
-    <section className="ck" aria-labelledby={titleId} aria-busy={working}>
+    <section className="ck settings-card" aria-labelledby={titleId} aria-busy={working}>
       <div className="ck__head">
-        <h2 id={titleId}>Your own Claude key</h2>
+        <h3 id={titleId} ref={heading} tabIndex={-1}>Your own Claude key</h3>
         <div className="ck__switch">
           <button
             type="button"

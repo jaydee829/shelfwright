@@ -24,7 +24,8 @@ function sentenceOf(error: unknown): string {
   return outcomeSentence(error instanceof ClaudeKeyError ? error.outcome : 'unknown')
 }
 
-export default function ClaudeKeySection() {
+/** `arrive`: the page was opened at the section's own address, `/settings/claude-key`. */
+export default function ClaudeKeySection({ arrive = false }: { arrive?: boolean } = {}) {
   const [state, setState] = useState<Loaded | null>(null)
   const [busy, setBusy] = useState<Busy>(null)
   const [message, setMessage] = useState<KeyMessage | null>(null)
@@ -131,6 +132,7 @@ export default function ClaudeKeySection() {
 
   return (
     <ClaudeKeySettings
+      arrive={arrive}
       savedKey={saved}
       presetsOffered={state.presets_offered}
       busy={busy}

@@ -1,10 +1,5 @@
-.ck {
-  display: flex; flex-direction: column; gap: var(--space-3);
-  background: var(--surface); color: var(--text);
-  border: 1px solid var(--border); border-radius: var(--radius-lg);
-  padding: var(--space-4); box-shadow: var(--shadow-card);
-}
-.ck h2 { margin: 0; font-size: var(--fs-title); }
+/* The card and its heading are the Settings page's .settings-card (SettingsView.css), shared with Libraries. */
+.ck { display: flex; flex-direction: column; gap: var(--space-3); }
 .ck p { margin: 0; }
 .ck__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .ck__lead { color: var(--text-muted); font-size: var(--fs-sm); line-height: 1.5; }
