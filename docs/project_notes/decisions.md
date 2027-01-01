@@ -11922,3 +11922,91 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
 - The source pin cannot see a module name built from pieces at run time; review is the gate for that.
 - Not run against real KMS: the request and response shapes are pinned to the locked package in CI; the first real call
   is the owner's own key in production (slice 6).
+
+### ADR-150: A reader's own key is saved, changed, checked again and removed through five routes on the signed-in reader's own row; the check lists one model; dark unless CLAUDE_OWN_KEYS=enabled (GH #192 slice 2, 2026-12-31)
+
+**Context:**
+- Slice 2 of `docs/superpowers/plans/2026-12-31-own-claude-key.md` (sections 4.2, 4.3; the owner's decisions of 31 Dec:
+  Economy and Balanced offered, Best later, default Balanced; cap 1 to 200, default 30; the feature off or on for every
+  account). Builds on the key store of ADR-149; no migration (its columns exist since `f9a0b1c2d3e4`).
+
+**Decision:**
+- **`api/claude_key.py`**, `/api/me/claude-key`, always `user.id` from the session and vendor `anthropic`:
+  `GET` (status; column-explicit, never `encrypted_key`), `PUT` (save or replace), `PATCH` (switch, preset, cap),
+  `POST /check` (try again), `DELETE` (idempotent). Responses carry fixed words and the status shape only.
+- **The gate:** `CLAUDE_OWN_KEYS` stripped equal to `enabled`, nothing else. Off: `GET` is `{"available": false}`, every
+  other route 404 `not_available`, and nothing reads the table, the key store or Anthropic.
+- **No echo of the key:** this router's route class answers its own request-validation errors (wrong type, missing or
+  extra field, malformed JSON) with a fixed 422 body, so FastAPI's default handler, which quotes the input, never sees
+  them. The field is `SecretStr`; the handler makes a `ReaderKey` at once. Malformed (empty, over 512 characters,
+  anything but `A-Za-z0-9-_` after stripping) and Admin keys (`sk-ant-admin`) are refused before any request.
+- **The check (`agents/claude_key_check.py`):** one `GET /v1/models?limit=1` on the helper's pinned sync client
+  (`claude_helper.make_client`, 10 s, no SDK retry, no retry of ours), closed after it; the key only in the credential
+  header. Outcomes from the shared `error_kind`: 401 `key_invalid` and 403 `key_no_permission` refuse the save; 402 /
+  billing `no_credit` and the spend-limit 400 save the key marked not working with that reason; 429, 5xx, 529 and no
+  answer are a 503 that changes nothing. Only an outcome word and a status leave the module.
+- **Save:** one `INSERT ... ON CONFLICT (user_id, vendor) DO UPDATE` setting the key's columns only (ciphertext, KMS key
+  name, hint, state, state time, saved date). A first save switches the key on with Balanced and 30; a replace keeps the
+  reader's switch, preset and cap. A second first save racing the first updates instead of failing (this replaces the
+  parked code's savepoint-and-retry).
+- **Settings and marks** never move the saved date (`updated_at = updated_at`, against the column's `onupdate`); the
+  switch is changed only by `PATCH`; a mark is set only for a finding about the key and cleared by a successful check.
+  A mark names the ciphertext it checked in its WHERE (the automated reviews of `ba0151b3`): a key replaced or removed
+  while try again waited on Anthropic is not matched, the route answers 409 `key_changed`, and the new key keeps its
+  own state.
+- **Rate limit:** 5 checks (save and try again together) per account per 10 minutes, in process; refusals before the
+  check (malformed, Admin, no key) are not counted.
+- **Order (after the security review):** a save asks for the key store and `logging_unsafe()` before it takes a slot,
+  so a service that cannot store a key sends nothing to Anthropic and cannot serve as a validity oracle (503, no slot,
+  no request). KMS being down is known only when the key is sealed, after the check; that stays. Try again opens the
+  key first and takes its slot only after a successful open, right before the check; a reader whose slots are used
+  up is refused 429 before the row is read or the key opened (`CheckLimit.full`). The pre-check asks
+  `claude_keys.logging_unsafe_after_pin()`, one call that pins the KMS client's loggers once for the process and then
+  asks: asking alone, before any client had pinned them, refused every call in a process whose root logger is at DEBUG
+  (the delta review). Pinned once, so a logger set to DEBUG later still refuses; slice 3 uses the same call. The save answers from the row
+  its `INSERT ... RETURNING` wrote, with no second read.
+- **The route class** also answers a body it cannot parse (not UTF-8: FastAPI raises Starlette's `HTTPException` 400
+  `from` the `UnicodeDecodeError`, whose `.object` is the whole body) with the same fixed body, built after the
+  `except` block, so nothing holding the body reaches the app's handlers. Only that exact failure is replaced (status
+  400, FastAPI's detail "There was an error parsing the body", pinned against the installed source, and a cause);
+  every other `HTTPException` passes through with its own status: the routes' refusals, and the sign-in dependency's
+  401 and 503, which are chained (`from e`) in `api/auth.py`. A failed request's error kind is never read as `ok`: only the failure words
+  pass, anything else is `provider_error`.
+- **Failures:** the key store's refusals (`not_configured`, `logging_unsafe`, KMS, integrity) and database errors are a
+  503 "Shelfwright cannot store a key right now" and a warning naming the reason or the error's class.
+- **Imports:** the key store and the check are imported inside the handlers, so importing the API loads neither nor the
+  Anthropic SDK (slice 1's and stage 4's fresh-process tests still hold). The source pin's allow-list gains
+  `agents/claude_key_check.py` (it takes a `ReaderKey`, never opens one).
+- **The pool:** start-up hands the module the shared pool with `set_rows(PostgresRows(shared))`, deliberately not a
+  `set_db_manager`, which the eval would swap onto its own database (`evals.suite.DB_MANAGER_MODULES`); the eval never
+  touches reader keys.
+
+**Pinned by** `test_api_claude_key.py` (every route, refusal and side effect on an in-memory table, the strict fake KMS
+and a scripted wire under the real pinned client; the SQL compiled for Postgres), `test_claude_key_leaks.py` (a canary
+through every path, malformed bodies included: response body and headers, logs at DEBUG, stdout and stderr, the row,
+no usage row), `test_claude_key_check.py` (one request, the URL, each status, the environment cannot move it), and
+`test/integration/test_claude_key_db.py` (CI only: the round trip on Postgres, the conflict path, the saved date held,
+another reader and a gemini row untouched, no usage row).
+
+**Rejected:** a per-router exception handler (FastAPI has none; the route class is the documented seam); reading the raw
+body by hand (loses the model's typing); counting refused saves against the limit (a reader correcting a typo is not
+abuse).
+
+**Residuals:**
+- The save and try-again routes tell a signed-in member whether a key is valid: 5 tries per 10 minutes per instance
+  (10 with two instances; the count starts again on a restart or a new revision). A member can also save a key that is
+  not theirs and, from slice 3, spend on it. This is inherent to bringing your own key; it is bounded by invite-only
+  sign-up and the limit.
+- A stored key that can never be opened (a binding mismatch, an integrity failure, another KMS key name) keeps its
+  "working" mark; try again answers 503 each time until the reader replaces the key. Whether a turn marks such a key
+  is open, for slice 3 to decide.
+- Two try-again requests at once can both pass `full`, then one fails `take` after an extra read and decrypt: the work
+  per reader is bounded by the limit plus one.
+- FastAPI's opt-in telemetry (0.166: `TelemetryData.body`) would hold the request body, the key included. The app does
+  not enable it, and must not on these routes.
+- A key sent in a query string or a path by a broken client would be in the request log (Cloud Run logs URLs). The
+  routes ignore query strings, and the frontend never sends one.
+- What is not known about Anthropic: that `GET /v1/models` is free rests on its description as read-only metadata,
+  not on a price list; whether it refuses an organization-scoped key is unknown, so slice 3's first turn must handle
+  that.
+- The SDK logs a failed request with its traceback at DEBUG; production does not run at DEBUG (ADR-139's operator rule).

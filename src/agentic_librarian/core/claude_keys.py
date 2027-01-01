@@ -257,6 +257,23 @@ def pin_kms_loggers() -> None:
         pinned.propagate = False
 
 
+_pinned = False
+_pin_lock = threading.Lock()
+
+
+def logging_unsafe_after_pin() -> bool:
+    """`logging_unsafe()`, after pinning the KMS client's loggers once for the process: the one call for any caller that
+    asks before a client has been built (the key endpoints' pre-check; a turn in slice 3). Asking alone would refuse
+    every call in a fresh process whose root logger is at DEBUG: the unpinned loggers inherit it. Pinned only the
+    first time, so a logger an operator sets to DEBUG later still refuses."""
+    global _pinned
+    with _pin_lock:
+        if not _pinned:
+            pin_kms_loggers()
+            _pinned = True
+    return logging_unsafe()
+
+
 def logging_unsafe() -> bool:
     """Whether a KMS call now could put the key in a log: the logging-scope setting or gRPC's tracing is set, or any of
     the client's loggers is enabled for DEBUG (the interceptor's own test, `isEnabledFor(DEBUG)` on its module logger,

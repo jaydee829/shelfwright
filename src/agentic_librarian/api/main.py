@@ -20,6 +20,7 @@ import agentic_librarian.agents.gemini_chat  # noqa: F401
 from agentic_librarian.agents import genre_list, style_tags, switches
 from agentic_librarian.api import analysis, auth, history_reads
 from agentic_librarian.api import availability as availability_api
+from agentic_librarian.api import claude_key as claude_key_api
 from agentic_librarian.api import imports as imports_api
 from agentic_librarian.api import libraries as libraries_api
 from agentic_librarian.api import pitches as pitches_api
@@ -119,6 +120,7 @@ async def lifespan(app: FastAPI):
     imports_api.set_db_manager(shared)
     availability_api.set_db_manager(shared)
     libraries_api.set_db_manager(shared)
+    claude_key_api.set_rows(claude_key_api.PostgresRows(shared))
     to_read_api.set_db_manager(shared)
     pitches_api.set_db_manager(shared)
     # GH #102: the in-process chat tools (mcp/server), the enrichment paths
@@ -162,6 +164,8 @@ api_router.include_router(availability_router)
 api_router.include_router(books_router)
 api_router.include_router(imports_router)
 api_router.include_router(libraries_router)
+# GH #192: a reader's own Claude key; dark unless CLAUDE_OWN_KEYS=enabled.
+api_router.include_router(claude_key_api.router)
 api_router.include_router(to_read_router)
 api_router.include_router(pitches_router)
 # GH #165: the only /api routes NOT behind get_current_user — a verified-identity pair for

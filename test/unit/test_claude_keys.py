@@ -545,9 +545,17 @@ def test_sealed_and_the_store_print_no_ciphertext(store: KeyStore) -> None:
 
 # --- 4. Where it may be used, and that nothing loads it yet ------------------------------------------------------
 
-# The modules that may name the key store: the Claude web backend (a reader's turn, S3) and the key endpoints (S2).
-# Neither exists yet or names it; a module outside this set that does fails here.
-MAY_IMPORT = frozenset({"src/agentic_librarian/agents/claude_chat.py", "src/agentic_librarian/api/claude_key.py"})
+# The modules that may name the key store: the Claude web backend (a reader's turn, S3), the key endpoints (S2) and the
+# key check, which takes a `ReaderKey` (S2; it never opens one). A module outside this set that names it fails here.
+MAY_IMPORT = frozenset(
+    {
+        "src/agentic_librarian/agents/claude_chat.py",
+        "src/agentic_librarian/api/claude_key.py",
+        "src/agentic_librarian/agents/claude_key_check.py",
+    }
+)
+# Who names it today (slice 2): the endpoints and the check; the chat backend joins in slice 3.
+NAMING_NOW = ["src/agentic_librarian/agents/claude_key_check.py", "src/agentic_librarian/api/claude_key.py"]
 TARGET = "agentic_librarian.core.claude_keys"
 # What the pin reads: the package, the operator scripts and the migrations. Tests are not read (they must name it).
 SCANNED = (SRC / "agentic_librarian", REPO / "scripts", REPO / "alembic")
@@ -649,7 +657,7 @@ def test_only_the_chat_backend_and_the_key_endpoints_may_name_the_key_store() ->
     assert OWN_FILE in files  # the exclusion below names a file that exists
     naming = [path.relative_to(REPO).as_posix() for path in _files_naming_the_store(SCANNED, OWN_FILE)]
     assert set(naming) <= MAY_IMPORT, naming
-    assert naming == []  # slice 1: nothing uses the store yet
+    assert sorted(naming) == NAMING_NOW
 
 
 def test_a_second_file_named_claude_keys_that_imports_the_store_is_caught(tmp_path: Path) -> None:
@@ -777,3 +785,39 @@ def test_new_reader_ids_bind_differently(store: KeyStore) -> None:
     """Two readers' bindings never collide, whatever their ids."""
     ids = [uuid4() for _ in range(50)]
     assert len({claude_keys.binding(i, "anthropic") for i in ids}) == 50
+
+
+# --- Pin once, then ask: one call for every caller that asks before it builds a client (slice 2's review) ----------
+
+
+def _fresh_loggers(monkeypatch) -> None:
+    """The KMS loggers as a fresh process has them (no level, propagating) and the store not yet pinned."""
+    monkeypatch.setattr(claude_keys, "_pinned", False)
+    for name in claude_keys.KMS_LOGGERS:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+        logging.getLogger(name).propagate = True
+
+
+def test_pin_then_ask_is_safe_in_a_fresh_process_with_the_root_logger_at_debug(monkeypatch) -> None:
+    _fresh_loggers(monkeypatch)
+    assert logging.getLogger(claude_keys.TRANSPORT_LOGGER).isEnabledFor(logging.DEBUG)  # the fault it prevents
+    assert claude_keys.logging_unsafe() is True  # asking alone, before any pin, refuses everything
+
+    assert claude_keys.logging_unsafe_after_pin() is False
+    assert all(logging.getLogger(name).level == logging.WARNING for name in claude_keys.KMS_LOGGERS)
+
+
+def test_pin_then_ask_pins_once_so_a_logger_set_to_debug_later_still_refuses(monkeypatch) -> None:
+    _fresh_loggers(monkeypatch)
+    assert claude_keys.logging_unsafe_after_pin() is False
+
+    logging.getLogger(claude_keys.TRANSPORT_LOGGER).setLevel(logging.DEBUG)
+
+    assert claude_keys.logging_unsafe_after_pin() is True
+
+
+@pytest.mark.parametrize("setting", ["GOOGLE_SDK_PYTHON_LOGGING_SCOPE", "GRPC_TRACE"])
+def test_pin_then_ask_still_refuses_while_a_logging_setting_is_present(monkeypatch, setting) -> None:
+    _fresh_loggers(monkeypatch)
+    monkeypatch.setenv(setting, "google" if setting != "GRPC_TRACE" else "secure_endpoint")
+    assert claude_keys.logging_unsafe_after_pin() is True
