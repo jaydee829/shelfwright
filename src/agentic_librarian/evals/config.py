@@ -85,8 +85,20 @@ CRITIC_MODEL_SETTING = ideas_models.CRITIC_SETTING
 # The web request for each idea's own model (GH #193). Unlike the two above it may be left out with CHAT_IDEAS on: the
 # request then asks models.explorer, as it always has.
 WEB_MODEL_SETTING = ideas_models.WEB_SETTING
-# Gemini's helper models: a Claude configuration refuses them, since on Claude the helpers take the roles' models.
-GEMINI_HELPER_SETTINGS: tuple[str, ...] = (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING, WEB_MODEL_SETTING)
+# The thinking levels of the Critic's step and of the web request (GH #193, ADR-153), each allowed only where its place
+# runs, as its model setting is, and only one of ideas_models.THINKING_LEVELS. Neither need be named: unset, no level is
+# sent and the model thinks at its own default.
+CRITIC_THINKING_SETTING = ideas_models.CRITIC_THINKING_SETTING
+WEB_THINKING_SETTING = ideas_models.WEB_THINKING_SETTING
+# Gemini's helper settings: a Claude configuration refuses them, since on Claude the helpers take the roles' models and
+# the route's own thinking.
+GEMINI_HELPER_SETTINGS: tuple[str, ...] = (
+    IDEAS_MODEL_SETTING,
+    CRITIC_MODEL_SETTING,
+    WEB_MODEL_SETTING,
+    CRITIC_THINKING_SETTING,
+    WEB_THINKING_SETTING,
+)
 # What the finding scouts need from the environment, as production has it (ADR-131): Hardcover's key, or every Hardcover
 # scout is `not_asked`; Open Library's contact, or its queries take a second each of the imports' pace. Checked for
 # presence only. Never a known setting: `env.<NAME>` records a setting's value.
@@ -210,7 +222,7 @@ class EvalConfig(_Strict):
                 raise EvalInputError(
                     f'{", ".join(named_gemini)} cannot be set with {CLAUDE_PROVIDER_SETTING} = "claude": on Claude the'
                     " ideas Analyst takes models.analyst, the Critic models.critic and the web requests"
-                    f" {CLAUDE_EXPLORER_SETTING}"
+                    f" {CLAUDE_EXPLORER_SETTING}, and a helper's thinking is the route's own"
                 )
             if switched_on(self.settings, "CHAT_INTERACTIONS_API"):
                 raise EvalInputError(
@@ -222,7 +234,14 @@ class EvalConfig(_Strict):
                 f"{IDEAS_SWITCH} needs {IDEAS_MODEL_SETTING} in the same configuration: the run has to say which model"
                 " thought up the ideas, and models.analyst is not it"
             )
-        for setting in (IDEAS_MODEL_SETTING, WEB_MODEL_SETTING):
+        for setting in (CRITIC_THINKING_SETTING, WEB_THINKING_SETTING):
+            if setting in self.settings and self.settings[setting] not in ideas_models.THINKING_LEVELS:
+                # The value is not quoted: this module's refusals never carry input.
+                raise EvalInputError(
+                    f"{setting} must be one of {', '.join(ideas_models.THINKING_LEVELS)}; leave it out for the model's"
+                    " own default"
+                )
+        for setting in (IDEAS_MODEL_SETTING, WEB_MODEL_SETTING, WEB_THINKING_SETTING):
             if setting in self.settings and not ideas:
                 raise EvalInputError(
                     f'{setting} needs {IDEAS_SWITCH} = "on" in the same configuration: nobody asks that model without it'
@@ -240,11 +259,12 @@ class EvalConfig(_Strict):
                 f"{CYCLE_CRITIC_SWITCH} needs {CRITIC_MODEL_SETTING} in the same configuration: the run has to say"
                 " which model checked the books, and models.critic is not it"
             )
-        if CRITIC_MODEL_SETTING in self.settings and not critic:
-            raise EvalInputError(
-                f'{CRITIC_MODEL_SETTING} needs {CYCLE_CRITIC_SWITCH} = "on" in the same configuration: nobody asks that'
-                " model without it"
-            )
+        for setting in (CRITIC_MODEL_SETTING, CRITIC_THINKING_SETTING):
+            if setting in self.settings and not critic:
+                raise EvalInputError(
+                    f'{setting} needs {CYCLE_CRITIC_SWITCH} = "on" in the same configuration: nobody asks that'
+                    " model without it"
+                )
         if scouts and not critic:
             # ADR-131: the sources' requests carry no refusals; it goes on only with the Critic.
             raise EvalInputError(
@@ -283,7 +303,7 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
         # to unset them.
         raise EvalInputError(
             f"{', '.join(gemini_helpers)} set in the environment: configuration {config.name!r} runs on Claude, where"
-            " these settings name Gemini's helper models, which a Claude run does not call, and its [settings] may not"
+            " these settings are for Gemini's helpers, which a Claude run does not call, and its [settings] may not"
             " hold them. Unset them (and remove them from .env)"
         )
     if stray:

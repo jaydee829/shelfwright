@@ -43,6 +43,9 @@ AMBIENT_SETTINGS: tuple[str, ...] = (
     "CRITIC_IDEAS_MODEL",
     # The web request for each idea's own model (core/ideas_models.WEB_SETTING, GH #193).
     "EXPLORER_IDEAS_MODEL",
+    # The thinking levels of the Critic's step and of the web request (core/ideas_models, ADR-153).
+    "CRITIC_IDEAS_THINKING",
+    "EXPLORER_IDEAS_THINKING",
     "CHAT_FINDING_SCOUTS",
     # The eval-only Claude route (GH #190, ADR-139): every agent on Claude, read by evals.runner alone.
     "CHAT_PROVIDER",

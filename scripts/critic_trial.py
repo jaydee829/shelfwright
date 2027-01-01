@@ -8,6 +8,7 @@ have rated nothing, as most of ours. It reads and writes no database.
     python scripts/critic_trial.py                       # the plan and its price; asks nobody
     python scripts/critic_trial.py --run --out trial.json
     python scripts/critic_trial.py --run --repeats 3 --cap 0.25 --out trial.json
+    python scripts/critic_trial.py --model gemini-helium --thinking-level minimal   # another model, at a level
 
 GEMINI_API_KEY comes from the environment. **The run ends before the call that could take it over its cap** (`--cap`, in
 dollars), whatever was planned: that call is counted at its longest possible answer. So a model without a price in
@@ -36,6 +37,7 @@ from uuid import NAMESPACE_URL, uuid5
 from agentic_librarian.agents import gemini_helper
 from agentic_librarian.agents.helpers import HelperRequest, Run
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
+from agentic_librarian.core import ideas_models
 from agentic_librarian.ideas import critic
 from agentic_librarian.ideas.answer import Idea
 from agentic_librarian.ideas.critic import CriticRequest, Judgement, Taste, Verdicts
@@ -502,14 +504,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=1, help="how often each set is judged (default 1)")
     parser.add_argument("--model", help="another model than the Critic's")
     parser.add_argument(
+        "--thinking-level",
+        choices=ideas_models.THINKING_LEVELS,
+        help="the Critic's thinking level (CRITIC_IDEAS_THINKING); without it none is sent, and the model thinks at its"
+        " own default. Only with a model that takes the level (ADR-153)",
+    )
+    parser.add_argument(
         "--cap", type=float, default=CAP_USD, help="the most the run may cost, in dollars (default 0.25)"
     )
     parser.add_argument("--out", type=Path, default=Path("critic_trial.json"), help="the report")
     args = parser.parse_args(argv)
     if args.model:
         os.environ[critic.MODELS["gemini"][0]] = args.model
+    if args.thinking_level:
+        os.environ[ideas_models.CRITIC_THINKING_SETTING] = args.thinking_level
+    # The level every call will carry: the flag's, or the environment's without it, as the Critic reads it.
+    try:
+        thinking = ideas_models.thinking_level_of("critic", os.environ)
+    except ValueError as error:
+        raise SystemExit(f"{error}. Nobody was asked.") from None
     made = cases()
     planned = plan(made, critic.model_name("gemini"), args.repeats)
+    if thinking is not None:
+        planned["thinking_level"] = thinking
     print(f"Plan, estimated: {json.dumps(planned)}")
     if not args.run:
         return 0

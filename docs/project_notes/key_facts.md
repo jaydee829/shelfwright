@@ -1658,6 +1658,22 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     a grounded call. The same over-count already exists on main for the grounding model itself, since production's
     Librarian runs on it (the budget's over-count issue). An eval run is not affected by the budgets' limits in practice;
     a production use of the setting is.
+- **The thinking levels of the Critic's step and of the web request, `CRITIC_IDEAS_THINKING` and
+  `EXPLORER_IDEAS_THINKING` (GH #193, ADR-153, 2027-01-01).** Levels `minimal`, `low`, `medium`, `high` (no `xhigh`:
+  google-genai 2.34.0 cannot name it). Unset or empty (production), no thinking config is sent and each request is
+  today's to the byte (`test_helper_thinking_level.py` pins the request, the SDK config and the HTTP body). Set, that
+  one request carries the level; nothing else reads either setting. Another value: the app logs an error and the call
+  answers `failed` without a request; the eval refuses the configuration. Gemini only: on Claude they are not read, a
+  Claude configuration refuses them, and Claude's helper refuses a request that carries a level. In the eval: recorded
+  as `env.<NAME>`, refused when set only around a run; the web one only with `CHAT_IDEAS` on, the Critic one only with
+  `CHAT_CYCLE_CRITIC` on. `scripts/critic_trial.py --thinking-level` sets the Critic's for a trial.
+  - **What Google documents** (https://aistudio.google.com/docs/thinking, read 2027-01-01): `gemini-3.5-flash-lite`
+    defaults to `minimal`; `gemini-helium` defaults to `high` and takes `minimal`, `low`, `medium`, `high`, `xhigh`;
+    `minimal` is refused (400 INVALID_ARGUMENT) by the other Gemini 4 models and by `gemini-3.8-flash`.
+  - **Operator rule: set a level only with a model that takes it.** Nothing checks the pair: Google answers an error, the
+    call fails, and the reader's books come back unchecked (Critic) or the web names nothing for that idea.
+  - **The estimate does not see the level**: it counts fixed output tokens a helper call (`HELPER_TOKENS`), and
+    thinking is billed as output, so a high level costs more than estimated. The charge is read from the usage rows.
 - **The comparisons of models (GH #193, plan of 2026-12-30)**: one base, `ideas-critic.toml`; candidates
   `models-critic.toml` (`CRITIC_IDEAS_MODEL = "gemini-helium"`) and `models-web.toml`
   (`EXPLORER_IDEAS_MODEL = "gemini-helium"`), each one change. The 22 `ideas` cases at `--repeats 2`: base $6.61, Critic
@@ -1682,6 +1698,15 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
        --repeats 2 --comparison models-1`
     6. `uv run librarian-eval compare --comparison models-1 --candidate-config models-critic`, then the same with
        `--candidate-config models-web`. Each pair must differ in its one `settings.` line, its `env.` line and the name.
+  - **The same two at minimal thinking (ADR-153, 2027-01-01):** `models-critic-minimal.toml` and
+    `models-web-minimal.toml`, each its sibling plus one line (`CRITIC_IDEAS_THINKING = "minimal"`,
+    `EXPLORER_IDEAS_THINKING = "minimal"`). The estimates are the siblings' ($7.04 and $7.85 at `--repeats 2`; looks
+    $0.73 and $0.81), since the estimate does not see the level. Same base (`ideas-critic.toml`) and the same
+    `--repeats 2` rule. First look, paid, owner's go-ahead: `uv run librarian-eval run --config
+    evals/configs/models-critic-minimal.toml --cases ideas_look --repeats 1 --comparison models-critic-minimal-look-1`,
+    and the same with `models-web-minimal`. Before either, the Critic's trial at that level:
+    `uv run python scripts/critic_trial.py --model gemini-helium --thinking-level minimal` prints the plan and its price
+    and asks nobody; with `--run --out critic_trial_helium_minimal.json` it is paid (cap `--cap`, default $0.25).
   - Residual: a helium call answered under a `model_version` that is not a dated build of `gemini-helium` would count
     as rerouted and be priced at the dearest Gemini row (Carbon, $4 / $20), which could trip the budget check between
     repeats. It cannot be tested without a call; read "rerouted" in the first repeat's report.

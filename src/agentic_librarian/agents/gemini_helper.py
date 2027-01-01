@@ -77,7 +77,13 @@ def _client() -> genai.Client:
 
 
 def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
-    # No thinking level: the model's own default is what the trial of 2026-12-28 chose. No temperature either.
+    # No thinking level unless the request names one: the model's own default is what the trial of 2026-12-28 chose,
+    # and only a comparison's setting asks for another (ADR-153). The key is then absent, not null, so the request is
+    # the one sent before the setting existed. No temperature either.
+    thinking: dict[str, types.ThinkingConfig] = {}
+    if request.thinking_level is not None:
+        level = types.ThinkingLevel[request.thinking_level.upper()]
+        thinking["thinking_config"] = types.ThinkingConfig(thinking_level=level)
     return types.GenerateContentConfig(
         system_instruction=request.instructions,
         response_mime_type="application/json",
@@ -85,6 +91,7 @@ def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
         max_output_tokens=request.max_output_tokens,
         tools=_tools(request),
         http_options=types.HttpOptions(timeout=int(max(request.timeout_seconds, _SHORTEST_LIMIT_SENT) * 1000)),
+        **thinking,
     )
 
 
