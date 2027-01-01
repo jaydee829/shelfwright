@@ -38,9 +38,10 @@ export RING=librarian KEY=reader-keys
 
 ## 1. Before you start
 
-1. **Slices 3 and 5 are merged and live, and so is this slice.** Slice 3 (PR #467) runs a turn on the reader's key;
-   slice 5 (PR #471) gives the chat its words for it ("Open Settings"). This PR (slice 6) merges last: merging it
-   triggers a deploy with the Variable unset, whose flags are today's.
+1. **Slices 3 and 5 are merged and live, and so is this slice.** Slice 3 (PR #467, merged 1 Jan 2027) runs a turn on
+   the reader's key; slice 5 (PR #471, merged 1 Jan 2027) gives the chat its words for it ("Open Settings"). This PR
+   (slice 6, #472) merges last: merging it triggers a deploy with the Variable unset, whose flags are today's. What is
+   left to check is that the serving image contains all three:
 
    ```bash
    for pr in 467 471 472; do gh pr view "$pr" --repo "$REPO" --json number,state,mergeCommit \
@@ -234,7 +235,9 @@ No assistant may do these (they need your own browser, phone and screen reader):
    note the browser and its version on #192; do not save it.
 2. **A real phone:** the Settings tab with the key section, and in the chat the three stacked buttons of a stop on your
    key ("Open Settings", "Try again", "Answer with the standard model"). To see them, set your daily limit to 1 in
-   Settings and send two messages; set it back afterwards.
+   Settings and send two messages: the second stops with "Claude did not answer this message: your Claude key has
+   reached your daily limit." Pressing "Answer with the standard model" answers it, labelled "Standard model: your daily
+   limit was reached". Set the limit back afterwards.
 3. **"Open Settings"** (it opens in a new tab) lands on the key section, with its heading "Your own Claude key" focused.
 4. **A screen reader** on the held "Open Settings" link: what it announces, and that the new tab is said.
 
