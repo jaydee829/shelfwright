@@ -30,6 +30,25 @@ describe('ReplyModelLabel', () => {
     },
   )
 
+  // #192: the two stops at routing. key_unread reaches readers who may never have used Claude: no vendor, no key.
+  it.each([
+    ['key_unread', 'Standard model: your settings could not be checked for this reply'],
+    ['daily_cap', 'Standard model: your daily limit was reached'],
+  ])('after a press on a %s stop, says why without naming Claude where it need not', (reason, words) => {
+    for (const key_source of ['app', 'reader']) {
+      expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', key_source, fallback_reason: reason }))).toBe(words)
+    }
+    expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', fallback_reason: 'key_unread' }))).not.toMatch(
+      /Claude|Anthropic|key/,
+    )
+  })
+
+  it("keeps an app-key reason's words byte for byte", () => {
+    expect(replyModelText(by({ provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'spend_limit' }))).toBe(
+      'Standard model: Claude was not available for this reply',
+    )
+  })
+
   it.each(['no_key', 'settings', 'warm_failed'])(
     'reads an old routing word (%s), which the server no longer stores (ADR-148), as Claude not being available',
     (reason) => {

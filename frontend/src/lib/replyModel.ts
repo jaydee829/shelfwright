@@ -54,5 +54,9 @@ export function replyModelText(answeredBy: unknown): string | null {
   if (answeredBy.provider !== 'gemini') return null
   const reason = answeredBy.fallback_reason
   if (typeof reason !== 'string' || !reason) return 'Standard model'
+  // #192: a stop on reading whose key is on reaches readers who may never have used Claude, so it names no vendor; the
+  // daily limit is the reader's own.
+  if (reason === 'key_unread') return 'Standard model: your settings could not be checked for this reply'
+  if (reason === 'daily_cap') return 'Standard model: your daily limit was reached'
   return 'Standard model: Claude was not available for this reply'
 }

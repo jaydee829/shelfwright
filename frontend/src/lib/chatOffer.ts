@@ -4,8 +4,9 @@
 
 /** What the block offers beside "Answer with the standard model", which every stop offers (the owner's rule: no model
  *  other than the reader's answers without the reader's press for that message). `retry`: "Try again", for a failure
- *  a second try may not meet. `settings`: "Open Settings", for what only the reader can mend; trying again cannot help
- *  until they do. `none`: nothing else, for a route that is not set up, which a second try cannot change. */
+ *  a second try may not meet. `settings`: "Open Settings" (in a new tab, so the waiting message stays on screen) and
+ *  then "Try again", for what only the reader can mend; a try before they do stops again at routing, before the key is
+ *  opened, so nothing reaches Anthropic. `none`: nothing else, for a route that is not set up, which a second try cannot change. */
 export type OfferAction = 'retry' | 'settings' | 'none'
 
 export interface OfferWords {
@@ -42,7 +43,10 @@ const GENERIC = retry('Claude could not answer this message.')
 // and keep their words. The four findings about the key, at routing (a key marked not working) or before any tool, and
 // the daily limit offer Settings. `unavailable` is our side failing to use the key just now (the count, the preset, a
 // setting the route refuses, a failed load, the key store): a second try may meet it working.
-const SETTINGS_KEY_HINT = "You can look at your key in Settings, or have Shelfwright's standard model answer instead."
+const SETTINGS_KEY_HINT =
+  "You can fix your key in Settings, which opens in a new tab, and then try again here. Or have Shelfwright's standard model answer instead."
+/** The highest daily limit Settings accepts (its `MAX_CAP`; a test pins that the two agree). */
+export const DAILY_LIMIT_MAX = 200
 const settings = (sentence: string, hint = SETTINGS_KEY_HINT): OfferWords => ({ sentence, hint, action: 'settings' })
 const READER_OFFERS: Record<string, OfferWords> = {
   key_invalid: settings(`${CLAUDE_COULD_NOT} Anthropic did not accept your Claude key.`),
@@ -52,7 +56,7 @@ const READER_OFFERS: Record<string, OfferWords> = {
   // The reader's own cap, or Shelfwright's bound of 200, which no cap exceeds: either way the reader's daily limit.
   daily_cap: settings(
     'Claude did not answer this message: your Claude key has reached your daily limit.',
-    "Until tomorrow, each message stops and asks whether Shelfwright's standard model should answer. You can change your daily limit in Settings.",
+    `Until tomorrow, each message stops and asks whether Shelfwright's standard model should answer. You can set your daily limit, up to ${DAILY_LIMIT_MAX}, in Settings, which opens in a new tab, and then try again here.`,
   ),
   unavailable: retry('Claude could not be started for this message: Shelfwright could not use your key just now.'),
 }

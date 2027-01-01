@@ -32,24 +32,34 @@ export default function ChatOffer({ words, disabled, onRetry, onStandard, firstR
         <p className="chat-offer__hint">{words.hint}</p>
       </div>
       <div className="chat-offer__actions">
-        {action === 'retry' && (
-          <button ref={first} type="button" className="btn" onClick={onRetry} disabled={disabled}>
-            Try again
-          </button>
-        )}
         {action === 'settings' && (
-          // A link, not a button: it goes to a page. Held like the buttons while a turn runs.
+          // A link, not a button: it goes to a page. In a new tab, because the stopped message lives only on this
+          // screen (nothing was stored) and leaving the Chat tab resets it; back here, "Try again" sends it. Held like
+          // the buttons while a turn runs.
           <Link
             ref={first}
             to={KEY_SETTINGS_PATH}
+            target="_blank"
+            rel="noopener noreferrer"
             className="btn"
             aria-disabled={disabled || undefined}
             onClick={(e) => {
               if (disabled) e.preventDefault()
             }}
           >
-            Open Settings
+            Open Settings<span className="sr-only"> (opens in a new tab)</span>
           </Link>
+        )}
+        {(action === 'retry' || action === 'settings') && (
+          <button
+            ref={action === 'retry' ? first : undefined}
+            type="button"
+            className={action === 'retry' ? 'btn' : 'btn btn--ghost'}
+            onClick={onRetry}
+            disabled={disabled}
+          >
+            Try again
+          </button>
         )}
         <button
           ref={action === 'none' ? first : undefined}

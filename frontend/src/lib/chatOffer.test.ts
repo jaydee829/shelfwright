@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { chatOfferRetries, chatOfferSentence, chatOfferWords } from './chatOffer'
+import { MAX_CAP } from '../components/ClaudeKeySettings'
+import { DAILY_LIMIT_MAX, chatOfferRetries, chatOfferSentence, chatOfferWords } from './chatOffer'
 
 // The block's words for a stop on a reader's own Claude key (#192, slice 5). The list of kinds the server can send is
 // pinned from the other side by test/unit/test_chat_offer_words_cover_kinds.py, which reads this table's keys.
 
-const SETTINGS_KEY_HINT = "You can look at your key in Settings, or have Shelfwright's standard model answer instead."
+const SETTINGS_KEY_HINT =
+  "You can fix your key in Settings, which opens in a new tab, and then try again here. Or have Shelfwright's standard model answer instead."
 const RETRY_HINT = "You can try again, or have Shelfwright's standard model answer instead."
 
 describe("the block's words on a reader's own key", () => {
@@ -21,9 +23,11 @@ describe("the block's words on a reader's own key", () => {
     const words = chatOfferWords('daily_cap', 'reader')
     expect(words).toEqual({
       sentence: 'Claude did not answer this message: your Claude key has reached your daily limit.',
-      hint: "Until tomorrow, each message stops and asks whether Shelfwright's standard model should answer. You can change your daily limit in Settings.",
+      hint: "Until tomorrow, each message stops and asks whether Shelfwright's standard model should answer. You can set your daily limit, up to 200, in Settings, which opens in a new tab, and then try again here.",
       action: 'settings',
     })
+    // The highest limit the hint names is the one Settings accepts.
+    expect(DAILY_LIMIT_MAX).toBe(MAX_CAP)
     // Only a reader's own key has a daily limit: a frame that left out whose key it was still reads the same.
     expect(chatOfferWords('daily_cap')).toEqual(words)
   })

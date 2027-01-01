@@ -253,6 +253,16 @@ describe('api client', () => {
       expect(detail).toBe(sentence)
     })
 
+    it.each(['app', 'READER', 'reader ', true, 1, {}])(
+      "keeps the app's words after a tool when the key source is %s, not exactly 'reader'",
+      (keySource) => {
+        expect(chatErrorSentence('no_credit', keySource)).toBe(chatErrorSentence('no_credit'))
+        expect(chatErrorSentence('no_credit', keySource)).toBe(
+          'Anthropic says the Claude key has no credit left, so the Librarian had to stop partway through this reply.',
+        )
+      },
+    )
+
     it('offers Try again for every offered kind but unavailable, which a second try cannot change', () => {
       const kinds = ['key_invalid', 'key_no_permission', 'no_credit', 'spend_limit', 'rate_limited', 'provider_busy',
         'provider_error', 'call_ceiling', 'a_kind_from_the_future', '__proto__']
