@@ -17,6 +17,7 @@ import HistoryEditView from './src/views/HistoryEditView'
 import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
 import RateView from './src/views/RateView'
+import SettingsView from './src/views/SettingsView'
 import ToReadView from './src/views/ToReadView'
 import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
 import { RatingShelf } from './src/test/ratingShelf'
@@ -374,6 +375,67 @@ function chatStream(mode: string, request: { standard_model?: boolean; standard_
 }
 const chatBooks = (chatMode === 'dormant' ? baseConversation : conversation).messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
 
+// ---- a reader's own Claude key (#192): `#/settings` with `?ownkey=` ----
+// `ownkey=off` (the feature is off: no section) | `fail` (the status cannot be read: no section) | `none` | `saved` |
+// `switched-off` | `broken-<reason>` (key_invalid, key_no_permission, no_credit, spend_limit).
+// `&answer=<outcome>` makes every save and try again fail with that outcome: malformed, admin_key, key_invalid,
+// key_no_permission (422), check_unavailable, store_unavailable (503), too_many_checks (429), key_changed (409),
+// no_key (404), network (no answer). `&hold=1` holds every save and try again open (the "checking" state).
+// The stub keeps state like the server; a pasted key is never kept, only its last four characters.
+const ownKeyMode = params.get('ownkey') ?? 'off'
+type OwnKey = Record<string, unknown> & { available: boolean }
+let ownKey: OwnKey = { available: true, saved: false, presets_offered: ['economy', 'balanced'] }
+if (['saved', 'switched-off'].includes(ownKeyMode) || ownKeyMode.startsWith('broken-')) {
+  const reason = ownKeyMode.startsWith('broken-') ? ownKeyMode.slice(7) : null
+  ownKey = {
+    available: true, saved: true, hint: '4f2a', saved_at: '2026-12-16T10:00:00+00:00', enabled: ownKeyMode !== 'switched-off',
+    preset: 'balanced', daily_cap: 30, status: reason ? 'not_working' : 'working', status_reason: reason,
+    status_at: '2026-12-31T14:02:00+00:00', presets_offered: ['economy', 'balanced'],
+  }
+}
+const OWN_KEY_FAILURES: Record<string, [number, Record<string, string>]> = {
+  malformed: [422, { code: 'key_refused', reason: 'malformed' }],
+  admin_key: [422, { code: 'key_refused', reason: 'admin_key' }],
+  key_invalid: [422, { code: 'key_refused', reason: 'key_invalid' }],
+  key_no_permission: [422, { code: 'key_refused', reason: 'key_no_permission' }],
+  check_unavailable: [503, { code: 'check_unavailable' }],
+  store_unavailable: [503, { code: 'store_unavailable' }],
+  too_many_checks: [429, { code: 'too_many_checks' }],
+  key_changed: [409, { code: 'key_changed' }],
+  no_key: [404, { code: 'no_key' }],
+}
+
+function ownKeyAnswer(path: string, method: string, body: Record<string, unknown>): Promise<Response> {
+  if (method === 'GET') {
+    if (ownKeyMode === 'fail') return Promise.resolve(json({ detail: 'Internal Server Error' }, 500))
+    return Promise.resolve(json(ownKeyMode === 'off' ? { available: false } : ownKey))
+  }
+  const checks = method === 'PUT' || path.endsWith('/check')
+  if (checks && params.has('hold')) return new Promise<Response>(() => {})
+  const failure = params.get('answer')
+  if (checks && failure === 'network') return Promise.reject(new TypeError('Failed to fetch'))
+  if (checks && failure && failure in OWN_KEY_FAILURES) {
+    const [status, detail] = OWN_KEY_FAILURES[failure]
+    return Promise.resolve(json({ detail }, status))
+  }
+  const now = new Date().toISOString()
+  if (method === 'PUT') {
+    const hint = String(body.api_key ?? '').slice(-4)
+    ownKey = ownKey.saved
+      ? { ...ownKey, hint, saved_at: now, status: 'working', status_reason: null, status_at: now }
+      : { available: true, saved: true, hint, saved_at: now, enabled: true, preset: 'balanced', daily_cap: 30,
+          status: 'working', status_reason: null, status_at: now, presets_offered: ['economy', 'balanced'] }
+  } else if (method === 'PATCH') {
+    ownKey = { ...ownKey, ...body }
+  } else if (path.endsWith('/check')) {
+    ownKey = { ...ownKey, status: 'working', status_reason: null, status_at: now }
+  } else if (method === 'DELETE') {
+    ownKey = { available: true, saved: false, presets_offered: ['economy', 'balanced'] }
+    return Promise.resolve(json({ saved: false }))
+  }
+  return Promise.resolve(json(ownKey))
+}
+
 // ---- fetch stub ----
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
@@ -384,7 +446,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   // the real client prefixes every route with /api (#151); fixtures are keyed by the bare path
   const path = new URL(url, location.origin).pathname.replace(/^\/api(?=\/)/, '')
   // let font/asset/HMR requests pass through to the real dev server
-  if (!path.match(/^\/(to-read|pitches|history|analysis|conversations|chat|books|availability)/)) return realFetch(input as RequestInfo, init)
+  if (!path.match(/^\/(to-read|pitches|history|analysis|conversations|chat|books|availability|me)/)) return realFetch(input as RequestInfo, init)
   const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {}
   // The To Read stub keeps state, so a GET after an action agrees with what the action returned.
   if (path === '/to-read' && init?.method !== 'POST')
@@ -468,6 +530,8 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   if (path === '/chat' && params.has('turn')) return Promise.resolve(chatStream(params.get('turn')!, body))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))
+  if (path === '/me/libraries') return Promise.resolve(json({ libraries: [{ slug: 'kcls', name: 'King County Library System' }] }))
+  if (path.startsWith('/me/claude-key')) return ownKeyAnswer(path, init?.method ?? 'GET', body)
   // other POST mutations (add / new conversation) — benign OK so the UI doesn't error
   return Promise.resolve(json({ ok: true }))
 }
@@ -489,6 +553,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="analysis" element={<AnalysisView />} />
             <Route path="add" element={<AddBookView />} />
             <Route path="import" element={<ImportView />} />
+            <Route path="settings" element={<SettingsView />} />
           </Route>
         </Routes>
       </MemoryRouter>

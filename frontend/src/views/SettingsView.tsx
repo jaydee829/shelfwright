@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getMyLibraries, searchLibraries, saveMyLibraries, type SavedLibrary } from '../api/client'
+import ClaudeKeySection from '../components/ClaudeKeySection'
 import LoadError from '../components/LoadError'
 import { useLoad } from '../lib/useLoad'
 import './SettingsView.css'
@@ -86,6 +87,9 @@ export default function SettingsView() {
           </li>
         ))}
       </ul>
+
+      {/* #192: present only when the key routes say the feature is available (dark until CLAUDE_OWN_KEYS). */}
+      <ClaudeKeySection />
     </div>
   )
 }

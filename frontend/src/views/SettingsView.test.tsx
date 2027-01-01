@@ -6,6 +6,8 @@ import { deferred, type Deferred } from '../test/deferred'
 
 vi.mock('../auth/firebase', () => ({ getIdToken: vi.fn().mockResolvedValue(null) }))
 vi.mock('../api/client')
+// The key section (#192) has tests of its own; here it is a stand-in, so these tests stay about libraries.
+vi.mock('../components/ClaudeKeySection', () => ({ default: () => <div>claude-key-section</div> }))
 
 describe('SettingsView', () => {
   beforeEach(() => {
@@ -18,6 +20,11 @@ describe('SettingsView', () => {
   it('loads and shows saved libraries', async () => {
     render(<SettingsView />)
     expect(await screen.findByText('KCLS')).toBeInTheDocument()
+  })
+
+  it('holds the own-key section (#192), which decides by itself whether to show', async () => {
+    render(<SettingsView />)
+    expect(await screen.findByText('claude-key-section')).toBeInTheDocument()
   })
 
   it('cannot save before loading, and retries a failed read without losing existing libraries', async () => {

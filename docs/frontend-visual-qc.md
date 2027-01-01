@@ -60,6 +60,13 @@ URL switches, for screenshots and for states the nav cannot reach:
   no-word-dropped check (GH #265), each 10 tropes and 20 style tags: one leader far ahead,
   every count within 20% of the largest, and several labels of 30+ characters. The fixtures
   live in `src/test/cloudShapes.ts`, shared with the unit tests.
+- `qc.html?ownkey=<state>#/settings` is the Settings page with the "Your own Claude key" section (#192), on a stub of
+  the key routes that keeps state like the server (a pasted key is never kept, only its last four characters).
+  `ownkey=off` (the feature is off) and `ownkey=fail` (the status cannot be read) show no section; `none`, `saved`,
+  `switched-off` and `broken-<reason>` (`key_invalid`, `key_no_permission`, `no_credit`, `spend_limit`) are the saved
+  states. `&answer=<outcome>` makes every save and Try again fail with that outcome (`malformed`, `admin_key`,
+  `key_invalid`, `key_no_permission`, `check_unavailable`, `store_unavailable`, `too_many_checks`, `key_changed`,
+  `no_key`, `network`); `&hold=1` holds them open (the "Checking…" state).
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
