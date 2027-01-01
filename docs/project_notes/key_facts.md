@@ -1907,6 +1907,8 @@ source and the API documentation of 2026-12-29:
 - `api/claude_key.py`: `GET|PUT|PATCH|DELETE /api/me/claude-key`, `POST /api/me/claude-key/check`; session user only,
   vendor `anthropic`. Dark unless `CLAUDE_OWN_KEYS=enabled` (GET `{"available": false}`, the rest 404).
 - Check: `agents/claude_key_check.py`, one `GET /v1/models?limit=1`, 10 s, no retry; 5 checks per account per 10 min.
+- Ask `claude_keys.logging_unsafe_after_pin()` (pin once, then ask) before using KMS when no client has been built yet;
+  `logging_unsafe()` alone refuses everything in a process whose root logger is at DEBUG.
 - Tests: `test_api_claude_key.py`, `test_claude_key_leaks.py`, `test_claude_key_check.py`, fakes in
   `test/unit/claude_key_fakes.py`; `test/integration/test_claude_key_db.py` (CI only).
 

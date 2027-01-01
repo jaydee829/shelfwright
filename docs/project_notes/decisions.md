@@ -11959,7 +11959,11 @@ section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migra
 - **Order (after the security review):** a save asks for the key store and `logging_unsafe()` before it takes a slot,
   so a service that cannot store a key sends nothing to Anthropic and cannot serve as a validity oracle (503, no slot,
   no request). KMS being down is known only when the key is sealed, after the check; that stays. Try again opens the
-  key first and takes its slot only after a successful open, right before the check. The save answers from the row
+  key first and takes its slot only after a successful open, right before the check; a reader whose slots are used
+  up is refused 429 before the row is read or the key opened (`CheckLimit.full`). The pre-check asks
+  `claude_keys.logging_unsafe_after_pin()`, one call that pins the KMS client's loggers once for the process and then
+  asks: asking alone, before any client had pinned them, refused every call in a process whose root logger is at DEBUG
+  (the delta review). Pinned once, so a logger set to DEBUG later still refuses; slice 3 uses the same call. The save answers from the row
   its `INSERT ... RETURNING` wrote, with no second read.
 - **The route class** also answers a body it cannot parse (not UTF-8: FastAPI raises Starlette's `HTTPException` 400
   `from` the `UnicodeDecodeError`, whose `.object` is the whole body) with the same fixed body, built after the
@@ -11996,6 +12000,10 @@ abuse).
 - A stored key that can never be opened (a binding mismatch, an integrity failure, another KMS key name) keeps its
   "working" mark; try again answers 503 each time until the reader replaces the key. Whether a turn marks such a key
   is open, for slice 3 to decide.
+- Two try-again requests at once can both pass `full`, then one fails `take` after an extra read and decrypt: the work
+  per reader is bounded by the limit plus one.
+- FastAPI's opt-in telemetry (0.166: `TelemetryData.body`) would hold the request body, the key included. The app does
+  not enable it, and must not on these routes.
 - A key sent in a query string or a path by a broken client would be in the request log (Cloud Run logs URLs). The
   routes ignore query strings, and the frontend never sends one.
 - What is not known about Anthropic: that `GET /v1/models` is free rests on its description as read-only metadata,
