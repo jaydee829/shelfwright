@@ -115,7 +115,15 @@ class Recording:
 
     def execute(self, statement):
         text = _sql(statement)
-        kind = "lock" if "pg_advisory_xact_lock" in text else "count" if "count(DISTINCT" in text else "delete"
+        kind = (
+            "timeout"
+            if "lock_timeout" in text
+            else "lock"
+            if "pg_advisory_xact_lock" in text
+            else "count"
+            if "count(DISTINCT" in text
+            else "delete"
+        )
         self.log.append(kind)
         if kind == self.fail_on:
             raise RuntimeError("database down")
@@ -153,7 +161,7 @@ def test_holding_a_turn_locks_counts_and_writes_the_placeholder_in_one_transacti
     assert budgets.hold_own_key_turn(READER, turn, 3) is placed
 
     if placed:
-        assert session.log == ["lock", "count", "add", "flush", "commit"]
+        assert session.log == ["timeout", "lock", "count", "add", "flush", "commit"]
         (row,) = session.added
         assert (row.user_id, row.turn_id, row.key_source) == (READER, turn, "reader")
         assert (row.vendor, row.model, row.input_tokens, row.output_tokens) == (
@@ -161,7 +169,7 @@ def test_holding_a_turn_locks_counts_and_writes_the_placeholder_in_one_transacti
         )  # fmt: skip
         assert row.conversation_id is None and "cache_read_input_tokens" not in row.__dict__
     else:
-        assert session.log == ["lock", "count", "commit"] and session.added == []  # at the limit nothing is written
+        assert session.log == ["timeout", "lock", "count", "commit"] and session.added == []  # at the limit, nothing
 
 
 @pytest.mark.parametrize("fail_on", ["lock", "count"])
@@ -171,6 +179,22 @@ def test_a_failed_hold_rolls_back_so_the_lock_ends_with_the_transaction(monkeypa
     with pytest.raises(RuntimeError):
         budgets.hold_own_key_turn(READER, uuid4(), 3)
     assert session.log[-1] == "rollback" and session.added == []
+
+
+def test_the_lock_timeout_is_set_for_the_transaction_alone_before_the_lock() -> None:
+    assert _sql(budgets.own_key_lock_timeout_statement()) == "SET LOCAL lock_timeout = '5000ms'"
+    assert budgets.LOCK_TIMEOUT_MS == 5000
+
+
+def test_a_lock_timeout_is_the_fail_closed_stop_and_writes_nothing(monkeypatch) -> None:
+    from agentic_librarian.chat import routing
+
+    session = Recording("postgresql", 0, fail_on="lock")  # what Postgres does when the lock timeout passes
+    monkeypatch.setattr(budgets, "db_manager", _manager(session))
+    hold = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=3)
+
+    assert routing.take_place(hold) == ("key_state", "unavailable")
+    assert session.log == ["timeout", "lock", "rollback"] and session.added == [] and not hold.placed
 
 
 def test_the_advisory_lock_is_asked_only_of_postgres(monkeypatch) -> None:

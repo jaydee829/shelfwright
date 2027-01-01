@@ -121,6 +121,29 @@ def test_the_readers_lock_is_released_when_each_hold_ends_at_the_cap_or_under_it
     assert held == 0
 
 
+def test_a_hold_waiting_on_the_readers_lock_fails_at_the_lock_timeout_instead_of_hanging(manager) -> None:
+    import time
+
+    from sqlalchemy.exc import OperationalError
+
+    from agentic_librarian.chat import routing
+
+    with manager.engine.connect() as holder:
+        transaction = holder.begin()
+        holder.execute(budgets.own_key_lock_statement(DEFAULT_USER_ID))  # another message holds the reader's lock
+        started = time.monotonic()
+        with pytest.raises(OperationalError) as raised:
+            budgets.hold_own_key_turn(DEFAULT_USER_ID, uuid4(), 5)
+        waited = time.monotonic() - started
+        stopped = routing.take_place(routing.TurnHold(user_id=DEFAULT_USER_ID, turn_id=uuid4(), limit=5))
+        transaction.rollback()
+
+    assert getattr(raised.value.orig, "pgcode", None) == "55P03"  # lock_not_available
+    assert budgets.LOCK_TIMEOUT_MS / 1000 - 0.5 <= waited < budgets.LOCK_TIMEOUT_MS / 1000 + 5
+    assert stopped == ("key_state", "unavailable")
+    assert _turns(manager, DEFAULT_USER_ID) == 0  # nothing written by either
+
+
 def test_giving_a_place_back_deletes_only_the_placeholder(manager) -> None:
     sent_nothing, sent = uuid4(), uuid4()
     budgets.hold_own_key_turn(DEFAULT_USER_ID, sent_nothing, 5)

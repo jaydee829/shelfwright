@@ -248,6 +248,51 @@ def test_a_turn_that_sent_nothing_gives_its_place_back_and_one_that_sent_keeps_i
     assert counts.drops == [hold.turn_id] and counts.turns() == 1  # a turn that sent a request counts
 
 
+def test_a_second_message_of_the_reader_waits_in_process_and_opens_no_session_then_stops(monkeypatch) -> None:
+    """At most one pooled connection per reader per instance waits on the database's lock (the race review's N1)."""
+    import threading
+
+    opened: list[UUID] = []
+    inside = threading.Event()
+    release = threading.Event()
+
+    def hold_in_the_database(user_id: UUID, turn_id: UUID, limit: int) -> bool:
+        opened.append(turn_id)  # a session is opened here in the real one
+        inside.set()
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(budgets, "hold_own_key_turn", hold_in_the_database)
+    monkeypatch.setattr(routing, "HOLD_WAIT_SECONDS", 0.2)
+    first = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=3)
+    second = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=3)
+    other = routing.TurnHold(user_id=LISTED, turn_id=uuid4(), limit=3)
+    results: dict[str, object] = {}
+    worker = threading.Thread(target=lambda: results.setdefault("first", routing.take_place(first)))
+    worker.start()
+    assert inside.wait(5)
+
+    results["second"] = routing.take_place(second)  # the same reader: waits 0.2 s in process, then stops
+    assert results["second"] == ("key_state", "unavailable") and not second.placed
+    assert opened == [first.turn_id]  # the second message opened no session
+
+    inside.clear()
+    other_thread = threading.Thread(target=lambda: results.setdefault("other", routing.take_place(other)))
+    other_thread.start()
+    assert inside.wait(5)  # another reader is not held up by this one
+    release.set()
+    worker.join()
+    other_thread.join()
+    assert results["first"] is None and results["other"] is None
+    assert routing._ReaderLocks.entries == {}  # the last to leave removed each reader's entry
+
+
+def test_a_second_message_that_gets_the_lock_in_time_counts_normally(rows, counts) -> None:
+    hold = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=3)
+    assert routing.take_place(hold) is None and routing.take_place(routing.TurnHold(READER, uuid4(), 3)) is None
+    assert counts.turns() == 2 and routing._ReaderLocks.entries == {}
+
+
 def test_a_failed_give_back_is_quiet_and_the_turn_counts(rows, counts, monkeypatch, caplog) -> None:
     hold = routing.TurnHold(user_id=READER, turn_id=uuid4(), limit=2)
     routing.take_place(hold)
